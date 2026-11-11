@@ -139,7 +139,11 @@ impl Parser {
             self.bump();
             items.push(self.and()?);
         }
-        Ok(if items.len() == 1 { items.pop().unwrap() } else { Query::Or(items) })
+        Ok(if items.len() == 1 {
+            items.pop().unwrap()
+        } else {
+            Query::Or(items)
+        })
     }
 
     fn and(&mut self) -> Result<Query, ParseError> {
@@ -154,7 +158,11 @@ impl Parser {
                 Some(_) => items.push(self.unary()?),
             }
         }
-        Ok(if items.len() == 1 { items.pop().unwrap() } else { Query::And(items) })
+        Ok(if items.len() == 1 {
+            items.pop().unwrap()
+        } else {
+            Query::And(items)
+        })
     }
 
     fn unary(&mut self) -> Result<Query, ParseError> {
@@ -198,7 +206,10 @@ mod tests {
     #[test]
     fn mot_seul_et_et_implicite() {
         assert_eq!(parse("fourier"), Ok(w("fourier")));
-        assert_eq!(parse("fourier transformée"), Ok(Query::And(vec![w("fourier"), w("transformée")])));
+        assert_eq!(
+            parse("fourier transformée"),
+            Ok(Query::And(vec![w("fourier"), w("transformée")]))
+        );
         assert_eq!(parse("fourier AND transformée"), parse("fourier transformée"));
     }
 
@@ -217,7 +228,10 @@ mod tests {
     fn parentheses_et_tiret() {
         assert_eq!(
             parse("(fourier OR laplace) -discrète"),
-            Ok(Query::And(vec![Query::Or(vec![w("fourier"), w("laplace")]), not(w("discrète"))]))
+            Ok(Query::And(vec![
+                Query::Or(vec![w("fourier"), w("laplace")]),
+                not(w("discrète"))
+            ]))
         );
         assert_eq!(parse("e-mail"), Ok(w("e-mail"))); // tiret interne : un seul mot
         assert_eq!(parse("a - b"), Ok(Query::And(vec![w("a"), w("b")]))); // tiret isolé ignoré
@@ -225,7 +239,10 @@ mod tests {
 
     #[test]
     fn operateurs_en_minuscules_sont_des_mots() {
-        assert_eq!(parse("rock and roll"), Ok(Query::And(vec![w("rock"), w("and"), w("roll")])));
+        assert_eq!(
+            parse("rock and roll"),
+            Ok(Query::And(vec![w("rock"), w("and"), w("roll")]))
+        );
     }
 
     #[test]

@@ -6,8 +6,18 @@ use walkdir::WalkDir;
 
 /// Dossiers ignorés par défaut : dépôts, dépendances, artefacts de compilation.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
-    ".git", ".hg", ".svn", "node_modules", "target", ".venv", "venv", "__pycache__", ".idea",
-    ".vscode", ".gradle", ".index",
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".idea",
+    ".vscode",
+    ".gradle",
+    ".index",
 ];
 
 /// Un motif d'exclusion porte sur le **nom** d'un fichier ou dossier, sans

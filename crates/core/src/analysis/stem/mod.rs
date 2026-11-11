@@ -69,7 +69,10 @@ mod tests {
         let w = chars("nationales");
         assert_eq!(suffix_start(&w, w.len(), 0, "ales"), Some(6));
         assert_eq!(suffix_start(&w, w.len(), 7, "ales"), None); // sous la limite
-        assert_eq!(longest_suffix(&w, w.len(), 0, &["s", "es", "ales", "x"]), Some(("ales", 6)));
+        assert_eq!(
+            longest_suffix(&w, w.len(), 0, &["s", "es", "ales", "x"]),
+            Some(("ales", 6))
+        );
         assert_eq!(longest_suffix(&w, w.len(), 0, &["x"]), None);
     }
 

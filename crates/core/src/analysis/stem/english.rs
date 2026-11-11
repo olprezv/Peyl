@@ -77,7 +77,9 @@ fn prelude(s: &mut Vec<char>) -> bool {
 
 fn mark_regions(s: &[char]) -> (usize, usize) {
     let n = s.len();
-    const PREFIXES: &[&str] = &["gener", "commun", "arsen", "past", "univers", "later", "emerg", "organ", "inter"];
+    const PREFIXES: &[&str] = &[
+        "gener", "commun", "arsen", "past", "univers", "later", "emerg", "organ", "inter",
+    ];
     let special = PREFIXES
         .iter()
         .filter(|p| s.iter().copied().take(p.len()).eq(p.chars()))
@@ -122,7 +124,8 @@ fn step_1a(s: &mut Vec<char>) {
 /// `-eed`, `-ed`, `-ing` et dérivés.
 fn step_1b(s: &mut Vec<char>, p1: usize) {
     let end = s.len();
-    let Some((suffix, bra)) = longest_suffix(s, end, 0, &["eed", "eedly", "ed", "edly", "ingly", "ing"]) else {
+    let Some((suffix, bra)) = longest_suffix(s, end, 0, &["eed", "eedly", "ed", "edly", "ingly", "ing"])
+    else {
         return;
     };
     let handled = match suffix {
@@ -157,7 +160,14 @@ fn step_1b(s: &mut Vec<char>, p1: usize) {
     s.truncate(bra);
     let e = s.len();
     const DOUBLES: &[&str] = &["bb", "dd", "ff", "gg", "mm", "nn", "pp", "rr", "tt"];
-    match longest_suffix(s, e, 0, &["at", "bl", "iz", "bb", "dd", "ff", "gg", "mm", "nn", "pp", "rr", "tt"]) {
+    match longest_suffix(
+        s,
+        e,
+        0,
+        &[
+            "at", "bl", "iz", "bb", "dd", "ff", "gg", "mm", "nn", "pp", "rr", "tt",
+        ],
+    ) {
         Some(("at" | "bl" | "iz", _)) => s.push('e'),
         Some((d, b)) if DOUBLES.contains(&d) => {
             // hopp → hop, sauf add, egg, off… (voyelle a/e/o en tête)
@@ -183,9 +193,9 @@ fn step_1c(s: &mut [char]) {
 }
 
 const STEP2: &[&str] = &[
-    "tional", "enci", "anci", "abli", "entli", "izer", "ization", "ational", "ation", "ator",
-    "alism", "aliti", "alli", "fulness", "ousli", "ousness", "iveness", "iviti", "biliti", "bli",
-    "ogist", "ogi", "fulli", "lessli", "li",
+    "tional", "enci", "anci", "abli", "entli", "izer", "ization", "ational", "ation", "ator", "alism",
+    "aliti", "alli", "fulness", "ousli", "ousness", "iveness", "iviti", "biliti", "bli", "ogist", "ogi",
+    "fulli", "lessli", "li",
 ];
 
 fn step_2(s: &mut Vec<char>, p1: usize) {
@@ -231,7 +241,9 @@ fn step_2(s: &mut Vec<char>, p1: usize) {
 
 fn step_3(s: &mut Vec<char>, p1: usize, p2: usize) {
     let end = s.len();
-    const LIST: &[&str] = &["tional", "ational", "alize", "icate", "iciti", "ical", "ful", "ness", "ative"];
+    const LIST: &[&str] = &[
+        "tional", "ational", "alize", "icate", "iciti", "ical", "ful", "ness", "ative",
+    ];
     let Some((suffix, bra)) = longest_suffix(s, end, 0, LIST) else {
         return;
     };
@@ -257,8 +269,8 @@ fn step_3(s: &mut Vec<char>, p1: usize, p2: usize) {
 fn step_4(s: &mut Vec<char>, p2: usize) {
     let end = s.len();
     const LIST: &[&str] = &[
-        "al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement", "ment", "ent", "ism",
-        "ate", "iti", "ous", "ive", "ize", "ion",
+        "al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement", "ment", "ent", "ism", "ate", "iti",
+        "ous", "ive", "ize", "ion",
     ];
     let Some((suffix, bra)) = longest_suffix(s, end, 0, LIST) else {
         return;

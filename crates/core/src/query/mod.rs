@@ -49,7 +49,10 @@ pub fn search(index: &InMemoryIndex, input: &str) -> Result<SearchOutcome, Parse
                 .iter()
                 .filter_map(|&id| index.positions_by_id(id, doc).and_then(|p| p.first().copied()))
                 .min();
-            Hit { doc, location: first.and_then(|pos| index.locate(doc, pos)) }
+            Hit {
+                doc,
+                location: first.and_then(|pos| index.locate(doc, pos)),
+            }
         })
         .collect();
     Ok(SearchOutcome { hits, only_stopwords })
@@ -88,16 +91,21 @@ mod tests {
     }
 
     fn docs(index: &InMemoryIndex, q: &str) -> Vec<DocId> {
-        search(index, q).unwrap().hits.into_iter().map(|h| h.doc).collect()
+        search(index, q)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.doc)
+            .collect()
     }
 
     fn corpus() -> InMemoryIndex {
         index_of(&[
-            "La transformée de Fourier d'un signal continu.",   // 0
-            "La transformée de Laplace et les équations.",      // 1
-            "Fourier discrète : la FFT calcule vite.",          // 2
-            "Nous avons calculé la moyenne des notes.",         // 3
-            "We are computing the average of the grades.",      // 4
+            "La transformée de Fourier d'un signal continu.", // 0
+            "La transformée de Laplace et les équations.",    // 1
+            "Fourier discrète : la FFT calcule vite.",        // 2
+            "Nous avons calculé la moyenne des notes.",       // 3
+            "We are computing the average of the grades.",    // 4
         ])
     }
 

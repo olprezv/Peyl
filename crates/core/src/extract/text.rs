@@ -35,7 +35,11 @@ pub fn decode(bytes: &[u8]) -> Result<String, ExtractError> {
 /// Construit un document dont chaque ligne est une unité.
 pub fn from_string(text: String) -> Extracted {
     let mut starts = vec![0];
-    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| i < text.len()));
+    starts.extend(
+        text.match_indices('\n')
+            .map(|(i, _)| i + 1)
+            .filter(|&i| i < text.len()),
+    );
     Extracted::new(UnitKind::Line, text, starts)
 }
 

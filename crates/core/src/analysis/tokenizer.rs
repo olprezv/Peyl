@@ -57,7 +57,11 @@ impl<'a> Iterator for Tokens<'a> {
             .unwrap_or(self.text.len() - start);
         let end = start + len;
         self.offset = end;
-        Some(Token { text: &self.text[start..end], start, end })
+        Some(Token {
+            text: &self.text[start..end],
+            start,
+            end,
+        })
     }
 }
 

@@ -30,7 +30,11 @@ impl Extracted {
     pub fn new(kind: UnitKind, text: String, unit_starts: Vec<usize>) -> Self {
         debug_assert!(unit_starts.windows(2).all(|w| w[0] <= w[1]));
         debug_assert!(unit_starts.iter().all(|&i| text.is_char_boundary(i)));
-        Extracted { kind, text, unit_starts }
+        Extracted {
+            kind,
+            text,
+            unit_starts,
+        }
     }
 
     /// Les unités, dans l'ordre.
@@ -53,10 +57,10 @@ pub enum FileKind {
 
 /// Extensions lues comme du texte : notes, Markdown, code, données.
 const TEXT_EXTENSIONS: &[&str] = &[
-    "txt", "md", "markdown", "rst", "tex", "csv", "log", "ini", "cfg", "conf", "toml", "yaml",
-    "yml", "json", "xml", "html", "htm", "css", "scss", "rs", "py", "c", "h", "cpp", "hpp", "cc",
-    "java", "kt", "js", "jsx", "ts", "tsx", "vue", "go", "cs", "swift", "rb", "php", "sh", "ps1",
-    "bat", "sql", "m", "r", "jl", "lua", "hs", "ml", "asm", "vhd", "vhdl", "v", "sv",
+    "txt", "md", "markdown", "rst", "tex", "csv", "log", "ini", "cfg", "conf", "toml", "yaml", "yml", "json",
+    "xml", "html", "htm", "css", "scss", "rs", "py", "c", "h", "cpp", "hpp", "cc", "java", "kt", "js", "jsx",
+    "ts", "tsx", "vue", "go", "cs", "swift", "rb", "php", "sh", "ps1", "bat", "sql", "m", "r", "jl", "lua",
+    "hs", "ml", "asm", "vhd", "vhdl", "v", "sv",
 ];
 
 /// Le format d'un fichier, d'après son extension.
@@ -85,7 +89,12 @@ impl fmt::Display for ExtractError {
         match self {
             ExtractError::Unsupported => write!(f, "format non pris en charge"),
             ExtractError::TooLarge { size, max } => {
-                write!(f, "fichier trop gros ({}, maximum {})", human_size(*size), human_size(*max))
+                write!(
+                    f,
+                    "fichier trop gros ({}, maximum {})",
+                    human_size(*size),
+                    human_size(*max)
+                )
             }
             ExtractError::Binary => write!(f, "contenu binaire"),
             ExtractError::Io(e) => write!(f, "lecture impossible : {e}"),
@@ -123,7 +132,10 @@ pub fn extract_file(path: &Path, max_bytes: u64) -> Result<Extracted, ExtractErr
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(max_bytes + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
-        return Err(ExtractError::TooLarge { size: bytes.len() as u64, max: max_bytes });
+        return Err(ExtractError::TooLarge {
+            size: bytes.len() as u64,
+            max: max_bytes,
+        });
     }
     match kind {
         FileKind::Text => text::extract(&bytes),

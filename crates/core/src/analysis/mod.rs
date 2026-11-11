@@ -58,7 +58,11 @@ pub fn detect_language(units: &[&str]) -> Language {
             _ => {}
         }
     }
-    if english > french { Language::English } else { Language::French }
+    if english > french {
+        Language::English
+    } else {
+        Language::French
+    }
 }
 
 /// Un token indexé.
@@ -101,12 +105,21 @@ pub fn analyze_document(units: &[&str]) -> AnalyzedDocument {
             let word = normalize::lowercase(token.text);
             if let Some(term) = index_term(language, &word) {
                 let surface = normalize::fold_accents(&word);
-                tokens.push(IndexedToken { term, surface, position });
+                tokens.push(IndexedToken {
+                    term,
+                    surface,
+                    position,
+                });
             }
             position = position.saturating_add(1);
         }
     }
-    AnalyzedDocument { language, tokens, token_count: position, unit_starts }
+    AnalyzedDocument {
+        language,
+        tokens,
+        token_count: position,
+        unit_starts,
+    }
 }
 
 /// Le terme indexé pour un mot en minuscules, ou `None` s'il est ignoré.
@@ -140,7 +153,10 @@ pub fn analyze_query_word(raw: &str) -> Vec<QueryToken> {
             if stems[0] != english {
                 stems.push(english);
             }
-            Some(QueryToken { stems, surface: normalize::fold_accents(&word) })
+            Some(QueryToken {
+                stems,
+                surface: normalize::fold_accents(&word),
+            })
         })
         .collect()
 }
@@ -151,8 +167,14 @@ mod tests {
 
     #[test]
     fn detecte_la_langue() {
-        assert_eq!(detect_language(&["Nous calculons la moyenne des notes."]), Language::French);
-        assert_eq!(detect_language(&["We compute the average of the grades."]), Language::English);
+        assert_eq!(
+            detect_language(&["Nous calculons la moyenne des notes."]),
+            Language::French
+        );
+        assert_eq!(
+            detect_language(&["We compute the average of the grades."]),
+            Language::English
+        );
         assert_eq!(detect_language(&["fn main() {}"]), Language::French);
     }
 
@@ -178,7 +200,12 @@ mod tests {
     fn calculer_trouve_calcul() {
         let doc = analyze_document(&["Le calcul différentiel"]);
         let query = analyze_query_word("calculer");
-        assert!(query[0].stems.iter().any(|q| doc.tokens.iter().any(|t| &t.term == q)));
+        assert!(
+            query[0]
+                .stems
+                .iter()
+                .any(|q| doc.tokens.iter().any(|t| &t.term == q))
+        );
     }
 
     #[test]

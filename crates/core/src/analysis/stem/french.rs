@@ -134,11 +134,50 @@ fn rv_start(s: &[char]) -> Option<usize> {
 }
 
 const STANDARD: &[&str] = &[
-    "ance", "iqUe", "isme", "able", "iste", "eux", "ances", "iqUes", "ismes", "ables", "istes",
-    "atrice", "ateur", "ation", "atrices", "ateurs", "ations", "logie", "logies", "usion", "ution",
-    "usions", "utions", "ence", "ences", "ement", "ements", "ité", "ités", "if", "ive", "ifs",
-    "ives", "eaux", "aux", "oux", "euse", "euses", "issement", "issements", "amment", "emment",
-    "ment", "ments",
+    "ance",
+    "iqUe",
+    "isme",
+    "able",
+    "iste",
+    "eux",
+    "ances",
+    "iqUes",
+    "ismes",
+    "ables",
+    "istes",
+    "atrice",
+    "ateur",
+    "ation",
+    "atrices",
+    "ateurs",
+    "ations",
+    "logie",
+    "logies",
+    "usion",
+    "ution",
+    "usions",
+    "utions",
+    "ence",
+    "ences",
+    "ement",
+    "ements",
+    "ité",
+    "ités",
+    "if",
+    "ive",
+    "ifs",
+    "ives",
+    "eaux",
+    "aux",
+    "oux",
+    "euse",
+    "euses",
+    "issement",
+    "issements",
+    "amment",
+    "emment",
+    "ment",
+    "ments",
 ];
 
 /// Suffixes standards. Renvoie `true` si un suffixe a été traité avec succès.
@@ -317,10 +356,10 @@ fn ic_to_iqu_or_delete(s: &mut Vec<char>, r: Regions) {
 }
 
 const I_VERB: &[&str] = &[
-    "îmes", "ît", "îtes", "i", "ie", "ies", "ir", "ira", "irai", "iraIent", "irais", "irait",
-    "iras", "irent", "irez", "iriez", "irions", "irons", "iront", "is", "issaIent", "issais",
-    "issait", "issant", "issante", "issantes", "issants", "isse", "issent", "isses", "issez",
-    "issiez", "issions", "issons", "it",
+    "îmes", "ît", "îtes", "i", "ie", "ies", "ir", "ira", "irai", "iraIent", "irais", "irait", "iras",
+    "irent", "irez", "iriez", "irions", "irons", "iront", "is", "issaIent", "issais", "issait", "issant",
+    "issante", "issantes", "issants", "isse", "issent", "isses", "issez", "issiez", "issions", "issons",
+    "it",
 ];
 
 /// Terminaisons des verbes en -ir, dans RV, précédées d'une consonne de RV
@@ -342,10 +381,10 @@ fn i_verb_suffix(s: &mut Vec<char>, r: Regions) -> bool {
 }
 
 const VERB: &[&str] = &[
-    "ions", "é", "ée", "ées", "és", "èrent", "er", "era", "erai", "eraIent", "erais", "erait",
-    "eras", "erez", "eriez", "erions", "erons", "eront", "ez", "iez", "âmes", "ât", "âtes", "a",
-    "ai", "aIent", "ait", "ant", "ante", "antes", "ants", "as", "asse", "assent", "asses",
-    "assiez", "assions", "ais", "aise", "aises", "eais",
+    "ions", "é", "ée", "ées", "és", "èrent", "er", "era", "erai", "eraIent", "erais", "erait", "eras",
+    "erez", "eriez", "erions", "erons", "eront", "ez", "iez", "âmes", "ât", "âtes", "a", "ai", "aIent",
+    "ait", "ant", "ante", "antes", "ants", "as", "asse", "assent", "asses", "assiez", "assions", "ais",
+    "aise", "aises", "eais",
 ];
 
 /// Autres terminaisons verbales, dans RV.

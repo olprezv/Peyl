@@ -53,7 +53,10 @@ pub fn build_index(root: &Path, options: &BuildOptions) -> BuildReport {
         let path = match entry {
             Ok(path) => path,
             Err(e) => {
-                let path = e.path().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+                let path = e
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| root.to_path_buf());
                 report.failed.push((path, e.to_string()));
                 continue;
             }

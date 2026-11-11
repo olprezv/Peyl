@@ -9,26 +9,27 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 const FRENCH: &[&str] = &[
-    "a", "à", "ai", "au", "aux", "avec", "c", "ça", "car", "ce", "ceci", "cela", "celle", "celles",
-    "celui", "ces", "cet", "cette", "ceux", "chez", "d", "dans", "de", "des", "donc", "dont", "du",
-    "elle", "elles", "en", "est", "et", "étaient", "était", "être", "eu", "eux", "il", "ils", "j",
-    "je", "l", "la", "le", "les", "leur", "leurs", "lui", "m", "ma", "mais", "me", "même", "mes",
-    "moi", "mon", "n", "ne", "ni", "nos", "notre", "nous", "on", "ont", "ou", "où", "par", "pas",
-    "pour", "qu", "que", "quel", "quelle", "quelles", "quels", "qui", "s", "sa", "sans", "se",
-    "ses", "si", "son", "sont", "sous", "sur", "t", "ta", "te", "tes", "toi", "ton", "tu", "un",
-    "une", "vers", "vos", "votre", "vous", "y",
+    "a", "à", "ai", "au", "aux", "avec", "c", "ça", "car", "ce", "ceci", "cela", "celle", "celles", "celui",
+    "ces", "cet", "cette", "ceux", "chez", "d", "dans", "de", "des", "donc", "dont", "du", "elle", "elles",
+    "en", "est", "et", "étaient", "était", "être", "eu", "eux", "il", "ils", "j", "je", "l", "la", "le",
+    "les", "leur", "leurs", "lui", "m", "ma", "mais", "me", "même", "mes", "moi", "mon", "n", "ne", "ni",
+    "nos", "notre", "nous", "on", "ont", "ou", "où", "par", "pas", "pour", "qu", "que", "quel", "quelle",
+    "quelles", "quels", "qui", "s", "sa", "sans", "se", "ses", "si", "son", "sont", "sous", "sur", "t", "ta",
+    "te", "tes", "toi", "ton", "tu", "un", "une", "vers", "vos", "votre", "vous", "y",
 ];
 
 const ENGLISH: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "d", "did", "do", "does",
-    "for", "from", "had", "has", "have", "he", "her", "him", "his", "i", "if", "in", "into", "is",
-    "it", "its", "ll", "m", "me", "my", "of", "on", "or", "our", "re", "s", "she", "so", "t",
-    "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those",
-    "to", "ve", "was", "we", "were", "what", "when", "where", "which", "who", "whom", "will",
-    "with", "would", "you", "your",
+    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "d", "did", "do", "does", "for", "from",
+    "had", "has", "have", "he", "her", "him", "his", "i", "if", "in", "into", "is", "it", "its", "ll", "m",
+    "me", "my", "of", "on", "or", "our", "re", "s", "she", "so", "t", "than", "that", "the", "their", "them",
+    "then", "there", "these", "they", "this", "those", "to", "ve", "was", "we", "were", "what", "when",
+    "where", "which", "who", "whom", "will", "with", "would", "you", "your",
 ];
 
-fn set(cell: &'static OnceLock<HashSet<&'static str>>, words: &'static [&'static str]) -> &'static HashSet<&'static str> {
+fn set(
+    cell: &'static OnceLock<HashSet<&'static str>>,
+    words: &'static [&'static str],
+) -> &'static HashSet<&'static str> {
     cell.get_or_init(|| words.iter().copied().collect())
 }
 

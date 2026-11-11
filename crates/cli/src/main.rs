@@ -10,7 +10,11 @@ use clap::{Args, Parser, Subcommand};
 use indexfiles_core::{BuildOptions, BuildReport, build_index, search};
 
 #[derive(Parser)]
-#[command(name = "indexfiles", version, about = "Moteur de recherche personnel, 100 % local")]
+#[command(
+    name = "indexfiles",
+    version,
+    about = "Moteur de recherche personnel, 100 % local"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -56,7 +60,12 @@ struct CommonArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Search { dir, query, limit, common } => run_search(&dir, &query, limit, &common),
+        Command::Search {
+            dir,
+            query,
+            limit,
+            common,
+        } => run_search(&dir, &query, limit, &common),
         Command::Stats { dir, common } => run_stats(&dir, &common),
     }
 }
@@ -83,7 +92,10 @@ fn print_failures(report: &BuildReport, dir: &Path, verbose: bool) {
             eprintln!("  {} : {reason}", relative(path, dir));
         }
     } else {
-        eprintln!("{} fichier(s) illisible(s) ignoré(s) (détails avec --verbose)", report.failed.len());
+        eprintln!(
+            "{} fichier(s) illisible(s) ignoré(s) (détails avec --verbose)",
+            report.failed.len()
+        );
     }
 }
 
