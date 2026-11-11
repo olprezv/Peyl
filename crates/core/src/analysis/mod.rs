@@ -65,9 +65,9 @@ pub fn detect_language(units: &[&str]) -> Language {
     }
 }
 
-/// Un token indexé.
+/// Ce qu'un mot du texte devient dans l'index.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexedToken {
+pub struct WordForms {
     /// Le terme indexé : racine, sans accents (`transformée` → `transform`).
     pub term: String,
     /// Clé « sans accents » : la racine de la forme sans accents
@@ -79,48 +79,23 @@ pub struct IndexedToken {
     /// garde donc aussi la correspondance clé sans accents → terme ; la requête
     /// calcule la même clé et s'y retrouve, quelle que soit la flexion.
     pub unaccented: String,
-    pub position: u32,
 }
 
-/// Un document analysé, prêt à entrer dans l'index.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AnalyzedDocument {
-    pub language: Language,
-    /// Les tokens indexés, dans l'ordre du texte. Les mots vides et les tokens
-    /// trop longs consomment une position mais ne produisent pas de terme.
-    pub tokens: Vec<IndexedToken>,
-    /// Nombre total de positions (tokens) du document.
-    pub token_count: u32,
-    /// Pour chaque unité (page ou ligne), la position de son premier token.
-    pub unit_starts: Vec<u32>,
-}
-
-/// Analyse un document découpé en unités (pages ou lignes).
-pub fn analyze_document(units: &[&str]) -> AnalyzedDocument {
-    let language = detect_language(units);
-    let mut tokens = Vec::new();
-    let mut unit_starts = Vec::with_capacity(units.len());
-    let mut position: u32 = 0;
-    for unit in units {
-        unit_starts.push(position);
-        for token in tokenize(unit) {
-            let word = normalize::lowercase(token.text);
-            if let Some(term) = index_term(language, &word) {
-                tokens.push(IndexedToken {
-                    term,
-                    unaccented: unaccented_key(language, &word),
-                    position,
-                });
-            }
-            position = position.saturating_add(1);
-        }
-    }
-    AnalyzedDocument {
-        language,
-        tokens,
-        token_count: position,
-        unit_starts,
-    }
+/// Analyse un token brut du texte (tel que découpé par le tokenizer).
+///
+/// Renvoie `None` pour un mot vide ou un token trop long : il occupe quand même
+/// une position, c'est à l'appelant de la compter.
+///
+/// L'index appelle cette fonction une seule fois par mot distinct d'un
+/// document (il garde un cache) : la racinisation, l'étape la plus coûteuse,
+/// n'est pas répétée pour chaque occurrence.
+pub fn analyze_word(language: Language, raw: &str) -> Option<WordForms> {
+    let word = normalize::lowercase(raw);
+    let term = index_term(language, &word)?;
+    Some(WordForms {
+        term,
+        unaccented: unaccented_key(language, &word),
+    })
 }
 
 /// Le terme indexé pour un mot en minuscules, ou `None` s'il est ignoré.
@@ -131,7 +106,7 @@ fn index_term(language: Language, word: &str) -> Option<String> {
     Some(normalize::fold_accents(&stem(language, word)))
 }
 
-/// La racine de la forme sans accents (voir [`IndexedToken::unaccented`]).
+/// La racine de la forme sans accents (voir [`WordForms::unaccented`]).
 fn unaccented_key(language: Language, word: &str) -> String {
     stem(language, &normalize::fold_accents(word))
 }
@@ -188,33 +163,27 @@ mod tests {
     }
 
     #[test]
-    fn positions_et_mots_vides() {
-        let doc = analyze_document(&["Le théorème de Pythagore"]);
-        assert_eq!(doc.language, Language::French);
-        // « le » (0) et « de » (2) consomment une position sans être indexés
-        let terms: Vec<_> = doc.tokens.iter().map(|t| (t.term.as_str(), t.position)).collect();
-        assert_eq!(terms, vec![("theorem", 1), ("pythagor", 3)]);
-        assert_eq!(doc.tokens[0].unaccented, "theorem");
-        assert_eq!(doc.token_count, 4);
+    fn formes_d_un_mot() {
+        let forms = analyze_word(Language::French, "Théorème").unwrap();
+        assert_eq!(forms.term, "theorem");
+        assert_eq!(forms.unaccented, "theorem");
+        let forms = analyze_word(Language::French, "données").unwrap();
+        assert_eq!((forms.term.as_str(), forms.unaccented.as_str()), ("don", "donne"));
     }
 
     #[test]
-    fn debut_des_unites() {
-        let doc = analyze_document(&["un deux", "", "trois"]);
-        assert_eq!(doc.unit_starts, vec![0, 2, 2]);
-        assert_eq!(doc.token_count, 3);
+    fn mots_ignores() {
+        assert_eq!(analyze_word(Language::French, "Le"), None);
+        assert_eq!(analyze_word(Language::English, "the"), None);
+        let long = "a".repeat(MAX_TOKEN_CHARS + 1);
+        assert_eq!(analyze_word(Language::French, &long), None);
     }
 
     #[test]
     fn calculer_trouve_calcul() {
-        let doc = analyze_document(&["Le calcul différentiel"]);
+        let indexed = analyze_word(Language::French, "calcul").unwrap().term;
         let query = analyze_query_word("calculer");
-        assert!(
-            query[0]
-                .stems
-                .iter()
-                .any(|q| doc.tokens.iter().any(|t| &t.term == q))
-        );
+        assert!(query[0].stems.contains(&indexed));
     }
 
     #[test]
@@ -224,13 +193,5 @@ mod tests {
         assert_eq!(eleve.stems[0], "elev");
         assert_eq!(eleve.unaccented, vec!["elev"]);
         assert_eq!(analyze_query_word("calcul-différentiel").len(), 2);
-    }
-
-    #[test]
-    fn token_trop_long_ignore() {
-        let long = "a".repeat(MAX_TOKEN_CHARS + 1);
-        let doc = analyze_document(&[&format!("{long} fin")]);
-        assert_eq!(doc.tokens.len(), 1);
-        assert_eq!(doc.tokens[0].position, 1);
     }
 }

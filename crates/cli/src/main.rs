@@ -1,13 +1,18 @@
 //! `indexfiles` : interface en ligne de commande du moteur.
 //!
-//! Au jalon 1, l'index vit en mémoire : il est reconstruit à chaque commande.
+//! Depuis le jalon 2, l'index est persistant :
+//! - `indexfiles index <dossier>` construit l'index et l'enregistre ;
+//! - `indexfiles search "<requête>"` le recharge depuis le disque et cherche ;
+//! - `indexfiles stats` décrit l'index enregistré.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
-use indexfiles_core::{BuildOptions, BuildReport, build_index, search};
+use indexfiles_core::analysis::Language;
+use indexfiles_core::store::{self, default_index_dir};
+use indexfiles_core::{BuildOptions, DiskIndex, IndexRead, StoreError, build_index, search};
 
 #[derive(Parser)]
 #[command(
@@ -22,80 +27,74 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Indexe un dossier puis exécute une requête booléenne.
+    /// Indexe un dossier et enregistre l'index sur le disque.
+    ///
+    /// L'index précédent est remplacé d'un seul coup : une recherche lancée
+    /// pendant l'indexation voit l'ancien index, jamais un index à moitié écrit.
+    Index {
+        /// Dossier à indexer.
+        dir: PathBuf,
+        /// Exclut un nom de fichier ou de dossier (`build`, `*.log`…). Répétable.
+        /// S'ajoute aux exclusions par défaut (.git, node_modules, target…).
+        #[arg(long = "exclude", value_name = "MOTIF")]
+        excludes: Vec<String>,
+        /// Liste les fichiers qui n'ont pas pu être lus.
+        #[arg(short, long)]
+        verbose: bool,
+        #[command(flatten)]
+        store: StoreArgs,
+    },
+    /// Cherche dans l'index enregistré (requête booléenne).
     ///
     /// Syntaxe : `a b` (ET implicite), `a AND b`, `a OR b`, `NOT a` ou `-a`,
     /// parenthèses. Opérateurs en MAJUSCULES.
     Search {
-        /// Dossier à indexer.
-        dir: PathBuf,
         /// La requête, entre guillemets.
         query: String,
         /// Nombre maximal de résultats affichés.
         #[arg(long, default_value_t = 50)]
         limit: usize,
         #[command(flatten)]
-        common: CommonArgs,
+        store: StoreArgs,
     },
-    /// Indexe un dossier et affiche des statistiques.
+    /// Décrit l'index enregistré.
     Stats {
-        /// Dossier à indexer.
-        dir: PathBuf,
         #[command(flatten)]
-        common: CommonArgs,
+        store: StoreArgs,
     },
 }
 
 #[derive(Args)]
-struct CommonArgs {
-    /// Exclut un nom de fichier ou de dossier (`build`, `*.log`…). Répétable.
-    /// S'ajoute aux exclusions par défaut (.git, node_modules, target…).
-    #[arg(long = "exclude", value_name = "MOTIF")]
-    excludes: Vec<String>,
-    /// Liste les fichiers qui n'ont pas pu être lus.
-    #[arg(short, long)]
-    verbose: bool,
+struct StoreArgs {
+    /// Dossier de l'index (par défaut : %LOCALAPPDATA%\IndexFiles\index).
+    #[arg(long = "index-dir", value_name = "DOSSIER")]
+    index_dir: Option<PathBuf>,
+}
+
+impl StoreArgs {
+    fn dir(&self) -> PathBuf {
+        self.index_dir.clone().unwrap_or_else(default_index_dir)
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
-        Command::Search {
+    let result = match cli.command {
+        Command::Index {
             dir,
-            query,
-            limit,
-            common,
-        } => run_search(&dir, &query, limit, &common),
-        Command::Stats { dir, common } => run_stats(&dir, &common),
-    }
-}
-
-fn build(dir: &Path, common: &CommonArgs) -> Option<(BuildReport, Duration)> {
-    if !dir.is_dir() {
-        eprintln!("erreur : « {} » n'est pas un dossier", dir.display());
-        return None;
-    }
-    let mut options = BuildOptions::default();
-    options.excludes.extend(common.excludes.iter().cloned());
-    let start = Instant::now();
-    let report = build_index(dir, &options);
-    Some((report, start.elapsed()))
-}
-
-fn print_failures(report: &BuildReport, dir: &Path, verbose: bool) {
-    if report.failed.is_empty() {
-        return;
-    }
-    if verbose {
-        eprintln!("{} fichier(s) illisible(s) :", report.failed.len());
-        for (path, reason) in &report.failed {
-            eprintln!("  {} : {reason}", relative(path, dir));
+            excludes,
+            verbose,
+            store,
+        } => run_index(&dir, excludes, verbose, &store.dir()),
+        Command::Search { query, limit, store } => run_search(&query, limit, &store.dir()),
+        Command::Stats { store } => run_stats(&store.dir()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("erreur : {message}");
+            ExitCode::from(2)
         }
-    } else {
-        eprintln!(
-            "{} fichier(s) illisible(s) ignoré(s) (détails avec --verbose)",
-            report.failed.len()
-        );
     }
 }
 
@@ -103,28 +102,86 @@ fn relative(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).display().to_string()
 }
 
-fn run_search(dir: &Path, query: &str, limit: usize, common: &CommonArgs) -> ExitCode {
-    let Some((report, build_time)) = build(dir, common) else {
-        return ExitCode::from(2);
-    };
-    let index = &report.index;
+fn human_bytes(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} Mo", b as f64 / (1 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.1} Ko", b as f64 / 1024.0),
+        b => format!("{b} o"),
+    }
+}
+
+fn open(index_dir: &Path) -> Result<(DiskIndex, std::time::Duration), String> {
     let start = Instant::now();
-    let outcome = match search(index, query) {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            eprintln!("erreur de requête : {e}");
-            return ExitCode::from(2);
+    match DiskIndex::open(index_dir) {
+        Ok(index) => Ok((index, start.elapsed())),
+        Err(StoreError::NotFound(_)) => Err(format!(
+            "aucun index dans « {} ». Lance d'abord : indexfiles index <dossier>",
+            index_dir.display()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("« {} » n'est pas un dossier", dir.display()));
+    }
+    // Chemins absolus : l'index doit rester valable quel que soit le dossier
+    // depuis lequel on lance la recherche.
+    let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let mut options = BuildOptions::default();
+    options.excludes.extend(excludes);
+
+    let start = Instant::now();
+    let report = build_index(&root, &options);
+    let build_time = start.elapsed();
+
+    let start = Instant::now();
+    let saved = store::save(&report.index, &root, index_dir).map_err(|e| e.to_string())?;
+    let save_time = start.elapsed();
+
+    let index = &report.index;
+    println!("dossier indexé      : {}", root.display());
+    println!("documents           : {}", index.doc_count());
+    println!("termes distincts    : {}", index.term_count());
+    println!("occurrences         : {}", index.position_count());
+    println!("indexation          : {build_time:.0?}");
+    println!(
+        "enregistrement      : {save_time:.0?} ({}, génération {})",
+        human_bytes(saved.segment_bytes),
+        saved.generation
+    );
+    println!("fichier             : {}", saved.segment_path.display());
+    if !report.failed.is_empty() {
+        if verbose {
+            eprintln!("{} fichier(s) illisible(s) :", report.failed.len());
+            for (path, reason) in &report.failed {
+                eprintln!("  {} : {reason}", relative(path, &root));
+            }
+        } else {
+            eprintln!(
+                "{} fichier(s) illisible(s) ignoré(s) (détails avec --verbose)",
+                report.failed.len()
+            );
         }
-    };
+    }
+    Ok(())
+}
+
+fn run_search(query: &str, limit: usize, index_dir: &Path) -> Result<(), String> {
+    let (index, load_time) = open(index_dir)?;
+    let start = Instant::now();
+    let outcome = search(&index, query).map_err(|e| e.to_string())?;
     let search_time = start.elapsed();
 
     if outcome.only_stopwords {
         eprintln!("la requête ne contient que des mots vides (le, de, the…) : rien à chercher");
     }
+    let root = index.root();
     let mut hits: Vec<_> = outcome
         .hits
         .iter()
-        .map(|h| (relative(&index.doc(h.doc).path, dir), h.location))
+        .map(|h| (relative(&index.doc(h.doc).path, root), h.location))
         .collect();
     hits.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, location) in hits.iter().take(limit) {
@@ -137,35 +194,33 @@ fn run_search(dir: &Path, query: &str, limit: usize, common: &CommonArgs) -> Exi
         println!("… et {} autre(s) (--limit pour en voir plus)", hits.len() - limit);
     }
     eprintln!(
-        "{} résultat(s) — {} document(s) indexé(s) en {:.0?}, recherche en {:.0?}",
+        "{} résultat(s) — index de {} document(s) chargé en {load_time:.0?}, recherche en {search_time:.0?}",
         hits.len(),
         index.doc_count(),
-        build_time,
-        search_time
     );
-    print_failures(&report, dir, common.verbose);
-    ExitCode::SUCCESS
+    Ok(())
 }
 
-fn run_stats(dir: &Path, common: &CommonArgs) -> ExitCode {
-    let Some((report, build_time)) = build(dir, common) else {
-        return ExitCode::from(2);
-    };
-    let index = &report.index;
+fn run_stats(index_dir: &Path) -> Result<(), String> {
+    let (index, load_time) = open(index_dir)?;
     let french = index
         .docs()
         .iter()
-        .filter(|d| d.language == indexfiles_core::analysis::Language::French)
+        .filter(|d| d.language == Language::French)
         .count();
-    println!("documents indexés   : {}", index.doc_count());
+    let unaccented = index.unaccented_count().map_err(|e| e.to_string())?;
+    println!("dossier indexé      : {}", index.root().display());
+    println!("documents           : {}", index.doc_count());
     println!("  dont français     : {french}");
     println!("  dont anglais      : {}", index.doc_count() as usize - french);
-    println!("formats ignorés     : {}", report.unsupported);
-    println!("fichiers illisibles : {}", report.failed.len());
     println!("termes distincts    : {}", index.term_count());
-    println!("postings            : {}", index.posting_count());
-    println!("occurrences         : {}", index.position_count());
-    println!("temps d'indexation  : {build_time:.0?}");
-    print_failures(&report, dir, common.verbose);
-    ExitCode::SUCCESS
+    println!("clés sans accents   : {unaccented}");
+    println!(
+        "fichier             : {} ({})",
+        index.segment_path().display(),
+        human_bytes(index.segment_bytes() as u64)
+    );
+    println!("génération          : {}", index.generation());
+    println!("chargement          : {load_time:.0?}");
+    Ok(())
 }

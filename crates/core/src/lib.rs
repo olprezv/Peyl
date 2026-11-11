@@ -9,12 +9,14 @@ pub mod extract;
 pub mod index;
 pub mod location;
 pub mod query;
+pub mod store;
 pub mod walk;
 
 use std::path::{Path, PathBuf};
 
-pub use index::{DocId, InMemoryIndex};
-pub use query::{Hit, ParseError, SearchOutcome, search};
+pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
+pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
+pub use store::{DiskIndex, StoreError};
 
 /// Options de construction de l'index.
 #[derive(Debug, Clone)]
@@ -67,7 +69,10 @@ pub fn build_index(root: &Path, options: &BuildOptions) -> BuildReport {
         }
         match extract::extract_file(&path, options.max_file_bytes) {
             Ok(extracted) => {
-                report.index.add_document(path, &extracted);
+                let stamp = std::fs::metadata(&path)
+                    .map(|m| FileStamp::from_metadata(&m))
+                    .unwrap_or_default();
+                report.index.add_document(path, stamp, &extracted);
             }
             Err(e) => report.failed.push((path, e.to_string())),
         }

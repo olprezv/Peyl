@@ -5,10 +5,44 @@ pub mod parser;
 
 pub use parser::{ParseError, Query, parse};
 
+use std::fmt;
+
 use crate::analysis::analyze_query_word;
-use crate::index::{DocId, InMemoryIndex};
+use crate::index::{DocId, IndexRead};
 use crate::location::Location;
+use crate::store::StoreError;
 use boolean::Eval;
+
+/// Une recherche peut échouer à cause de la requête (syntaxe) ou de l'index
+/// (fichier abîmé).
+#[derive(Debug)]
+pub enum SearchError {
+    Parse(ParseError),
+    Store(StoreError),
+}
+
+impl fmt::Display for SearchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SearchError::Parse(e) => write!(f, "erreur de requête : {e}"),
+            SearchError::Store(e) => write!(f, "erreur de lecture de l'index : {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SearchError {}
+
+impl From<ParseError> for SearchError {
+    fn from(e: ParseError) -> Self {
+        SearchError::Parse(e)
+    }
+}
+
+impl From<StoreError> for SearchError {
+    fn from(e: StoreError) -> Self {
+        SearchError::Store(e)
+    }
+}
 
 /// Un document trouvé.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,34 +61,35 @@ pub struct SearchOutcome {
 }
 
 /// Analyse puis évalue une requête booléenne.
-pub fn search(index: &InMemoryIndex, input: &str) -> Result<SearchOutcome, ParseError> {
+pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, SearchError> {
     let query = parse(input)?;
-    let (docs, only_stopwords) = match boolean::evaluate(index, &query) {
+    let (docs, only_stopwords) = match boolean::evaluate(index, &query)? {
         Eval::Unconstrained => (Vec::new(), true),
         Eval::Docs(docs) => (docs, false),
     };
 
     let mut positive = Vec::new();
     positive_words(&query, false, &mut positive);
-    let terms: Vec<_> = positive
-        .iter()
-        .flat_map(|w| analyze_query_word(w))
-        .flat_map(|token| index.resolve(&token))
-        .collect();
+    let mut terms = Vec::new();
+    for token in positive.iter().flat_map(|w| analyze_query_word(w)) {
+        terms.extend(index.resolve(&token)?);
+    }
+    terms.sort_unstable();
+    terms.dedup();
 
-    let hits = docs
-        .into_iter()
-        .map(|doc| {
-            let first = terms
-                .iter()
-                .filter_map(|&id| index.positions_by_id(id, doc).and_then(|p| p.first().copied()))
-                .min();
-            Hit {
-                doc,
-                location: first.and_then(|pos| index.locate(doc, pos)),
+    let mut hits = Vec::with_capacity(docs.len());
+    for doc in docs {
+        let mut first: Option<u32> = None;
+        for &id in &terms {
+            if let Some(pos) = index.first_position(id, doc)? {
+                first = Some(first.map_or(pos, |f| f.min(pos)));
             }
-        })
-        .collect();
+        }
+        hits.push(Hit {
+            doc,
+            location: first.and_then(|pos| index.locate(doc, pos)),
+        });
+    }
     Ok(SearchOutcome { hits, only_stopwords })
 }
 
@@ -81,11 +116,13 @@ mod tests {
 
     use super::*;
     use crate::extract::text::from_string;
+    use crate::index::{FileStamp, InMemoryIndex};
 
     fn index_of(texts: &[&str]) -> InMemoryIndex {
         let mut index = InMemoryIndex::new();
         for (i, t) in texts.iter().enumerate() {
-            index.add_document(PathBuf::from(format!("doc{i}.txt")), &from_string(t.to_string()));
+            let path = PathBuf::from(format!("doc{i}.txt"));
+            index.add_document(path, FileStamp::default(), &from_string(t.to_string()));
         }
         index
     }
@@ -172,6 +209,9 @@ mod tests {
 
     #[test]
     fn erreur_de_syntaxe() {
-        assert_eq!(search(&corpus(), "(fourier"), Err(ParseError::MissingCloseParen));
+        assert!(matches!(
+            search(&corpus(), "(fourier"),
+            Err(SearchError::Parse(ParseError::MissingCloseParen))
+        ));
     }
 }

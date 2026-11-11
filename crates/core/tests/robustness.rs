@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use indexfiles_core::extract::text;
-use indexfiles_core::{InMemoryIndex, search};
+use indexfiles_core::{FileStamp, InMemoryIndex, IndexRead, search};
 
 struct Rng(u64);
 
@@ -30,7 +30,11 @@ fn octets_et_requetes_aleatoires() {
         let len = (rng.next() % 300) as usize;
         let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
         if let Ok(extracted) = text::extract(&bytes) {
-            index.add_document(PathBuf::from(format!("bruit{i}.txt")), &extracted);
+            index.add_document(
+                PathBuf::from(format!("bruit{i}.txt")),
+                FileStamp::default(),
+                &extracted,
+            );
         }
         // texte composé de morceaux piégeux
         let n = (rng.next() % 40) as usize;
@@ -39,6 +43,7 @@ fn octets_et_requetes_aleatoires() {
             .collect();
         index.add_document(
             PathBuf::from(format!("texte{i}.txt")),
+            FileStamp::default(),
             &text::from_string(s.clone()),
         );
         let _ = search(&index, &s);

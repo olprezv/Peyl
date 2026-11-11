@@ -11,7 +11,8 @@
 
 use super::parser::Query;
 use crate::analysis::analyze_query_word;
-use crate::index::{DocId, InMemoryIndex};
+use crate::index::{DocId, IndexRead};
+use crate::store::StoreError;
 
 /// Résultat de l'évaluation d'un nœud.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,17 +80,17 @@ pub fn difference(a: &[DocId], b: &[DocId]) -> Vec<DocId> {
     out
 }
 
-fn all_docs(index: &InMemoryIndex) -> Vec<DocId> {
+fn all_docs(index: &impl IndexRead) -> Vec<DocId> {
     (0..index.doc_count()).collect()
 }
 
-pub fn evaluate(index: &InMemoryIndex, query: &Query) -> Eval {
-    match query {
-        Query::Word(raw) => word(index, raw),
+pub fn evaluate(index: &impl IndexRead, query: &Query) -> Result<Eval, StoreError> {
+    Ok(match query {
+        Query::Word(raw) => word(index, raw)?,
         Query::Or(items) => {
             let mut acc: Option<Vec<DocId>> = None;
             for item in items {
-                if let Eval::Docs(docs) = evaluate(index, item) {
+                if let Eval::Docs(docs) = evaluate(index, item)? {
                     acc = Some(match acc {
                         None => docs,
                         Some(prev) => union(&prev, &docs),
@@ -105,12 +106,12 @@ pub fn evaluate(index: &InMemoryIndex, query: &Query) -> Eval {
             for item in items {
                 match item {
                     Query::Not(inner) => {
-                        if let Eval::Docs(docs) = evaluate(index, inner) {
+                        if let Eval::Docs(docs) = evaluate(index, inner)? {
                             negatives.push(docs);
                         }
                     }
                     other => {
-                        if let Eval::Docs(docs) = evaluate(index, other) {
+                        if let Eval::Docs(docs) = evaluate(index, other)? {
                             positives.push(docs);
                         }
                     }
@@ -129,28 +130,28 @@ pub fn evaluate(index: &InMemoryIndex, query: &Query) -> Eval {
                 }
             }
         }
-        Query::Not(inner) => match evaluate(index, inner) {
+        Query::Not(inner) => match evaluate(index, inner)? {
             Eval::Unconstrained => Eval::Unconstrained,
             Eval::Docs(docs) => Eval::Docs(difference(&all_docs(index), &docs)),
         },
-    }
+    })
 }
 
 /// Un mot de requête : ET entre ses tokens, OU entre les termes qui
 /// correspondent à chaque token (racines candidates, forme sans accents).
-fn word(index: &InMemoryIndex, raw: &str) -> Eval {
+fn word(index: &impl IndexRead, raw: &str) -> Result<Eval, StoreError> {
     let mut acc: Option<Vec<DocId>> = None;
     for token in analyze_query_word(raw) {
-        let docs = index.resolve(&token).into_iter().fold(Vec::new(), |acc, id| {
-            let ids: Vec<DocId> = index.postings_by_id(id).iter().map(|p| p.doc).collect();
-            union(&acc, &ids)
-        });
+        let mut docs = Vec::new();
+        for id in index.resolve(&token)? {
+            docs = union(&docs, &index.doc_ids(id)?);
+        }
         acc = Some(match acc {
             None => docs,
             Some(prev) => intersect(&prev, &docs),
         });
     }
-    acc.map_or(Eval::Unconstrained, Eval::Docs)
+    Ok(acc.map_or(Eval::Unconstrained, Eval::Docs))
 }
 
 #[cfg(test)]

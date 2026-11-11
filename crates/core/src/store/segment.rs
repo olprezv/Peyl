@@ -1,0 +1,486 @@
+//! Le fichier « segment » : un index complet, immuable, dans un seul fichier.
+//!
+//! # Disposition (entiers en little-endian)
+//!
+//! ```text
+//! ┌──────────────────────────────────────────────────────────────┐
+//! │ EN-TÊTE  16 o : "IXFSEG\r\n" · version u32 · réservé u32     │
+//! ├──────────────────────────────────────────────────────────────┤
+//! │ POSTINGS    listes de postings compressées, terme par terme  │
+//! │ TERMS       vocabulaire trié (table de chaînes)              │
+//! │ UNACCENTED  clés sans accents → termes (table de chaînes)    │
+//! │ DOCS        racine indexée + table des documents             │
+//! ├──────────────────────────────────────────────────────────────┤
+//! │ PIED  4 × (position u64 · longueur u64 · CRC-32 u32)         │
+//! │       CRC-32 du pied u32 · "IXFEND\r\n"                      │
+//! └──────────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! Le pied est à la fin, et pas dans l'en-tête, parce que les sections sont
+//! écrites l'une après l'autre : leurs positions ne sont connues qu'à la fin.
+//! Le lecteur lit donc d'abord les 92 derniers octets.
+//!
+//! Les signatures se terminent par `\r\n` (comme celle du PNG) : un outil qui
+//! convertirait les fins de ligne abîmerait la signature, et le fichier
+//! serait refusé au lieu d'être lu de travers.
+//!
+//! # POSTINGS : pour chaque terme, dans l'ordre du vocabulaire
+//!
+//! ```text
+//! varint longueur de la partie « documents »
+//! documents : pour chaque posting, varint écart de DocId, varint tf
+//! positions : pour chaque posting, tf varints (1re position, puis écarts)
+//! ```
+//!
+//! Documents et positions sont séparés : au jalon 3, BM25 n'aura besoin que
+//! des documents et des tf, et sautera les positions sans les décoder.
+//!
+//! # TERMS : charge utile de chaque terme
+//!
+//! `varint nombre de documents · varint position dans POSTINGS · varint longueur`
+//!
+//! # UNACCENTED : charge utile de chaque clé
+//!
+//! `varint nombre de termes · ordinaux des termes (1er, puis écarts)`
+//!
+//! # DOCS
+//!
+//! ```text
+//! chemin racine · varint nombre de documents
+//! pour chaque document :
+//!   chemin · u8 langue · varint nb de tokens · u8 unité (page/ligne)
+//!   varint nb d'unités · débuts d'unité (écarts) · varint taille · varint date
+//! chemin : u8 0 + varint longueur + UTF-8, ou u8 1 + varint nb + UTF-16 (Windows)
+//! ```
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use super::crc32::crc32;
+use super::strtable::{self, Table};
+use super::varint::{self, Cursor};
+use super::{StoreError, corrupt};
+use crate::analysis::Language;
+use crate::index::{DocId, DocMeta, FileStamp, InMemoryIndex, TermId};
+use crate::location::{LocationMap, UnitKind};
+
+pub const MAGIC: &[u8; 8] = b"IXFSEG\r\n";
+pub const MAGIC_END: &[u8; 8] = b"IXFEND\r\n";
+pub const VERSION: u32 = 1;
+
+const HEADER_LEN: usize = 16;
+const SECTION_COUNT: usize = 4;
+const FOOTER_LEN: usize = SECTION_COUNT * 20 + 4 + 8;
+
+const POSTINGS: usize = 0;
+const TERMS: usize = 1;
+const UNACCENTED: usize = 2;
+const DOCS: usize = 3;
+
+/// Encode un index en mémoire en un segment complet.
+pub fn encode(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
+    // Sur disque, l'identifiant d'un terme est son rang dans le vocabulaire
+    // trié. `ordinal_of[id mémoire] = rang`.
+    let mut by_term: Vec<TermId> = (0..index.term_count() as TermId).collect();
+    by_term.sort_unstable_by(|&a, &b| index.term(a).cmp(index.term(b)));
+    let mut ordinal_of = vec![0u32; by_term.len()];
+    for (ordinal, &id) in by_term.iter().enumerate() {
+        ordinal_of[id as usize] = ordinal as u32;
+    }
+
+    let mut postings = Vec::new();
+    let mut terms = strtable::Writer::new();
+    let mut payload = Vec::new();
+    for &id in &by_term {
+        let list = index.postings_by_id(id);
+        let start = postings.len();
+        encode_postings(list, &mut postings);
+        payload.clear();
+        varint::put(&mut payload, list.len() as u64);
+        varint::put(&mut payload, start as u64);
+        varint::put(&mut payload, (postings.len() - start) as u64);
+        terms.push(index.term(id).as_bytes(), &payload);
+    }
+
+    let mut keys: Vec<(&str, &[TermId])> = index.unaccented_entries().collect();
+    keys.sort_unstable_by_key(|&(key, _)| key);
+    let mut unaccented = strtable::Writer::new();
+    for (key, ids) in keys {
+        let mut ordinals: Vec<u32> = ids.iter().map(|&id| ordinal_of[id as usize]).collect();
+        ordinals.sort_unstable();
+        payload.clear();
+        varint::put(&mut payload, ordinals.len() as u64);
+        put_deltas(&mut payload, &ordinals);
+        unaccented.push(key.as_bytes(), &payload);
+    }
+
+    let sections = [
+        postings,
+        terms.finish(),
+        unaccented.finish(),
+        encode_docs(index, root),
+    ];
+
+    let mut out = Vec::with_capacity(HEADER_LEN + sections.iter().map(Vec::len).sum::<usize>() + FOOTER_LEN);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut footer = Vec::with_capacity(FOOTER_LEN);
+    for section in &sections {
+        footer.extend_from_slice(&(out.len() as u64).to_le_bytes());
+        footer.extend_from_slice(&(section.len() as u64).to_le_bytes());
+        footer.extend_from_slice(&crc32(section).to_le_bytes());
+        out.extend_from_slice(section);
+    }
+    let footer_crc = crc32(&footer);
+    out.extend_from_slice(&footer);
+    out.extend_from_slice(&footer_crc.to_le_bytes());
+    out.extend_from_slice(MAGIC_END);
+    out
+}
+
+fn encode_postings(list: &[crate::index::Posting], out: &mut Vec<u8>) {
+    let mut docs = Vec::new();
+    let mut positions = Vec::new();
+    let mut previous: Option<DocId> = None;
+    for posting in list {
+        varint::put(&mut docs, u64::from(posting.doc - previous.unwrap_or(0)));
+        varint::put(&mut docs, posting.positions.len() as u64);
+        previous = Some(posting.doc);
+        put_deltas(&mut positions, &posting.positions);
+    }
+    varint::put(out, docs.len() as u64);
+    out.extend_from_slice(&docs);
+    out.extend_from_slice(&positions);
+}
+
+/// Une suite croissante : la première valeur, puis les écarts.
+fn put_deltas(out: &mut Vec<u8>, values: &[u32]) {
+    let mut previous = 0;
+    for &v in values {
+        varint::put(out, u64::from(v - previous));
+        previous = v;
+    }
+}
+
+fn encode_docs(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_path(&mut out, root);
+    varint::put(&mut out, index.docs().len() as u64);
+    for doc in index.docs() {
+        put_path(&mut out, &doc.path);
+        out.push(match doc.language {
+            Language::French => 0,
+            Language::English => 1,
+        });
+        varint::put(&mut out, u64::from(doc.token_count));
+        out.push(match doc.locations.kind() {
+            UnitKind::Page => 0,
+            UnitKind::Line => 1,
+        });
+        let starts = doc.locations.starts();
+        varint::put(&mut out, starts.len() as u64);
+        put_deltas(&mut out, starts);
+        varint::put(&mut out, doc.stamp.size);
+        varint::put(&mut out, doc.stamp.modified_ns);
+    }
+    out
+}
+
+fn put_path(out: &mut Vec<u8>, path: &Path) {
+    if let Some(s) = path.to_str() {
+        out.push(0);
+        varint::put(out, s.len() as u64);
+        out.extend_from_slice(s.as_bytes());
+        return;
+    }
+    // Un chemin Windows peut contenir de l'UTF-16 invalide (rare) : on le
+    // garde tel quel, en unités de 16 bits, pour pouvoir rouvrir le fichier.
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        out.push(1);
+        varint::put(out, wide.len() as u64);
+        for unit in wide {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let lossy = path.to_string_lossy();
+        out.push(0);
+        varint::put(out, lossy.len() as u64);
+        out.extend_from_slice(lossy.as_bytes());
+    }
+}
+
+fn read_path(cursor: &mut Cursor<'_>) -> Result<PathBuf, StoreError> {
+    match cursor.u8()? {
+        0 => {
+            let len = cursor.varint_usize()?;
+            let s =
+                std::str::from_utf8(cursor.bytes(len)?).map_err(|_| corrupt("chemin : UTF-8 invalide"))?;
+            Ok(PathBuf::from(s))
+        }
+        1 => {
+            let count = cursor.varint_usize()?;
+            let raw = cursor.bytes(count.checked_mul(2).ok_or_else(|| corrupt("chemin trop long"))?)?;
+            let units: Vec<u16> = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
+                .collect();
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStringExt;
+                Ok(PathBuf::from(std::ffi::OsString::from_wide(&units)))
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(PathBuf::from(String::from_utf16_lossy(&units)))
+            }
+        }
+        _ => Err(corrupt("chemin : codage inconnu")),
+    }
+}
+
+/// Un segment vérifié : les positions de ses sections dans le fichier.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    sections: [Range<usize>; SECTION_COUNT],
+}
+
+impl Layout {
+    /// Vérifie signatures, version, pied et CRC de chaque section.
+    pub fn parse(bytes: &[u8]) -> Result<Layout, StoreError> {
+        if bytes.len() < HEADER_LEN + FOOTER_LEN {
+            return Err(corrupt("segment trop court"));
+        }
+        let mut header = Cursor::new(&bytes[..HEADER_LEN]);
+        if header.bytes(8)? != MAGIC {
+            return Err(corrupt("signature de segment absente"));
+        }
+        let version = header.u32_le()?;
+        if version != VERSION {
+            return Err(StoreError::UnsupportedVersion(version));
+        }
+        // Champ réservé à une future version : doit valoir 0 aujourd'hui.
+        // (Ainsi, chaque octet du fichier est vérifié par quelque chose.)
+        if header.u32_le()? != 0 {
+            return Err(corrupt("champ réservé non nul"));
+        }
+        let footer_start = bytes.len() - FOOTER_LEN;
+        let footer = &bytes[footer_start..];
+        if &footer[FOOTER_LEN - 8..] != MAGIC_END {
+            return Err(corrupt("signature de fin absente (fichier tronqué ?)"));
+        }
+        let table = &footer[..SECTION_COUNT * 20];
+        let mut cursor = Cursor::new(&footer[SECTION_COUNT * 20..]);
+        if cursor.u32_le()? != crc32(table) {
+            return Err(corrupt("pied de segment abîmé (CRC)"));
+        }
+        let mut cursor = Cursor::new(table);
+        let mut sections: [Range<usize>; SECTION_COUNT] = Default::default();
+        let mut expected_start = HEADER_LEN;
+        for range in sections.iter_mut() {
+            let start = usize::try_from(cursor.u64_le()?).map_err(|_| corrupt("position de section"))?;
+            let len = usize::try_from(cursor.u64_le()?).map_err(|_| corrupt("longueur de section"))?;
+            let crc = cursor.u32_le()?;
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| corrupt("section hors du fichier"))?;
+            if start != expected_start || end > footer_start {
+                return Err(corrupt("section hors du fichier"));
+            }
+            if crc32(&bytes[start..end]) != crc {
+                return Err(corrupt("section abîmée (CRC)"));
+            }
+            *range = start..end;
+            expected_start = end;
+        }
+        if expected_start != footer_start {
+            return Err(corrupt("octets inattendus avant le pied"));
+        }
+        Ok(Layout { sections })
+    }
+
+    pub fn postings<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.sections[POSTINGS].clone()]
+    }
+    pub fn terms<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.sections[TERMS].clone()]
+    }
+    pub fn unaccented<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.sections[UNACCENTED].clone()]
+    }
+    pub fn docs<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.sections[DOCS].clone()]
+    }
+}
+
+/// Décode la section DOCS : (racine indexée, documents).
+pub fn decode_docs(section: &[u8]) -> Result<(PathBuf, Vec<DocMeta>), StoreError> {
+    let mut cursor = Cursor::new(section);
+    let root = read_path(&mut cursor)?;
+    let count = cursor.varint_usize()?;
+    // Chaque document occupe au moins 8 octets : borne l'allocation initiale
+    // même si le nombre annoncé est absurde.
+    let mut docs = Vec::with_capacity(count.min(section.len() / 8));
+    for _ in 0..count {
+        let path = read_path(&mut cursor)?;
+        let language = match cursor.u8()? {
+            0 => Language::French,
+            1 => Language::English,
+            _ => return Err(corrupt("langue inconnue")),
+        };
+        let token_count = cursor.varint_u32()?;
+        let kind = match cursor.u8()? {
+            0 => UnitKind::Page,
+            1 => UnitKind::Line,
+            _ => return Err(corrupt("type d'unité inconnu")),
+        };
+        let unit_count = cursor.varint_usize()?;
+        let mut starts = Vec::with_capacity(unit_count.min(cursor.rest().len()));
+        let mut previous: u32 = 0;
+        for _ in 0..unit_count {
+            previous = previous
+                .checked_add(cursor.varint_u32()?)
+                .ok_or_else(|| corrupt("début d'unité hors limites"))?;
+            starts.push(previous);
+        }
+        let stamp = FileStamp {
+            size: cursor.varint()?,
+            modified_ns: cursor.varint()?,
+        };
+        docs.push(DocMeta {
+            path,
+            language,
+            token_count,
+            locations: LocationMap::new(kind, starts),
+            stamp,
+        });
+    }
+    if !cursor.is_empty() {
+        return Err(corrupt("octets inattendus après les documents"));
+    }
+    Ok((root, docs))
+}
+
+/// La liste de postings d'un terme, telle que stockée.
+pub struct TermPostings<'a> {
+    doc_freq: usize,
+    docs: &'a [u8],
+    positions: &'a [u8],
+}
+
+impl<'a> TermPostings<'a> {
+    /// Lit l'entrée du vocabulaire (charge utile) et localise ses postings.
+    pub fn locate(payload: &[u8], postings: &'a [u8]) -> Result<Self, StoreError> {
+        let mut cursor = Cursor::new(payload);
+        let doc_freq = cursor.varint_usize()?;
+        let start = cursor.varint_usize()?;
+        let len = cursor.varint_usize()?;
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= postings.len())
+            .ok_or_else(|| corrupt("postings hors de la section"))?;
+        let mut cursor = Cursor::new(&postings[start..end]);
+        let docs_len = cursor.varint_usize()?;
+        let docs = cursor.bytes(docs_len)?;
+        Ok(TermPostings {
+            doc_freq,
+            docs,
+            positions: cursor.rest(),
+        })
+    }
+
+    /// Parcourt les (doc, tf). `doc_count` sert à refuser un DocId impossible.
+    fn for_each_doc(&self, doc_count: u32, mut f: impl FnMut(DocId, u32) -> bool) -> Result<(), StoreError> {
+        let mut cursor = Cursor::new(self.docs);
+        let mut previous: Option<DocId> = None;
+        for _ in 0..self.doc_freq {
+            let delta = cursor.varint_u32()?;
+            let doc = match previous {
+                None => delta,
+                Some(_) if delta == 0 => return Err(corrupt("postings non triés")),
+                Some(p) => p
+                    .checked_add(delta)
+                    .ok_or_else(|| corrupt("DocId hors limites"))?,
+            };
+            if doc >= doc_count {
+                return Err(corrupt("DocId hors limites"));
+            }
+            let tf = cursor.varint_u32()?;
+            if tf == 0 {
+                return Err(corrupt("posting sans occurrence"));
+            }
+            previous = Some(doc);
+            if !f(doc, tf) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn doc_ids(&self, doc_count: u32) -> Result<Vec<DocId>, StoreError> {
+        let mut out = Vec::with_capacity(self.doc_freq.min(self.docs.len()));
+        self.for_each_doc(doc_count, |doc, _| {
+            out.push(doc);
+            true
+        })?;
+        Ok(out)
+    }
+
+    /// Première position du terme dans `target`, en sautant les positions des
+    /// documents précédents (la somme de leurs tf).
+    pub fn first_position(&self, doc_count: u32, target: DocId) -> Result<Option<u32>, StoreError> {
+        let mut skip: u64 = 0;
+        let mut found = false;
+        self.for_each_doc(doc_count, |doc, tf| {
+            if doc == target {
+                found = true;
+                return false;
+            }
+            if doc > target {
+                return false;
+            }
+            skip += u64::from(tf);
+            true
+        })?;
+        if !found {
+            return Ok(None);
+        }
+        let mut cursor = Cursor::new(self.positions);
+        for _ in 0..skip {
+            cursor.varint()?;
+        }
+        Ok(Some(cursor.varint_u32()?))
+    }
+}
+
+/// Décode la liste d'ordinaux d'une clé sans accents.
+pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>, StoreError> {
+    let mut cursor = Cursor::new(payload);
+    let n = cursor.varint_usize()?;
+    let mut out = Vec::with_capacity(n.min(payload.len()));
+    let mut previous: u32 = 0;
+    for _ in 0..n {
+        previous = previous
+            .checked_add(cursor.varint_u32()?)
+            .ok_or_else(|| corrupt("ordinal hors limites"))?;
+        if previous as usize >= term_count {
+            return Err(corrupt("ordinal hors limites"));
+        }
+        out.push(previous);
+    }
+    Ok(out)
+}
+
+/// Vérifie la structure des deux tables (en O(1)).
+pub fn check_tables(bytes: &[u8], layout: &Layout) -> Result<(), StoreError> {
+    Table::parse(layout.terms(bytes))?;
+    Table::parse(layout.unaccented(bytes))?;
+    Ok(())
+}

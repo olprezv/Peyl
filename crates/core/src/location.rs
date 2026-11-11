@@ -52,6 +52,11 @@ impl LocationMap {
         self.starts.len()
     }
 
+    /// Position du premier token de chaque unité.
+    pub fn starts(&self) -> &[u32] {
+        &self.starts
+    }
+
     /// L'unité qui contient la position `pos`.
     pub fn locate(&self, pos: u32) -> Option<Location> {
         // nombre d'unités qui commencent avant ou à `pos` = numéro de l'unité

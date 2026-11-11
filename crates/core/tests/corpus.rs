@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use indexfiles_core::location::Location;
-use indexfiles_core::{BuildOptions, BuildReport, build_index, search};
+use indexfiles_core::{BuildOptions, BuildReport, IndexRead, build_index, search};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/corpus")
