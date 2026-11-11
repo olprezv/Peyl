@@ -152,7 +152,7 @@ impl Manifest {
     }
 
     fn read(dir: &Path) -> Result<Manifest, StoreError> {
-        match fs::read(dir.join(MANIFEST)) {
+        match with_retry(|| fs::read(dir.join(MANIFEST))) {
             Ok(bytes) => Manifest::decode(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(StoreError::NotFound(dir.to_path_buf()))
@@ -169,6 +169,27 @@ fn segment_name(generation: u64) -> String {
 /// La génération d'un nom de segment (`seg_00000003.ixf` → 3).
 fn segment_generation(name: &str) -> Option<u64> {
     name.strip_prefix("seg_")?.strip_suffix(".ixf")?.parse().ok()
+}
+
+/// Réessaie une opération de fichier qui échoue avec « accès refusé ».
+///
+/// Sous Windows, un fichier qu'un autre processus est en train de remplacer
+/// (renommage par-dessus) ou de supprimer alors qu'il est encore ouvert est
+/// brièvement inaccessible : l'ouvrir renvoie `ERROR_ACCESS_DENIED` au lieu
+/// de l'ancienne ou de la nouvelle version. Cet état dure quelques
+/// millisecondes ; on attend un peu et on recommence (au plus ~1 s).
+fn with_retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ATTEMPTS: u64 = 40;
+    let mut attempt = 1;
+    loop {
+        match op() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
+                std::thread::sleep(std::time::Duration::from_millis(attempt.min(50)));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Écrit un fichier et attend qu'il soit réellement sur le disque.
@@ -211,7 +232,7 @@ pub fn save(index: &InMemoryIndex, root: &Path, dir: &Path) -> Result<SaveReport
     let tmp = dir.join(format!("{name}.tmp"));
     write_durably(&tmp, &bytes)?;
     let segment_path = dir.join(&name);
-    fs::rename(&tmp, &segment_path)?;
+    with_retry(|| fs::rename(&tmp, &segment_path))?;
 
     // 2. le manifeste, remplacé d'un seul coup
     let manifest = Manifest {
@@ -219,7 +240,7 @@ pub fn save(index: &InMemoryIndex, root: &Path, dir: &Path) -> Result<SaveReport
         segment: name.clone(),
     };
     write_durably(&dir.join(MANIFEST_TMP), &manifest.encode())?;
-    fs::rename(dir.join(MANIFEST_TMP), dir.join(MANIFEST))?;
+    with_retry(|| fs::rename(dir.join(MANIFEST_TMP), dir.join(MANIFEST)))?;
 
     // 3. le ménage : tout ce qui n'est pas le segment courant
     cleanup(dir, &name);
@@ -259,17 +280,30 @@ pub struct DiskIndex {
 
 impl DiskIndex {
     /// Ouvre l'index courant du dossier `dir`.
+    ///
+    /// Une indexation peut remplacer l'index entre la lecture du manifeste et
+    /// celle du segment, et supprimer l'ancien segment au passage. Dans ce cas,
+    /// on relit le manifeste, qui désigne alors le nouveau segment.
     pub fn open(dir: &Path) -> Result<DiskIndex, StoreError> {
-        let manifest = Manifest::read(dir)?;
-        let segment_path = dir.join(&manifest.segment);
-        let bytes = match fs::read(&segment_path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(corrupt("le segment désigné par le manifeste est absent"));
+        const ATTEMPTS: usize = 3;
+        let mut previous_generation = None;
+        for _ in 0..ATTEMPTS {
+            let manifest = Manifest::read(dir)?;
+            let segment_path = dir.join(&manifest.segment);
+            match with_retry(|| fs::read(&segment_path)) {
+                Ok(bytes) => return Self::from_bytes(bytes, manifest.generation, segment_path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // Même génération qu'à l'essai précédent : le segment a
+                    // vraiment disparu, ce n'est pas une indexation en cours.
+                    if previous_generation == Some(manifest.generation) {
+                        break;
+                    }
+                    previous_generation = Some(manifest.generation);
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
-        };
-        Self::from_bytes(bytes, manifest.generation, segment_path)
+        }
+        Err(corrupt("le segment désigné par le manifeste est absent"))
     }
 
     /// Ouvre un segment déjà chargé en mémoire (sans manifeste). Sert aux

@@ -294,3 +294,29 @@ fn chemin_windows_non_utf8() {
     assert_eq!(disk.doc(0).path, weird);
     assert_eq!(disk.doc(1).path, outside);
 }
+
+#[test]
+fn recherche_pendant_une_reindexation() {
+    // Un thread réindexe en boucle pendant que l'autre ouvre l'index et
+    // cherche : chaque ouverture doit réussir et voir un index complet.
+    let dir = scratch("concurrence");
+    let memory = corpus_index();
+    store::save(&memory, &corpus_dir(), &dir).unwrap();
+
+    let writer_dir = dir.clone();
+    let writer = std::thread::spawn(move || {
+        let memory = corpus_index();
+        for _ in 0..40 {
+            store::save(&memory, &corpus_dir(), &writer_dir).unwrap();
+        }
+    });
+    let mut opens = 0;
+    while !writer.is_finished() {
+        let disk = DiskIndex::open(&dir).unwrap_or_else(|e| panic!("ouverture n° {opens} : {e}"));
+        assert_eq!(results(&disk, "convolution").len(), 1);
+        opens += 1;
+    }
+    writer.join().unwrap();
+    assert!(opens > 0);
+    assert_eq!(DiskIndex::open(&dir).unwrap().generation(), 41);
+}
