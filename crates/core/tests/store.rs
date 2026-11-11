@@ -78,6 +78,12 @@ fn aller_retour_identique_a_la_memoire() {
     assert_eq!(disk.unaccented_count().unwrap(), memory.unaccented_count());
     // Métadonnées des documents : chemins, langue, longueur, pages/lignes, date.
     assert_eq!(disk.docs(), memory.docs());
+    // Les chemins sont stockés relativement à la racine : le nom du dossier
+    // racine n'apparaît qu'une fois dans le fichier.
+    let bytes = fs::read(segment_file(&dir)).unwrap();
+    let needle = b"fixtures";
+    let occurrences = bytes.windows(needle.len()).filter(|w| w == needle).count();
+    assert_eq!(occurrences, 1);
     for query in QUERIES {
         assert_eq!(
             results(&disk, query),
@@ -270,16 +276,21 @@ fn chemin_windows_non_utf8() {
 
     // Un nom de fichier Windows peut contenir une moitié de paire UTF-16 :
     // il n'a pas d'équivalent UTF-8, mais doit survivre à l'aller-retour.
-    let weird = PathBuf::from(OsString::from_wide(&[
-        0x0063, 0xD800, 0x002E, 0x0074, 0x0078, 0x0074,
-    ]));
+    let root = Path::new("C:\\racine");
+    let name = OsString::from_wide(&[0x0063, 0xD800, 0x002E, 0x0074, 0x0078, 0x0074]);
+    let weird = root.join(&name);
     assert!(weird.to_str().is_none());
+    // Un document hors de la racine (cas qui ne se produit pas en pratique)
+    // est stocké en absolu et doit lui aussi revenir intact.
+    let outside = PathBuf::from("D:\\ailleurs\\note.txt");
     let mut memory = InMemoryIndex::new();
     let text = indexfiles_core::extract::text::from_string("bonjour".into());
     memory.add_document(weird.clone(), FileStamp::default(), &text);
+    memory.add_document(outside.clone(), FileStamp::default(), &text);
 
     let dir = scratch("chemin-utf16");
-    store::save(&memory, Path::new("C:\\racine"), &dir).unwrap();
+    store::save(&memory, root, &dir).unwrap();
     let disk = DiskIndex::open(&dir).unwrap();
     assert_eq!(disk.doc(0).path, weird);
+    assert_eq!(disk.doc(1).path, outside);
 }

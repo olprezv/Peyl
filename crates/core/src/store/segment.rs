@@ -48,10 +48,15 @@
 //! ```text
 //! chemin racine · varint nombre de documents
 //! pour chaque document :
-//!   chemin · u8 langue · varint nb de tokens · u8 unité (page/ligne)
+//!   chemin relatif · u8 langue · varint nb de tokens · u8 unité (page/ligne)
 //!   varint nb d'unités · débuts d'unité (écarts) · varint taille · varint date
 //! chemin : u8 0 + varint longueur + UTF-8, ou u8 1 + varint nb + UTF-16 (Windows)
 //! ```
+//!
+//! Les chemins des documents sont stockés **relativement à la racine**, qui
+//! n'est écrite qu'une fois : sur 20 000 fichiers, répéter le début du chemin
+//! (`C:\Users\…\Cours\`) coûterait des mégaoctets. Un chemin hors de la racine
+//! reste absolu, et `racine.join(chemin)` le rend alors tel quel.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -168,7 +173,7 @@ fn encode_docs(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
     put_path(&mut out, root);
     varint::put(&mut out, index.docs().len() as u64);
     for doc in index.docs() {
-        put_path(&mut out, &doc.path);
+        put_path(&mut out, doc.path.strip_prefix(root).unwrap_or(&doc.path));
         out.push(match doc.language {
             Language::French => 0,
             Language::English => 1,
@@ -329,7 +334,7 @@ pub fn decode_docs(section: &[u8]) -> Result<(PathBuf, Vec<DocMeta>), StoreError
     // même si le nombre annoncé est absurde.
     let mut docs = Vec::with_capacity(count.min(section.len() / 8));
     for _ in 0..count {
-        let path = read_path(&mut cursor)?;
+        let path = root.join(read_path(&mut cursor)?);
         let language = match cursor.u8()? {
             0 => Language::French,
             1 => Language::English,
