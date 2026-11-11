@@ -93,8 +93,14 @@ pub trait IndexRead {
     /// Les documents qui contiennent le terme, triés.
     fn doc_ids(&self, term: TermId) -> Result<Vec<DocId>, StoreError>;
 
-    /// La première position du terme dans le document, s'il y apparaît.
-    fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError>;
+    /// La première position du terme dans chacun des documents `docs`
+    /// (triés), ou `None` s'il n'y apparaît pas.
+    fn first_positions(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Option<u32>>, StoreError>;
+
+    /// La première position du terme dans un document.
+    fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError> {
+        Ok(self.first_positions(term, &[doc])?[0])
+    }
 
     /// Localisation (page, ligne) d'une position dans un document.
     fn locate(&self, doc: DocId, position: u32) -> Option<Location> {

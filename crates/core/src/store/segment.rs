@@ -401,67 +401,92 @@ impl<'a> TermPostings<'a> {
         })
     }
 
-    /// Parcourt les (doc, tf). `doc_count` sert à refuser un DocId impossible.
-    fn for_each_doc(&self, doc_count: u32, mut f: impl FnMut(DocId, u32) -> bool) -> Result<(), StoreError> {
-        let mut cursor = Cursor::new(self.docs);
-        let mut previous: Option<DocId> = None;
-        for _ in 0..self.doc_freq {
-            let delta = cursor.varint_u32()?;
-            let doc = match previous {
-                None => delta,
-                Some(_) if delta == 0 => return Err(corrupt("postings non triés")),
-                Some(p) => p
-                    .checked_add(delta)
-                    .ok_or_else(|| corrupt("DocId hors limites"))?,
-            };
-            if doc >= doc_count {
-                return Err(corrupt("DocId hors limites"));
-            }
-            let tf = cursor.varint_u32()?;
-            if tf == 0 {
-                return Err(corrupt("posting sans occurrence"));
-            }
-            previous = Some(doc);
-            if !f(doc, tf) {
-                break;
-            }
+    /// Un curseur sur les (doc, tf) de ce terme. `doc_count` sert à refuser un
+    /// DocId impossible.
+    fn docs(&self, doc_count: u32) -> DocCursor<'a> {
+        DocCursor {
+            cursor: Cursor::new(self.docs),
+            remaining: self.doc_freq,
+            previous: None,
+            doc_count,
         }
-        Ok(())
     }
 
     pub fn doc_ids(&self, doc_count: u32) -> Result<Vec<DocId>, StoreError> {
         let mut out = Vec::with_capacity(self.doc_freq.min(self.docs.len()));
-        self.for_each_doc(doc_count, |doc, _| {
+        let mut docs = self.docs(doc_count);
+        while let Some((doc, _)) = docs.next()? {
             out.push(doc);
-            true
-        })?;
+        }
         Ok(out)
     }
 
-    /// Première position du terme dans `target`, en sautant les positions des
-    /// documents précédents (la somme de leurs tf).
-    pub fn first_position(&self, doc_count: u32, target: DocId) -> Result<Option<u32>, StoreError> {
-        let mut skip: u64 = 0;
-        let mut found = false;
-        self.for_each_doc(doc_count, |doc, tf| {
-            if doc == target {
-                found = true;
-                return false;
+    /// Première position du terme dans chacun des documents `targets` (triés),
+    /// en **un seul passage** sur les postings : on avance en parallèle dans
+    /// la liste des documents du terme et dans `targets`, et on saute les
+    /// positions des documents qui ne nous intéressent pas.
+    ///
+    /// Le coût est linéaire en la taille des postings du terme, quel que soit
+    /// le nombre de résultats. (Chercher chaque résultat séparément en
+    /// repartant du début coûtait un passage *par résultat* : 1 s pour 5 000
+    /// résultats.)
+    pub fn first_positions(&self, doc_count: u32, targets: &[DocId]) -> Result<Vec<Option<u32>>, StoreError> {
+        let mut out = vec![None; targets.len()];
+        let mut positions = Cursor::new(self.positions);
+        let mut docs = self.docs(doc_count);
+        let mut t = 0;
+        while t < targets.len() {
+            let Some((doc, tf)) = docs.next()? else { break };
+            while t < targets.len() && targets[t] < doc {
+                t += 1;
             }
-            if doc > target {
-                return false;
+            let wanted = t < targets.len() && targets[t] == doc;
+            for i in 0..tf {
+                let position = positions.varint_u32()?;
+                if wanted && i == 0 {
+                    out[t] = Some(position);
+                }
             }
-            skip += u64::from(tf);
-            true
-        })?;
-        if !found {
+            if wanted {
+                t += 1;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Décodage séquentiel des (doc, tf) d'une liste de postings, avec
+/// vérification : DocId strictement croissants et existants, tf non nul.
+struct DocCursor<'a> {
+    cursor: Cursor<'a>,
+    remaining: usize,
+    previous: Option<DocId>,
+    doc_count: u32,
+}
+
+impl DocCursor<'_> {
+    fn next(&mut self) -> Result<Option<(DocId, u32)>, StoreError> {
+        if self.remaining == 0 {
             return Ok(None);
         }
-        let mut cursor = Cursor::new(self.positions);
-        for _ in 0..skip {
-            cursor.varint()?;
+        self.remaining -= 1;
+        let delta = self.cursor.varint_u32()?;
+        let doc = match self.previous {
+            None => delta,
+            Some(_) if delta == 0 => return Err(corrupt("postings non triés")),
+            Some(p) => p
+                .checked_add(delta)
+                .ok_or_else(|| corrupt("DocId hors limites"))?,
+        };
+        if doc >= self.doc_count {
+            return Err(corrupt("DocId hors limites"));
         }
-        Ok(Some(cursor.varint_u32()?))
+        let tf = self.cursor.varint_u32()?;
+        if tf == 0 {
+            return Err(corrupt("posting sans occurrence"));
+        }
+        self.previous = Some(doc);
+        Ok(Some((doc, tf)))
     }
 }
 

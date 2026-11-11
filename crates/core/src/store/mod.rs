@@ -416,8 +416,8 @@ impl IndexRead for DiskIndex {
         self.term_postings(term)?.doc_ids(self.doc_count())
     }
 
-    fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError> {
-        self.term_postings(term)?.first_position(self.doc_count(), doc)
+    fn first_positions(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Option<u32>>, StoreError> {
+        self.term_postings(term)?.first_positions(self.doc_count(), docs)
     }
 }
 

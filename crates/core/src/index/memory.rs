@@ -189,12 +189,16 @@ impl IndexRead for InMemoryIndex {
         Ok(self.postings_by_id(term).iter().map(|p| p.doc).collect())
     }
 
-    fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError> {
+    fn first_positions(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Option<u32>>, StoreError> {
         let list = self.postings_by_id(term);
-        Ok(list
-            .binary_search_by_key(&doc, |p| p.doc)
-            .ok()
-            .and_then(|i| list[i].positions.first().copied()))
+        Ok(docs
+            .iter()
+            .map(|&doc| {
+                list.binary_search_by_key(&doc, |p| p.doc)
+                    .ok()
+                    .and_then(|i| list[i].positions.first().copied())
+            })
+            .collect())
     }
 }
 

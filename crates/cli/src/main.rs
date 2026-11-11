@@ -49,7 +49,8 @@ enum Command {
     /// Syntaxe : `a b` (ET implicite), `a AND b`, `a OR b`, `NOT a` ou `-a`,
     /// parenthèses. Opérateurs en MAJUSCULES.
     Search {
-        /// La requête, entre guillemets.
+        /// La requête, entre guillemets. Peut commencer par un tiret (`"-brouillon"`).
+        #[arg(allow_hyphen_values = true)]
         query: String,
         /// Nombre maximal de résultats affichés.
         #[arg(long, default_value_t = 50)]
@@ -135,6 +136,18 @@ fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path)
     let start = Instant::now();
     let report = build_index(&root, &options);
     let build_time = start.elapsed();
+
+    // Un dossier d'index ne contient qu'un dossier indexé à la fois (plusieurs
+    // dossiers : plus tard). On prévient avant d'écraser celui d'un autre.
+    if let Ok(previous) = DiskIndex::open(index_dir)
+        && previous.root() != root
+    {
+        eprintln!(
+            "attention : l'index de « {} » est remplacé par celui de « {} »              (utilise --index-dir pour garder les deux)",
+            previous.root().display(),
+            root.display()
+        );
+    }
 
     let start = Instant::now();
     let saved = store::save(&report.index, &root, index_dir).map_err(|e| e.to_string())?;

@@ -114,6 +114,16 @@ fn postings_identiques_terme_par_terme() {
         }
     }
     assert_eq!(disk.term_id("inexistantxyz").unwrap(), None);
+
+    // En un seul passage, pour tous les documents à la fois : même résultat.
+    let all: Vec<u32> = (0..memory.doc_count()).collect();
+    for memory_id in 0..memory.term_count() as u32 {
+        let disk_id = disk.term_id(memory.term(memory_id)).unwrap().unwrap();
+        assert_eq!(
+            disk.first_positions(disk_id, &all).unwrap(),
+            memory.first_positions(memory_id, &all).unwrap()
+        );
+    }
 }
 
 #[test]

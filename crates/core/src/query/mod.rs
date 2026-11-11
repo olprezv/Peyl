@@ -77,19 +77,24 @@ pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, Sear
     terms.sort_unstable();
     terms.dedup();
 
-    let mut hits = Vec::with_capacity(docs.len());
-    for doc in docs {
-        let mut first: Option<u32> = None;
-        for &id in &terms {
-            if let Some(pos) = index.first_position(id, doc)? {
-                first = Some(first.map_or(pos, |f| f.min(pos)));
+    // Première occurrence d'un mot positif dans chaque résultat : un passage
+    // par terme sur ses postings, pas un passage par (terme, résultat).
+    let mut first: Vec<Option<u32>> = vec![None; docs.len()];
+    for &id in &terms {
+        for (slot, pos) in first.iter_mut().zip(index.first_positions(id, &docs)?) {
+            if let Some(pos) = pos {
+                *slot = Some(slot.map_or(pos, |f| f.min(pos)));
             }
         }
-        hits.push(Hit {
+    }
+    let hits = docs
+        .iter()
+        .zip(first)
+        .map(|(&doc, first)| Hit {
             doc,
             location: first.and_then(|pos| index.locate(doc, pos)),
-        });
-    }
+        })
+        .collect();
     Ok(SearchOutcome { hits, only_stopwords })
 }
 
