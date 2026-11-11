@@ -1,9 +1,8 @@
 # Architecture
 
-Statut : **jalon 1 réalisé**. Les sections 1 à 5 décrivent le code tel qu'il est, et les
-écarts avec la proposition initiale sont listés en section 9. La section 6 (format disque)
-reste **provisoire** : elle sert à vérifier que les choix du jalon 1 ne bloqueront pas les
-jalons 2 et 5.
+Statut : **jalons 1 et 2 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
+et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
+est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md).
 
 ---
 
@@ -28,13 +27,20 @@ IndexFiles/
 │   │       │   ├── stem/          racinisation FR et EN (Snowball, traduit à la main)
 │   │       │   └── mod.rs         pipeline complet, détection de langue
 │   │       ├── index/          ÉCRIT DE ZÉRO
-│   │       │   └── mod.rs         Posting, DocMeta, InMemoryIndex
+│   │       │   ├── mod.rs         Posting, DocMeta, FileStamp, trait IndexRead
+│   │       │   └── memory.rs      InMemoryIndex (analyse au fil de l'eau + cache)
 │   │       ├── query/          ÉCRIT DE ZÉRO
 │   │       │   ├── parser.rs      requête texte → AST
 │   │       │   ├── boolean.rs     évaluation par fusion de listes triées
 │   │       │   └── mod.rs         search() : évaluation + localisation des résultats
+│   │       ├── store/          ÉCRIT DE ZÉRO (jalon 2)
+│   │       │   ├── varint.rs      entiers à longueur variable, lecture bornée
+│   │       │   ├── crc32.rs       somme de contrôle
+│   │       │   ├── strtable.rs    table de chaînes triées, préfixes partagés, blocs
+│   │       │   ├── segment.rs     format du fichier segment (écriture, lecture)
+│   │       │   └── mod.rs         MANIFEST, enregistrement atomique, DiskIndex
 │   │       └── walk.rs         parcours des dossiers et exclusions
-│   │   └── tests/              intégration : corpus, listes Snowball, robustesse
+│   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage
 │   └── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
 ├── tests/fixtures/             corpus versionné + listes de référence Snowball
 └── docs/
@@ -227,16 +233,18 @@ atom  := MOT | "(" or ")"
 - Dans un ET, les listes les plus courtes sont intersectées en premier.
 - Les guillemets sont ignorés pour l'instant : la phrase exacte arrive au jalon 3.
 
-**Sortie du CLI au jalon 1** : on liste les fichiers trouvés avec la localisation de la
-première occurrence, par exemple `cours/signal.pdf  (page 3)`, triés par chemin. Il n'y a
-pas encore de classement ; BM25 arrive au jalon 3.
+**Sortie du CLI** : on liste les fichiers trouvés avec la localisation de la première
+occurrence, par exemple `cours/signal.pdf  (page 3)`, triés par chemin. Il n'y a pas
+encore de classement ; BM25 arrive au jalon 3.
 
 ```
-indexfiles search <dossier> "<requête>" [--exclude <motif>]... [--limit N] [-v]
-indexfiles stats  <dossier> [--exclude <motif>]... [-v]   # documents, termes, temps
+indexfiles index  <dossier> [--exclude <motif>]... [-v] [--index-dir D]   # construit + enregistre
+indexfiles search "<requête>" [--limit N] [--index-dir D]                # recharge + cherche
+indexfiles stats  [--index-dir D]                                        # décrit l'index
 ```
 
-Au jalon 1, l'index est reconstruit à chaque commande, puisque rien n'est encore persisté.
+Depuis le jalon 2, l'index est enregistré (par défaut dans
+`%LOCALAPPDATA%\IndexFiles\index`) et rechargé à chaque recherche.
 Exclusions par défaut : `.git`, `.hg`, `.svn`, `node_modules`, `target`, `.venv`, `venv`,
 `__pycache__`, `.idea`, `.vscode`, `.gradle`, `.index`. Un motif porte sur le nom d'un
 fichier ou d'un dossier, sans tenir compte de la casse : `build` (nom exact) ou `*.log`
@@ -255,43 +263,43 @@ fichier ou d'un dossier, sans tenir compte de la casse : `build` (nom exact) ou 
   maximale.
 - Robustesse : octets et requêtes aléatoires, sans plantage.
 
+**Tests du jalon 2** (91 tests au total) : aller-retour disque identique à la mémoire,
+crash simulé, chaque octet abîmé détecté, corruption masquée sans panique, recherche
+pendant une réindexation. Détail dans [`jalon2.md`](jalon2.md), section 7.
+
 ---
 
-## 6. Format sur disque : provisoire, pour les jalons 2 et 5
+## 6. Format sur disque (jalon 2, réalisé)
 
-Il faut une seule conception qui couvre la persistance (jalon 2), les mises à jour
-incrémentales, la résistance aux crashs et la recherche concurrente (jalon 5). On propose
-des **segments immuables avec un manifeste remplacé de façon atomique**, le principe de
-Lucene, mais réimplémenté ici.
+Le principe est celui de Lucene, réimplémenté ici : des **segments immuables** et un
+**manifeste remplacé d'un seul coup**. Il couvre la persistance (jalon 2) et prépare les
+mises à jour incrémentales et la recherche concurrente (jalon 5).
 
 ```
-.index/
-├── MANIFEST          génération courante, liste des segments, somme de contrôle
-├── seg_000001.terms  vocabulaire trié, préfixes partagés par blocs, index clairsemé
-├── seg_000001.post   postings : nb de docs, puis DocId en delta+varint, tf, positions en delta+varint
-├── seg_000001.docs   table des documents : chemin, mtime, taille, token_count, LocationMap
-└── seg_000001.del    bitmap des documents supprimés ou remplacés (tombstones)
+%LOCALAPPDATA%\IndexFiles\index\
+├── MANIFEST            génération courante + nom de son segment, CRC
+└── seg_00000003.ixf    un index complet : POSTINGS · TERMS · UNACCENTED · DOCS + pied
 ```
 
-- **Immuable** : un segment écrit n'est plus jamais modifié. Ajouter ou modifier un
-  fichier crée un nouveau petit segment, et l'ancienne version du document est marquée
-  dans le `.del` de son segment. Des segments sont fusionnés en tâche de fond.
-- **Résistance aux crashs** : on écrit le segment, on appelle `fsync`, puis on écrit
-  `MANIFEST.tmp`, on appelle `fsync` et on fait un `rename` atomique sur `MANIFEST`. Sous
-  Windows, `std::fs::rename` utilise `MoveFileExW` avec `REPLACE_EXISTING`. Un crash
-  laisse donc soit l'ancien manifeste, soit le nouveau, jamais un état mélangé. Au
-  démarrage, les fichiers non référencés par le manifeste sont supprimés.
-- **Concurrence** : un lecteur prend un *instantané* `Arc<Snapshot>` (la liste des
-  segments à un instant donné) et l'utilise sans verrou. L'indexeur publie un nouvel
-  instantané quand il a fini. Les recherches ne bloquent jamais l'indexation, et
-  inversement.
-- **Vocabulaire trié** : il donne la recherche dichotomique, le parcours ordonné pour
-  l'automate de Levenshtein du jalon 3 et une bonne compression par préfixes partagés.
-- **Lecture** : `mmap` (crate `memmap2`) est envisagé pour ne pas charger tout l'index en
-  RAM. À décider au jalon 2 avec des mesures.
-
-Le détail octet par octet (en-têtes, versions, sommes de contrôle) sera écrit au début du
-jalon 2.
+- **Un seul fichier par segment**, découpé en sections avec un pied qui donne la position
+  et le CRC-32 de chacune. La proposition en prévoyait quatre ; voir `jalon2.md`, 6.3.
+- **Postings** : écarts de DocId et de positions en varint. Documents et positions sont
+  séparés, pour que BM25 ne décode pas les positions.
+- **Vocabulaire et clés sans accents** : tables de chaînes triées, avec préfixes partagés
+  et blocs de 16, consultées par dichotomie. L'identifiant d'un terme sur disque est son
+  rang alphabétique.
+- **Documents** : chemins relatifs à la racine (UTF-8, ou UTF-16 brut pour les noms
+  Windows non UTF-8), langue, débuts de page ou de ligne, taille et date du fichier.
+- **Résistance aux crashs** : segment `.tmp` → `fsync` → renommage, puis `MANIFEST.tmp` →
+  `fsync` → renommage par-dessus `MANIFEST`, puis ménage. La lecture ne supprime jamais
+  rien : c'est l'écriture suivante qui fait le ménage.
+- **Lecture** : le segment est lu en entier puis fermé, et décodé à la demande. On n'utilise
+  pas `mmap`, qui empêcherait sous Windows de remplacer le fichier pendant une recherche.
+- **Concurrence entre processus** : si le segment disparaît pendant l'ouverture, on relit
+  le manifeste ; « accès refusé » pendant un remplacement provoque un nouvel essai bref.
+- **Reste à faire au jalon 5** : plusieurs segments par manifeste, marques de documents
+  supprimés (*tombstones*), fusion en tâche de fond, et instantané partagé
+  `Arc<Snapshot>` pour chercher sans verrou dans le même processus.
 
 ---
 
@@ -369,8 +377,19 @@ La surface d'attaque est donc surtout la lecture des formats.
    accents fonctionnent, même à une autre flexion (section 3).
 6. **Un seul `String` par document** et des débuts d'unité, au lieu d'un bloc de texte
    par ligne (section 2).
-7. **Modules regroupés** : `index/mod.rs` au lieu de trois fichiers, et `location.rs` à
-   part. Ils seront redécoupés au jalon 2, quand le format disque arrivera.
+7. **Modules regroupés** : `location.rs` à part, et `index/` découpé au jalon 2 en
+   `mod.rs` (types et trait) et `memory.rs`.
+
+**Écarts du jalon 2 :**
+
+8. **Analyse au fil de l'eau** avec un cache par document, au lieu d'une liste complète
+   des tokens. Sur un `.log` de 40 Mo, on passe de 16 s et ~700 Mo à 3,5 s et ~240 Mo.
+9. **Un seul fichier par segment** au lieu de quatre (section 6).
+10. **Pas de `mmap`** : lecture complète du segment (section 6).
+11. **Trait `IndexRead`** : les requêtes fonctionnent sur l'index en mémoire comme sur
+    l'index disque.
+12. **Commandes** : `index`, `search` et `stats` travaillent sur l'index enregistré, au
+    lieu de reconstruire l'index à chaque recherche.
 
 ## 10. Environnement de développement
 

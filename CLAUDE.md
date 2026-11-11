@@ -31,8 +31,9 @@ est écrit de zéro.
 
 1. Squelette Rust, extraction TXT/Markdown/PDF, index inversé en mémoire, recherche
    booléenne en CLI. **✔ terminé**
-   - Prochain : jalon 2, à démarrer seulement sur demande explicite.
 2. Index persistant sur disque, compressé (delta + varint), rechargeable au démarrage.
+   **✔ terminé** (explication : `docs/jalon2.md`)
+   - Prochain : jalon 3, à démarrer seulement sur demande explicite.
 3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
 4. DOCX, PPTX, OCR.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
@@ -68,8 +69,16 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -q -p indexfiles-cli -- search <dossier> "<requête>"
-cargo run -q -p indexfiles-cli -- stats  <dossier>
+cargo run -q -p indexfiles-cli -- index <dossier> [--index-dir D]
+cargo run -q -p indexfiles-cli -- search "<requête>" [--index-dir D]
+cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
+
+L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour les
+essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
+écraser l'index réel de l'utilisateur.
+
+Format sur disque : ne jamais le modifier sans changer `VERSION` dans
+`store/segment.rs` et mettre à jour `docs/jalon2.md`.
 
 Le binaire compilé s'appelle `indexfiles` (`target/debug/indexfiles.exe`).
