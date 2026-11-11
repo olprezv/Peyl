@@ -162,6 +162,30 @@ fn crash_pendant_l_ecriture() {
 }
 
 #[test]
+fn le_menage_ne_touche_que_nos_fichiers() {
+    // --index-dir peut désigner un dossier qui contient d'autres fichiers.
+    let dir = scratch("menage");
+    let foreign = [
+        "notes.tmp",
+        "seg_brouillon.ixf",
+        "rapport.ixf",
+        "MANIFEST.bak",
+        "seg_1.txt",
+    ];
+    for name in foreign {
+        fs::write(dir.join(name), b"a moi").unwrap();
+    }
+    fs::create_dir(dir.join("seg_00000009.ixf.tmp")).unwrap(); // un dossier, pas un fichier
+    let memory = corpus_index();
+    store::save(&memory, &corpus_dir(), &dir).unwrap();
+    store::save(&memory, &corpus_dir(), &dir).unwrap();
+    for name in foreign {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"a moi", "{name} supprimé");
+    }
+    assert!(dir.join("seg_00000009.ixf.tmp").is_dir());
+}
+
+#[test]
 fn erreurs_claires() {
     // Dossier sans index
     let empty = scratch("vide");

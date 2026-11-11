@@ -166,9 +166,14 @@ fn segment_name(generation: u64) -> String {
     format!("seg_{generation:08}.ixf")
 }
 
-/// La génération d'un nom de segment (`seg_00000003.ixf` → 3).
+/// La génération d'un nom de segment (`seg_00000003.ixf` → 3). Strict : que
+/// des chiffres ASCII entre `seg_` et `.ixf`.
 fn segment_generation(name: &str) -> Option<u64> {
-    name.strip_prefix("seg_")?.strip_suffix(".ixf")?.parse().ok()
+    let digits = name.strip_prefix("seg_")?.strip_suffix(".ixf")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Réessaie une opération de fichier qui échoue avec « accès refusé ».
@@ -252,15 +257,22 @@ pub fn save(index: &InMemoryIndex, root: &Path, dir: &Path) -> Result<SaveReport
     })
 }
 
-/// Supprime les anciens segments et les fichiers temporaires. Les erreurs sont
-/// ignorées : un fichier encore ouvert sera supprimé la fois suivante.
+/// Supprime les anciens segments et nos fichiers temporaires.
+///
+/// Seuls les noms que ce programme crée sont touchés (`seg_<chiffres>.ixf`,
+/// `seg_<chiffres>.ixf.tmp`, `MANIFEST.tmp`) : `--index-dir` peut désigner
+/// n'importe quel dossier, et un `notes.tmp` qui s'y trouverait doit survivre.
+/// Les erreurs sont ignorées : un fichier encore ouvert sera supprimé la fois
+/// suivante.
 fn cleanup(dir: &Path, keep: &str) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let stale_segment = segment_generation(name).is_some() && name != keep;
-        if stale_segment || name.ends_with(".tmp") {
+        let our_tmp =
+            name == MANIFEST_TMP || name.strip_suffix(".tmp").and_then(segment_generation).is_some();
+        if (stale_segment || our_tmp) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -446,5 +458,8 @@ mod tests {
         assert_eq!(segment_generation("seg_00000003.ixf"), Some(3));
         assert_eq!(segment_generation("seg_00000003.ixf.tmp"), None);
         assert_eq!(segment_generation("MANIFEST"), None);
+        assert_eq!(segment_generation("seg_+5.ixf"), None);
+        assert_eq!(segment_generation("seg_.ixf"), None);
+        assert_eq!(segment_generation("seg_12a.ixf"), None);
     }
 }
