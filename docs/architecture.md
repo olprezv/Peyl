@@ -1,4 +1,4 @@
-# Architecture : proposition (à valider avant de coder)
+# Architecture
 
 Statut : **validée pour le jalon 1** (voir section 9). Les sections 1 à 5 décrivent le jalon 1 et sont prêtes à
 coder. La section 6 (format disque) est **provisoire** : elle sert à vérifier que les
