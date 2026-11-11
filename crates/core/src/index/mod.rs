@@ -42,10 +42,10 @@ pub struct DocMeta {
 #[derive(Debug, Default)]
 pub struct InMemoryIndex {
     vocab: HashMap<String, TermId>,
-    /// Forme de surface sans accents → termes produits par cette forme.
-    /// Permet de taper `transformee` pour trouver `transformée` (voir
-    /// [`analysis::IndexedToken::surface`]). Le plus souvent un seul terme.
-    surfaces: HashMap<String, Vec<TermId>>,
+    /// Clé sans accents → termes qui la produisent. Permet de taper `donnee`
+    /// pour trouver `données` (voir [`analysis::IndexedToken::unaccented`]).
+    /// Le plus souvent un seul terme par clé.
+    unaccented: HashMap<String, Vec<TermId>>,
     /// Indexé par `TermId`. Chaque liste est triée par `DocId` croissant.
     postings: Vec<Vec<Posting>>,
     /// Indexé par `DocId`.
@@ -74,7 +74,7 @@ impl InMemoryIndex {
                     id
                 }
             };
-            let ids = self.surfaces.entry(token.surface).or_default();
+            let ids = self.unaccented.entry(token.unaccented).or_default();
             if !ids.contains(&id) {
                 ids.push(id);
             }
@@ -96,14 +96,21 @@ impl InMemoryIndex {
     }
 
     /// Les termes de l'index qui correspondent à un token de requête : ses
-    /// racines candidates, plus les termes associés à sa forme sans accents.
+    /// racines candidates, plus les termes associés à ses clés sans accents.
     /// Triés, sans doublon.
     pub fn resolve(&self, token: &QueryToken) -> Vec<TermId> {
         let mut ids: Vec<TermId> = token
             .stems
             .iter()
             .filter_map(|stem| self.vocab.get(stem).copied())
-            .chain(self.surfaces.get(&token.surface).into_iter().flatten().copied())
+            .chain(
+                token
+                    .unaccented
+                    .iter()
+                    .filter_map(|key| self.unaccented.get(key))
+                    .flatten()
+                    .copied(),
+            )
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -161,9 +168,9 @@ impl InMemoryIndex {
         self.vocab.len()
     }
 
-    /// Nombre de formes de surface distinctes (sans accents).
-    pub fn surface_count(&self) -> usize {
-        self.surfaces.len()
+    /// Nombre de clés sans accents distinctes.
+    pub fn unaccented_count(&self) -> usize {
+        self.unaccented.len()
     }
 
     /// Nombre total de couples (terme, document).

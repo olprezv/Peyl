@@ -22,5 +22,10 @@ ne pas les ouvrir puis les réenregistrer avec un éditeur qui changerait l'enco
 ## `stem/` : listes de référence Snowball
 
 `<langue>/voc.txt` (mots) et `<langue>/output.txt` (racines attendues), tirées
-du dépôt officiel `snowballstem/snowball-data`. Licence BSD : voir `stem/COPYING`
-et `stem/french/COPYING`.
+du dépôt officiel `snowballstem/snowball-data`.
+
+Licences :
+- `english/` : BSD à 3 clauses (voir `stem/COPYING`).
+- `french/` : mélange de la liste Snowball d'origine (BSD à 3 clauses) et de mots
+  extraits de Wikipédia en français, sous **CC BY-SA 3.0** (voir `stem/french/COPYING`).
+  À garder en tête si le dépôt devient public.

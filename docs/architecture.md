@@ -126,11 +126,12 @@ texte ─► tokenizer ─► minuscules ─► stop word ? ─► racinisation 
    main couvre le latin étendu : `é` → `e`, `œ` → `oe`, `ß` → `ss`, `ç` → `c`, etc.
 
 **Requêtes sans accents.** Comme on racinise *avant* de retirer les accents, un mot tapé
-sans accents ne donne pas toujours la même racine : `transformée` donne `transform`, mais
-`transformee` donne `transforme`, car le raciniseur ne reconnaît `-ée` qu'avec l'accent.
-L'index garde donc aussi une **table des formes de surface sans accents** :
-`transformee` → terme `transform`. À la requête, un mot cherche ses racines **et** les
-termes de sa forme sans accents.
+sans accents ne donne pas toujours la même racine : `données` donne `don`, mais `donnee`
+donne `donne`, car le raciniseur ne reconnaît `-ées` qu'avec l'accent. L'index garde donc
+aussi une **table des clés sans accents**. La clé d'un mot est la racine de sa forme sans
+accents : à l'indexation, `données` → `donnees` → clé `donne` → terme `don`. La requête
+`donnee` calcule la même clé (`donne`) et retrouve le terme, quelle que soit la flexion :
+`donnee`, `donnees`, `derivees` fonctionnent.
 
 **Positions.** Chaque token reçoit un numéro de position `0, 1, 2…` dans le document,
 **y compris les stop words**, qui consomment une position sans être indexés. Dans
@@ -167,7 +168,7 @@ struct LocationMap { kind: UnitKind, starts: Vec<u32> }
 
 struct InMemoryIndex {
     vocab: HashMap<String, TermId>,          // terme → identifiant
-    surfaces: HashMap<String, Vec<TermId>>,  // forme sans accents → termes (section 3)
+    unaccented: HashMap<String, Vec<TermId>>, // clé sans accents → termes (section 3)
     postings: Vec<Vec<Posting>>,             // indexé par TermId, trié par DocId
     docs: Vec<DocMeta>,                      // indexé par DocId
 }
@@ -364,8 +365,8 @@ La surface d'attaque est donc surtout la lecture des formats.
 
 4. **Langue par document** plutôt qu'une règle mot par mot, et requêtes racinisées dans
    les deux langues (section 3).
-5. **Table des formes sans accents** dans l'index, pour que les requêtes tapées sans
-   accents fonctionnent (section 3).
+5. **Table des clés sans accents** dans l'index, pour que les requêtes tapées sans
+   accents fonctionnent, même à une autre flexion (section 3).
 6. **Un seul `String` par document** et des débuts d'unité, au lieu d'un bloc de texte
    par ligne (section 2).
 7. **Modules regroupés** : `index/mod.rs` au lieu de trois fichiers, et `location.rs` à

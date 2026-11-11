@@ -14,6 +14,17 @@
 //!
 //! Les mots sont manipulés en `Vec<char>` : on indexe des caractères, jamais
 //! des octets. Une découpe au milieu d'un caractère UTF-8 est donc impossible.
+//!
+//! # Licence des algorithmes
+//!
+//! `french.rs` et `english.rs` sont des traductions en Rust des définitions
+//! Snowball, distribuées sous licence BSD à 3 clauses :
+//!
+//! > Copyright (c) 2001, Dr Martin Porter
+//! > Copyright (c) 2004,2005, Richard Boulton
+//! > All rights reserved.
+//!
+//! Le texte complet de la licence est dans `tests/fixtures/stem/COPYING`.
 
 pub mod english;
 pub mod french;

@@ -140,6 +140,19 @@ mod tests {
     }
 
     #[test]
+    fn requetes_sans_accents_et_autre_flexion() {
+        let index = index_of(&[
+            "Analyse des données",
+            "Calcul de la dérivée",
+            "Une matrice diagonalisée",
+        ]);
+        assert_eq!(docs(&index, "donnee"), vec![0]);
+        assert_eq!(docs(&index, "donnees"), vec![0]);
+        assert_eq!(docs(&index, "derivees"), vec![1]);
+        assert_eq!(docs(&index, "diagonalisee"), vec![2]);
+    }
+
+    #[test]
     fn mots_vides() {
         let index = corpus();
         assert_eq!(docs(&index, "le fourier"), docs(&index, "fourier"));

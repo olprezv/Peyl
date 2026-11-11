@@ -70,13 +70,15 @@ pub fn detect_language(units: &[&str]) -> Language {
 pub struct IndexedToken {
     /// Le terme indexé : racine, sans accents (`transformée` → `transform`).
     pub term: String,
-    /// La forme de surface sans accents (`transformée` → `transformee`).
+    /// Clé « sans accents » : la racine de la forme sans accents
+    /// (`données` → `donnees` → `donne`).
     ///
     /// On racinise *avant* de retirer les accents (le raciniseur français en a
     /// besoin), donc une requête tapée sans accents ne donne pas toujours la
-    /// même racine : `transformee` → `transforme`. L'index garde donc aussi
-    /// la correspondance forme sans accents → terme.
-    pub surface: String,
+    /// même racine : `donnee` → `donne`, alors que `données` → `don`. L'index
+    /// garde donc aussi la correspondance clé sans accents → terme ; la requête
+    /// calcule la même clé et s'y retrouve, quelle que soit la flexion.
+    pub unaccented: String,
     pub position: u32,
 }
 
@@ -104,10 +106,9 @@ pub fn analyze_document(units: &[&str]) -> AnalyzedDocument {
         for token in tokenize(unit) {
             let word = normalize::lowercase(token.text);
             if let Some(term) = index_term(language, &word) {
-                let surface = normalize::fold_accents(&word);
                 tokens.push(IndexedToken {
                     term,
-                    surface,
+                    unaccented: unaccented_key(language, &word),
                     position,
                 });
             }
@@ -130,13 +131,19 @@ fn index_term(language: Language, word: &str) -> Option<String> {
     Some(normalize::fold_accents(&stem(language, word)))
 }
 
+/// La racine de la forme sans accents (voir [`IndexedToken::unaccented`]).
+fn unaccented_key(language: Language, word: &str) -> String {
+    stem(language, &normalize::fold_accents(word))
+}
+
 /// Un token de requête analysé.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryToken {
     /// Racines candidates (française, anglaise), sans doublon.
     pub stems: Vec<String>,
-    /// Forme sans accents, à chercher dans la table des formes de surface.
-    pub surface: String,
+    /// Clés sans accents (française, anglaise), sans doublon : à chercher dans
+    /// la table des clés sans accents de l'index.
+    pub unaccented: Vec<String>,
 }
 
 /// Analyse un mot de requête.
@@ -153,10 +160,12 @@ pub fn analyze_query_word(raw: &str) -> Vec<QueryToken> {
             if stems[0] != english {
                 stems.push(english);
             }
-            Some(QueryToken {
-                stems,
-                surface: normalize::fold_accents(&word),
-            })
+            let mut unaccented = vec![unaccented_key(Language::French, &word)];
+            let english = unaccented_key(Language::English, &word);
+            if unaccented[0] != english {
+                unaccented.push(english);
+            }
+            Some(QueryToken { stems, unaccented })
         })
         .collect()
 }
@@ -185,7 +194,7 @@ mod tests {
         // « le » (0) et « de » (2) consomment une position sans être indexés
         let terms: Vec<_> = doc.tokens.iter().map(|t| (t.term.as_str(), t.position)).collect();
         assert_eq!(terms, vec![("theorem", 1), ("pythagor", 3)]);
-        assert_eq!(doc.tokens[0].surface, "theoreme");
+        assert_eq!(doc.tokens[0].unaccented, "theorem");
         assert_eq!(doc.token_count, 4);
     }
 
@@ -213,7 +222,7 @@ mod tests {
         assert!(analyze_query_word("le").is_empty());
         let eleve = &analyze_query_word("Élève")[0];
         assert_eq!(eleve.stems[0], "elev");
-        assert_eq!(eleve.surface, "eleve");
+        assert_eq!(eleve.unaccented, vec!["elev"]);
         assert_eq!(analyze_query_word("calcul-différentiel").len(), 2);
     }
 

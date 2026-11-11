@@ -52,8 +52,9 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 - Les fixtures sont marquées `-text` dans `.gitattributes` : ne pas les normaliser
   (CRLF, BOM et encodages non UTF-8 y sont testés volontairement).
 - Robustesse Windows : gérer le BOM UTF-8, les fins de ligne CRLF, les fichiers non UTF-8
-  (repli en Windows-1252) et les chemins longs, sans jamais paniquer sur un fichier
-  invalide. Un fichier illisible est journalisé puis ignoré.
+  (repli en Windows-1252), sans jamais paniquer sur un fichier invalide. Un fichier
+  illisible est noté puis ignoré. Les chemins de plus de 260 caractères ne sont pas
+  encore testés (à vérifier au jalon 7).
 
 - Avant chaque commit : `cargo fmt --all`, `cargo clippy --workspace --all-targets` sans
   avertissement, `cargo test --workspace` vert.
