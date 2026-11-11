@@ -4,5 +4,6 @@
 //! découpage → minuscules → mots vides → racinisation → suppression des accents.
 
 pub mod normalize;
+pub mod stem;
 pub mod stopwords;
 pub mod tokenizer;

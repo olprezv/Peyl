@@ -10,17 +10,17 @@ use super::tokenizer::is_combining_mark;
 pub fn lowercase(token: &str) -> String {
     let mut out = String::with_capacity(token.len());
     for c in token.chars().flat_map(char::to_lowercase) {
-        if is_combining_mark(c) {
-            if let Some(prev) = out.pop() {
-                match compose(prev, c) {
-                    Some(composed) => out.push(composed),
-                    None => {
-                        out.push(prev);
-                        out.push(c);
-                    }
+        if is_combining_mark(c)
+            && let Some(prev) = out.pop()
+        {
+            match compose(prev, c) {
+                Some(composed) => out.push(composed),
+                None => {
+                    out.push(prev);
+                    out.push(c);
                 }
-                continue;
             }
+            continue;
         }
         out.push(c);
     }
