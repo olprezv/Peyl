@@ -1,6 +1,6 @@
 # Architecture : proposition (à valider avant de coder)
 
-Statut : **proposition**. Les sections 1 à 5 décrivent le jalon 1 et sont prêtes à
+Statut : **validée pour le jalon 1** (voir section 9). Les sections 1 à 5 décrivent le jalon 1 et sont prêtes à
 coder. La section 6 (format disque) est **provisoire** : elle sert à vérifier que les
 choix du jalon 1 ne bloqueront pas les jalons 2 et 5.
 
@@ -295,7 +295,45 @@ jalon 2.
 
 ---
 
-## 8. Questions ouvertes (voir le message de proposition)
+## 8. Sécurité
 
-1. Installation de la chaîne Rust et des MSVC Build Tools.
-2. Limite du « de zéro » pour la racinisation et les accents.
+Le moteur lit **tous** les fichiers de l'utilisateur, y compris des fichiers téléchargés.
+La surface d'attaque est donc surtout la lecture des formats.
+
+- **Code du moteur** : aucun `unsafe`. Les découpes de chaînes passent par des indices de
+  caractères, jamais par des indices d'octets arbitraires, car une découpe au milieu
+  d'un caractère UTF-8 fait paniquer. Tests de propriété : le tokenizer et les stemmers
+  ne doivent jamais paniquer, quelle que soit l'entrée. Les tokens de plus de 64
+  caractères sont ignorés.
+- **PDF** (jalon 1) : risques de bombe de décompression et de récursion profonde. Un
+  débordement de pile arrête tout le processus et ne se rattrape pas. Parades : les
+  variantes `*_with_limit` de lopdf, une taille maximale par fichier, une gestion
+  d'erreur fichier par fichier. En dernier recours, extraction dans un thread à pile
+  dédiée ou dans un processus séparé.
+- **DOCX et PPTX** (jalon 4) : bombe ZIP, XML piégé. Parades : limite de taille
+  décompressée, aucune résolution d'entités externes.
+- **OCR** (jalon 4) : Tesseract est écrit en C, il tourne donc en sous-processus pour
+  qu'un plantage reste isolé.
+- **Interface** (jalon 6) : les extraits sont échappés avant le surlignage, contre le
+  XSS dans la WebView. On n'ouvre que des chemins présents dans l'index. Les
+  permissions (capabilities) Tauri sont réduites au strict nécessaire.
+- **Index** : il contient le texte des documents privés. Il est stocké dans le profil
+  utilisateur et n'est jamais versionné.
+- **Supply chain** : le minimum de dépendances, et aucune pour le cœur.
+
+---
+
+## 9. Décisions prises
+
+1. **Racinisation écrite de zéro**, selon les algorithmes Snowball français et Porter2
+   anglais. Elle est validée contre les listes de référence complètes publiées par
+   Snowball (licence BSD), versionnées dans `tests/fixtures/stem/`. Elle fait l'objet
+   d'un commit séparé dans le jalon 1.
+2. **Suppression des accents** par une table écrite à la main, sans dépendance.
+3. **Architecture des sections 1 à 5** validée pour le jalon 1. La section 6 reste
+   provisoire.
+
+## 10. Prérequis restant
+
+Installer la chaîne Rust (`RUSTUP_HOME` et `CARGO_HOME` sur D:) et les MSVC Build Tools.
+Le code du jalon 1 commence une fois `cargo --version` fonctionnel.
