@@ -85,12 +85,21 @@ impl fmt::Display for ExtractError {
         match self {
             ExtractError::Unsupported => write!(f, "format non pris en charge"),
             ExtractError::TooLarge { size, max } => {
-                write!(f, "fichier trop gros ({} Mo, maximum {} Mo)", size >> 20, max >> 20)
+                write!(f, "fichier trop gros ({}, maximum {})", human_size(*size), human_size(*max))
             }
             ExtractError::Binary => write!(f, "contenu binaire"),
             ExtractError::Io(e) => write!(f, "lecture impossible : {e}"),
             ExtractError::Pdf(e) => write!(f, "PDF illisible : {e}"),
         }
+    }
+}
+
+/// Taille lisible : « 40 Ko », « 50 Mo ».
+fn human_size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} Mo", bytes >> 20)
+    } else {
+        format!("{} Ko", bytes.div_ceil(1024))
     }
 }
 
