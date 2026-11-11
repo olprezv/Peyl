@@ -30,7 +30,8 @@ est écrit de zéro.
 ## Jalons
 
 1. Squelette Rust, extraction TXT/Markdown/PDF, index inversé en mémoire, recherche
-   booléenne en CLI. **← en cours**
+   booléenne en CLI. **✔ terminé**
+   - Prochain : jalon 2, à démarrer seulement sur demande explicite.
 2. Index persistant sur disque, compressé (delta + varint), rechargeable au démarrage.
 3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
 4. DOCX, PPTX, OCR.
@@ -54,10 +55,20 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
   (repli en Windows-1252) et les chemins longs, sans jamais paniquer sur un fichier
   invalide. Un fichier illisible est journalisé puis ignoré.
 
+- Avant chaque commit : `cargo fmt --all`, `cargo clippy --workspace --all-targets` sans
+  avertissement, `cargo test --workspace` vert.
+- Rust est installé sur D: (`D:\Rust\cargo\bin`). Si `cargo` est introuvable dans une
+  session ouverte avant l'installation, préfixer les commandes :
+  `$env:PATH = "D:\Rust\cargo\bin;$env:PATH"` (PowerShell).
+
 ## Commandes
 
 ```
 cargo build
-cargo test
-cargo run -p indexfiles-cli -- search <dossier> "<requête>"
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo run -q -p indexfiles-cli -- search <dossier> "<requête>"
+cargo run -q -p indexfiles-cli -- stats  <dossier>
 ```
+
+Le binaire compilé s'appelle `indexfiles` (`target/debug/indexfiles.exe`).

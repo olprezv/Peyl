@@ -1,8 +1,9 @@
 # Architecture
 
-Statut : **validée pour le jalon 1** (voir section 9). Les sections 1 à 5 décrivent le jalon 1 et sont prêtes à
-coder. La section 6 (format disque) est **provisoire** : elle sert à vérifier que les
-choix du jalon 1 ne bloqueront pas les jalons 2 et 5.
+Statut : **jalon 1 réalisé**. Les sections 1 à 5 décrivent le code tel qu'il est, et les
+écarts avec la proposition initiale sont listés en section 9. La section 6 (format disque)
+reste **provisoire** : elle sert à vérifier que les choix du jalon 1 ne bloqueront pas les
+jalons 2 et 5.
 
 ---
 
@@ -14,27 +15,28 @@ IndexFiles/
 ├── crates/
 │   ├── core/  (indexfiles-core, bibliothèque, tout le moteur)
 │   │   └── src/
-│   │       ├── lib.rs
+│   │       ├── lib.rs          build_index : parcours + extraction + indexation
+│   │       ├── location.rs     Location, LocationMap (position → page/ligne)
 │   │       ├── extract/        lecture des formats → texte + localisation
-│   │       │   ├── mod.rs      trait Extractor, choix selon l'extension
+│   │       │   ├── mod.rs      Extracted, choix selon l'extension, taille max
 │   │       │   ├── text.rs     TXT, Markdown, code (BOM, CRLF, UTF-16, Windows-1252)
 │   │       │   └── pdf.rs      PDF page par page (crate lopdf)
 │   │       ├── analysis/       ÉCRIT DE ZÉRO
 │   │       │   ├── tokenizer.rs   découpage en tokens + positions
 │   │       │   ├── normalize.rs   minuscules + suppression des accents
 │   │       │   ├── stopwords.rs   listes FR et EN
-│   │       │   ├── stem/          racinisation FR et EN (voir question 2)
-│   │       │   └── mod.rs         Analyzer = pipeline complet
+│   │       │   ├── stem/          racinisation FR et EN (Snowball, traduit à la main)
+│   │       │   └── mod.rs         pipeline complet, détection de langue
 │   │       ├── index/          ÉCRIT DE ZÉRO
-│   │       │   ├── postings.rs    Posting, PostingList
-│   │       │   ├── docs.rs        DocTable, LocationMap
-│   │       │   └── memory.rs      InMemoryIndex (construction et lecture)
+│   │       │   └── mod.rs         Posting, DocMeta, InMemoryIndex
 │   │       ├── query/          ÉCRIT DE ZÉRO
 │   │       │   ├── parser.rs      requête texte → AST
-│   │       │   └── boolean.rs     évaluation par fusion de listes triées
+│   │       │   ├── boolean.rs     évaluation par fusion de listes triées
+│   │       │   └── mod.rs         search() : évaluation + localisation des résultats
 │   │       └── walk.rs         parcours des dossiers et exclusions
-│   └── cli/   (indexfiles-cli, binaire mince : arguments, affichage)
-├── tests/fixtures/             petit corpus versionné
+│   │   └── tests/              intégration : corpus, listes Snowball, robustesse
+│   └── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
+├── tests/fixtures/             corpus versionné + listes de référence Snowball
 └── docs/
 ```
 
@@ -56,35 +58,39 @@ Sans dépendance : tokenisation, accents, stop words, index, parseur de requête
 
 ## 2. Extraction : du fichier au texte localisé
 
-L'extracteur ne connaît rien à l'index. Il produit une suite de **blocs de texte**, chacun
-avec sa localisation :
+L'extracteur ne connaît rien à l'index. Il produit **un seul `String`** et la liste des
+débuts d'unité (page ou ligne). C'est plus économe que le `String` par ligne prévu au
+départ : un fichier de 100 000 lignes ne fait qu'une allocation.
 
 ```rust
-enum Location { Page(u32), Slide(u32), Line(u32) }   // Slide servira au jalon 4
+enum UnitKind { Page, Line }          // Slide s'ajoutera au jalon 4
 
-struct TextBlock { location: Location, text: String }
-
-trait Extractor {
-    fn extract(&self, path: &Path) -> Result<Vec<TextBlock>, ExtractError>;
+struct Extracted {
+    kind: UnitKind,
+    text: String,
+    unit_starts: Vec<usize>,          // décalage en octets du début de chaque unité
 }
+
+fn extract_file(path: &Path, max_bytes: u64) -> Result<Extracted, ExtractError>;
 ```
 
 - **TXT, Markdown, code** : on lit les octets puis on choisit l'encodage dans cet ordre :
   BOM UTF-8 (retiré), BOM UTF-16 LE/BE, UTF-8 valide, sinon Windows-1252 en repli. Le
-  repli ne peut pas échouer, donc aucun fichier texte ne fait paniquer. On produit un bloc
-  par ligne et on accepte `\r\n` comme `\n`. Au jalon 1, le Markdown est traité comme du
-  texte brut : `#`, `*` et `` ` `` deviennent de simples séparateurs.
-- **PDF** : un bloc par page. Si une page échoue (police exotique, flux corrompu), on la
-  saute et les autres restent indexées. Un PDF scanné donne des pages vides, que l'OCR
+  repli ne peut pas échouer. Un octet nul dans les 8 premiers Ko signale un binaire
+  déguisé, qui est refusé. Une unité par ligne ; le `\r` de `\r\n` est un simple
+  séparateur. Au jalon 1, le Markdown est traité comme du texte brut : `#`, `*` et `` ` ``
+  deviennent de simples séparateurs.
+- **PDF** : une unité par page. Si une page échoue (police exotique, flux corrompu), elle
+  reste vide et les autres sont indexées. Un PDF scanné donne des pages vides, que l'OCR
   traitera au jalon 4.
-- **Garde-fous** : taille maximale par fichier (50 Mo, réglable). Une erreur est
-  journalisée puis le fichier est ignoré.
+- **Garde-fous** : taille maximale par fichier (50 Mo, réglable), bornée aussi pendant la
+  lecture. Une erreur est notée dans le bilan, puis le fichier est ignoré.
 
 ---
 
 ## 3. Analyse : du texte aux termes (écrit de zéro)
 
-Le même `Analyzer` sert à l'indexation **et** aux requêtes. C'est la condition pour qu'un
+La même analyse sert à l'indexation **et** aux requêtes. C'est la condition pour qu'un
 mot de la requête retrouve le même mot dans le document. Le pipeline, pour chaque token :
 
 ```
@@ -100,17 +106,31 @@ texte ─► tokenizer ─► minuscules ─► stop word ? ─► racinisation 
      camelCase est reporté à plus tard.
    - Les nombres sont gardés : `2024` est un terme.
    - Un token de plus de 64 caractères (hash, base64) est ignoré.
-2. **Minuscules** : `char::to_lowercase`, compatible Unicode.
-3. **Stop words** : listes FR et EN (environ 150 mots chacune), testées **avant** la
-   racinisation sur la forme accentuée.
-4. **Racinisation** : algorithmes Snowball français et anglais (Porter2). Chaque terme
-   passe par les deux. Sans détection de langue, on applique le stemmer français aux mots
-   qui contiennent un caractère français ou qui finissent par un suffixe typiquement
-   français, et l'anglais sinon. Cette règle est simple et explicable, et on la mesurera.
-   Exemples : `calculer`, `calculé`, `calculs` et `calcul` donnent tous `calcul`.
+2. **Minuscules** : `char::to_lowercase`, compatible Unicode, plus la recomposition des
+   accents décomposés (`e` + U+0301 → `é`, fréquent dans les fichiers venant de macOS).
+3. **Stop words** : listes FR (~105 mots) et EN (~75 mots), prudentes : « été » et
+   « plus » n'y sont pas. Une seule liste combinée sert à l'index et aux requêtes. Elle est
+   testée **avant** la racinisation, sur la forme accentuée.
+4. **Racinisation** : algorithmes Snowball français et anglais (Porter2), traduits à la
+   main depuis `french.sbl` et `english.sbl`, et validés contre les listes de référence
+   officielles (21 653 mots FR et 42 649 mots EN, conformes à 100 %).
+   - **Langue choisie par document** : on compte, sur les 2 000 premiers tokens, les mots
+     vides propres à chaque langue. Le français l'emporte en cas d'égalité.
+   - **Requête** : un ou deux mots ne suffisent pas à deviner une langue. Chaque mot est
+     donc racinisé dans les deux langues, et l'on cherche l'une **ou** l'autre racine.
+   - Exemples : `calculer`, `calculé`, `calcule` et `calcul` donnent tous `calcul`.
+     Limite connue, voulue par Snowball : `-ons` n'est pas retiré (`calculons` donne
+     `calculon`), car le retirer fait plus de dégâts que de bien.
 5. **Suppression des accents en dernier** : le stemmer français a besoin des accents
    (`é`, `è`, `ê` changent les règles), donc on les retire après. Une table écrite à la
    main couvre le latin étendu : `é` → `e`, `œ` → `oe`, `ß` → `ss`, `ç` → `c`, etc.
+
+**Requêtes sans accents.** Comme on racinise *avant* de retirer les accents, un mot tapé
+sans accents ne donne pas toujours la même racine : `transformée` donne `transform`, mais
+`transformee` donne `transforme`, car le raciniseur ne reconnaît `-ée` qu'avec l'accent.
+L'index garde donc aussi une **table des formes de surface sans accents** :
+`transformee` → terme `transform`. À la requête, un mot cherche ses racines **et** les
+termes de sa forme sans accents.
 
 **Positions.** Chaque token reçoit un numéro de position `0, 1, 2…` dans le document,
 **y compris les stop words**, qui consomment une position sans être indexés. Dans
@@ -135,19 +155,21 @@ struct PostingList(Vec<Posting>);   // triée par DocId croissant, sans doublon
 
 struct DocMeta {
     path: PathBuf,
+    language: Language,        // langue détectée (choix du raciniseur)
     token_count: u32,          // longueur du document, nécessaire à BM25 au jalon 3
     locations: LocationMap,
 }
 
-// Passage d'une position à sa page ou sa ligne. On ne stocke que les changements :
-// [(0, Page 1), (412, Page 2), (980, Page 3)]
-// On cherche la page de la position p par recherche dichotomique.
-struct LocationMap(Vec<(u32, Location)>);
+// Passage d'une position à sa page ou sa ligne. On ne stocke que la position du premier
+// token de chaque unité : [0, 412, 980] → la page 2 commence à la position 412.
+// On cherche l'unité de la position p par recherche dichotomique.
+struct LocationMap { kind: UnitKind, starts: Vec<u32> }
 
 struct InMemoryIndex {
-    vocab: HashMap<String, TermId>,   // terme → identifiant
-    postings: Vec<PostingList>,       // indexé par TermId
-    docs: Vec<DocMeta>,               // indexé par DocId
+    vocab: HashMap<String, TermId>,          // terme → identifiant
+    surfaces: HashMap<String, Vec<TermId>>,  // forme sans accents → termes (section 3)
+    postings: Vec<Vec<Posting>>,             // indexé par TermId, trié par DocId
+    docs: Vec<DocMeta>,                      // indexé par DocId
 }
 ```
 
@@ -161,8 +183,8 @@ struct InMemoryIndex {
 - **Les positions et `token_count` dès le jalon 1**, alors que la recherche booléenne n'en
   a pas besoin. Les ajouter plus tard obligerait à réécrire la construction de l'index.
   Le coût mémoire est assumé pour l'instant ; c'est le format disque qui le réduira.
-- **La `LocationMap` creuse** : une entrée par page, au lieu d'une entrée par token. Pour
-  un fichier texte, une entrée par ligne non vide, ce qui reste raisonnable.
+- **La `LocationMap` creuse** : un `u32` par page ou par ligne, au lieu d'une entrée par
+  token. Une ligne vide a le même début que la suivante, ce que la dichotomie gère.
 - **Une `HashMap` pour le vocabulaire en mémoire** : c'est l'accès le plus simple. Sur
   disque, il deviendra une liste triée (section 6), indispensable à l'automate de
   Levenshtein du jalon 3, qui parcourt le vocabulaire dans l'ordre.
@@ -198,36 +220,39 @@ atom  := MOT | "(" or ")"
 - NON : différence. `a NOT b` se calcule comme `a \ b`.
 - Un `NOT` seul (`-brouillon`) se calcule comme le complément par rapport à tous les
   documents.
-- Chaque mot passe par l'`Analyzer`. Si c'est un stop word, il disparaît : `le AND
-  fourier` équivaut à `fourier`. Si toute la requête se vide, le résultat est vide, avec
-  un message.
+- Chaque mot passe par l'analyse de requête (racines FR et EN, forme sans accents). Si
+  c'est un stop word, il disparaît : `le AND fourier` équivaut à `fourier`. Si toute la
+  requête se vide, le résultat est vide, avec un message.
+- Dans un ET, les listes les plus courtes sont intersectées en premier.
+- Les guillemets sont ignorés pour l'instant : la phrase exacte arrive au jalon 3.
 
 **Sortie du CLI au jalon 1** : on liste les fichiers trouvés avec la localisation de la
 première occurrence, par exemple `cours/signal.pdf  (page 3)`, triés par chemin. Il n'y a
 pas encore de classement ; BM25 arrive au jalon 3.
 
 ```
-indexfiles search <dossier> "<requête>" [--exclude <motif>]...
-indexfiles stats  <dossier>    # nombre de documents, de termes, de postings, temps
+indexfiles search <dossier> "<requête>" [--exclude <motif>]... [--limit N] [-v]
+indexfiles stats  <dossier> [--exclude <motif>]... [-v]   # documents, termes, temps
 ```
 
 Au jalon 1, l'index est reconstruit à chaque commande, puisque rien n'est encore persisté.
-Exclusions par défaut : `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `.idea`,
-`.vscode`.
+Exclusions par défaut : `.git`, `.hg`, `.svn`, `node_modules`, `target`, `.venv`, `venv`,
+`__pycache__`, `.idea`, `.vscode`, `.gradle`, `.index`. Un motif porte sur le nom d'un
+fichier ou d'un dossier, sans tenir compte de la casse : `build` (nom exact) ou `*.log`
+(suffixe).
 
-**Tests du jalon 1**
+**Tests du jalon 1** (`cargo test`, 64 tests)
 
-- Tests unitaires : tokenizer (élisions, `_`, Unicode, CRLF, token trop long),
-  normalisation des accents, stop words, stemmers (`calculer` et `calcul` donnent le même
-  terme), tri et fusion des posting lists, parseur (précédence, parenthèses, erreurs),
-  évaluation booléenne.
-- Tests d'intégration sur `tests/fixtures/` :
-  - un `.txt` en UTF-8 avec BOM et CRLF ;
-  - un `.txt` en Windows-1252 avec accents ;
-  - un `.md` ;
-  - un `.rs` ou `.py` ;
-  - un PDF réel de 3 pages, avec un mot connu sur une page connue. Le test vérifie la
-    page retournée.
+- Tests unitaires (53) : tokenizer (élisions, `_`, Unicode, accents décomposés, CRLF),
+  minuscules et accents, stop words, détection de langue, positions, fusions de listes,
+  parseur (précédence, parenthèses, erreurs), évaluation booléenne, localisation.
+- Conformité Snowball : 21 653 mots FR et 42 649 mots EN, plus 50 000 mots aléatoires
+  piégeux sans plantage.
+- Intégration sur `tests/fixtures/corpus/` (détail dans `tests/fixtures/README.md`) : un
+  PDF réel de 3 pages (la page retournée est vérifiée), UTF-8 avec BOM et CRLF,
+  Windows-1252, UTF-16, Markdown, code, anglais, exclusions, fichiers illisibles, taille
+  maximale.
+- Robustesse : octets et requêtes aléatoires, sans plantage.
 
 ---
 
@@ -319,7 +344,9 @@ La surface d'attaque est donc surtout la lecture des formats.
   permissions (capabilities) Tauri sont réduites au strict nécessaire.
 - **Index** : il contient le texte des documents privés. Il est stocké dans le profil
   utilisateur et n'est jamais versionné.
-- **Supply chain** : le minimum de dépendances, et aucune pour le cœur.
+- **Supply chain** : le minimum de dépendances, et aucune pour l'indexation elle-même
+  (seulement `lopdf`, `encoding_rs`, `walkdir` pour lire, et `clap` pour le CLI). `lopdf`
+  est utilisée sans ses features par défaut (pas de `rayon` ni de `chrono`).
 
 ---
 
@@ -333,7 +360,18 @@ La surface d'attaque est donc surtout la lecture des formats.
 3. **Architecture des sections 1 à 5** validée pour le jalon 1. La section 6 reste
    provisoire.
 
-## 10. Prérequis restant
+**Écarts entre la proposition et le code du jalon 1**, décidés pendant l'implémentation :
 
-Installer la chaîne Rust (`RUSTUP_HOME` et `CARGO_HOME` sur D:) et les MSVC Build Tools.
-Le code du jalon 1 commence une fois `cargo --version` fonctionnel.
+4. **Langue par document** plutôt qu'une règle mot par mot, et requêtes racinisées dans
+   les deux langues (section 3).
+5. **Table des formes sans accents** dans l'index, pour que les requêtes tapées sans
+   accents fonctionnent (section 3).
+6. **Un seul `String` par document** et des débuts d'unité, au lieu d'un bloc de texte
+   par ligne (section 2).
+7. **Modules regroupés** : `index/mod.rs` au lieu de trois fichiers, et `location.rs` à
+   part. Ils seront redécoupés au jalon 2, quand le format disque arrivera.
+
+## 10. Environnement de développement
+
+Rust est installé sur D: (`RUSTUP_HOME=D:\Rust\rustup`, `CARGO_HOME=D:\Rust\cargo`), avec
+les MSVC Build Tools dans `D:\BuildTools`. Toolchain `stable-x86_64-pc-windows-msvc`.
