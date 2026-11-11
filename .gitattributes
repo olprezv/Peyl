@@ -1,0 +1,8 @@
+# Les fichiers de test doivent rester octet pour octet identiques
+# (CRLF, BOM, encodages non UTF-8 sont testés volontairement).
+tests/fixtures/** -text
+*.pdf binary
+*.docx binary
+*.pptx binary
+*.png binary
+*.jpg binary

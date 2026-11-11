@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+# Index générés localement (jamais versionnés)
+/.index/
+*.idx.tmp
+# Éditeurs / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

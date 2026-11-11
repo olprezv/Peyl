@@ -1,0 +1,63 @@
+# IndexFiles : moteur de recherche personnel local
+
+Moteur de recherche plein texte pour les fichiers personnels d'un étudiant ingénieur
+(cours, slides, notes, code, scans). Le but est de retrouver n'importe quel passage en
+quelques millisecondes. Le projet est aussi une **vitrine technique** : le cœur du moteur
+est écrit de zéro.
+
+## Contraintes non négociables
+
+- **100 % local** : aucun appel réseau, aucune télémétrie, aucun compte, aucune API IA.
+  Aucune dépendance ne doit ouvrir de socket à l'exécution.
+- **Windows 11 en priorité** (laptop modeste, puis PC fixe). L'outil reste léger en RAM
+  et en CPU pendant l'indexation : threads limités, priorité basse, budget mémoire borné.
+- **Écrits de zéro dans ce dépôt** : l'index inversé, la tokenisation et le classement.
+  - Interdit : Tantivy, Lucene, Meilisearch, SQLite FTS, ou tout autre moteur de recherche
+    ou bibliothèque d'indexation existant.
+  - Autorisé : les bibliothèques qui **lisent des formats de fichiers** (PDF, DOCX, PPTX…)
+    et l'OCR.
+  - En cas de doute sur une dépendance, demander avant de l'ajouter.
+
+## Stack
+
+- **Cœur** : Rust, en workspace Cargo. La crate `indexfiles-core` est une bibliothèque
+  (extraction, analyse, index, requêtes). La crate `indexfiles-cli` est un binaire mince.
+- **Interface** (jalon 6) : Tauri 2 et Vue 3, fenêtre type Spotlight ouverte par raccourci
+  global. Elle réutilise `indexfiles-core` directement.
+- **OCR** (jalon 4) : Tesseract en local, pour les images et les PDF scannés. Le mode de
+  packaging sous Windows reste à décider au jalon 4.
+
+## Jalons
+
+1. Squelette Rust, extraction TXT/Markdown/PDF, index inversé en mémoire, recherche
+   booléenne en CLI. **← en cours**
+2. Index persistant sur disque, compressé (delta + varint), rechargeable au démarrage.
+3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
+4. DOCX, PPTX, OCR.
+5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
+6. Interface Tauri type Spotlight.
+7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
+
+**Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
+fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
+
+## Façon de travailler
+
+- Expliquer les choix d'architecture **avant** de coder. L'auteur veut comprendre chaque
+  structure de données. Référence : `docs/architecture.md`.
+- Tests unitaires dès le jalon 1 (tokenisation, index, recherche), plus des tests
+  d'intégration sur le jeu de fichiers `tests/fixtures/`, qui est versionné.
+- Un commit Git par étape cohérente, avec un message clair.
+- Les fixtures sont marquées `-text` dans `.gitattributes` : ne pas les normaliser
+  (CRLF, BOM et encodages non UTF-8 y sont testés volontairement).
+- Robustesse Windows : gérer le BOM UTF-8, les fins de ligne CRLF, les fichiers non UTF-8
+  (repli en Windows-1252) et les chemins longs, sans jamais paniquer sur un fichier
+  invalide. Un fichier illisible est journalisé puis ignoré.
+
+## Commandes
+
+```
+cargo build
+cargo test
+cargo run -p indexfiles-cli -- search <dossier> "<requête>"
+```
