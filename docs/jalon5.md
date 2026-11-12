@@ -32,25 +32,34 @@ Sortie réelle, sur une copie du corpus de test (chemins raccourcis) :
 PS> indexfiles index …\corpus                 # 1re fois : tout est lu
 documents           : 8
 changements         : 8 ajouté(s), 0 modifié(s), 0 supprimé(s), 0 inchangé(s)
-indexation          : 18ms
-segments            : 1 (2.1 Ko, génération 1)
+indexation          : 32ms
+segments            : 1 (2.2 Ko, génération 1)
 
 PS> indexfiles index …\corpus                 # sans changement : rien n'est relu
 changements         : 0 ajouté(s), 0 modifié(s), 0 supprimé(s), 8 inchangé(s)
-indexation          : 951µs
-segments            : 1 (2.1 Ko, génération 1)
+indexation          : 716µs
+segments            : 1 (2.2 Ko, génération 1)
 
 PS> indexfiles watch …\corpus                 # puis on travaille normalement
 [00:00:00] surveillance de « …\corpus » (Ctrl+C pour arrêter)
-[00:00:00] index à jour : +0 ajouté(s), ~0 modifié(s), -0 supprimé(s) ; 8 inchangé(s) ; 8 document(s), 2 segment(s), génération 2
-[00:00:03] code, code2, notes\q.txt : +2 ajouté(s), ~0 modifié(s), -1 supprimé(s) ; 9 document(s), 4 segment(s), génération 5
-[00:00:03] fusion : 4 segments → 1 (9 documents, 2 suppression(s) effacée(s), 2.3 Ko)
+[00:00:00] index à jour : +0 ajouté(s), ~0 modifié(s), -0 supprimé(s) ; 8 inchangé(s) ; 8 document(s), 1 segment(s), génération 1
+[00:00:04] code, code2, notes\q.txt : +2 ajouté(s), ~0 modifié(s), -1 supprimé(s) ; 9 document(s), 2 segment(s), génération 2
+
+PS> indexfiles search zebulon                 # pendant le watch, dans un autre terminal
+notes\q.txt  (ligne 1)
+1 résultat(s) — index de 9 document(s) chargé en 332µs, recherche en 60µs
+
+PS> indexfiles index …\corpus                 # pendant le watch
+erreur : un autre indexeur écrit déjà dans « …\idx » (un « indexfiles watch » est-il lancé ?)
 ```
 
-Ici, pendant le `watch`, on a créé `notes\q.txt` et renommé le dossier `code` en `code2`.
-(Cette sortie date d'avant le regroupement des chemins d'un lot en une seule validation,
-section 8.3 : aujourd'hui, ce lot donne une seule génération et un seul segment.) Les
-mesures sur un gros dossier sont en section 12.
+Ici, pendant le `watch`, on a créé `notes\q.txt` (« Zébulon découvre la convolution ») et
+renommé le dossier `code` en `code2`, coup sur coup. Le lot donne **une seule validation**
+(génération 2) et **un seul segment** de plus (section 8.3) : le renommage est une
+suppression (`code`) et un ajout (`code2`) dans le même segment que `q.txt`. Pas de
+fusion : il faut 4 segments du même niveau, ou 20 % de documents supprimés dans un
+segment, et le premier n'en a qu'un sur 8 (section 7.2). Sortie du binaire release
+du 12/11, `--index-dir` temporaire. Les mesures sur un gros dossier sont en section 12.
 
 Pendant qu'un `watch` tourne, `indexfiles search` marche normalement. Un deuxième
 `indexfiles index` sur le même dossier d'index est refusé : un seul écrivain à la fois.
@@ -311,10 +320,30 @@ référencé vient d'un écrivain mort). Puis la réconciliation de départ de `
 le `index` suivant) rattrape les fichiers changés entre-temps : **rien n'est perdu**,
 puisque le disque est la référence.
 
-Une exception volontaire au ménage d'ouverture : si l'index existant est **illisible**,
-ses segments ne sont pas supprimés tout de suite (une erreur passagère suivie d'une
-reconstruction interrompue détruirait sinon un index valable). La première validation
-s'en charge.
+Une exception volontaire au ménage d'ouverture : si l'index existant **n'a pas pu être
+lu** (erreur d'entrée-sortie : disque débranché, antivirus, droits), ses segments ne sont
+pas supprimés tout de suite. L'erreur est peut-être passagère, et une reconstruction
+interrompue détruirait sinon un index valable. La première validation s'en charge.
+
+L'exception ne s'applique pas à un index **obsolète** : écrit par une version
+précédente, ou abîmé (somme de contrôle fausse, segment absent). Ses fichiers ne
+serviront plus jamais : ils sont supprimés dès l'ouverture, et la reconstruction se
+fait au fil de l'eau (section 6.5). À l'inverse, un index écrit par une version **plus
+récente** du programme n'est jamais touché : `Index::open` renvoie l'erreur, au lieu de
+détruire le travail d'un programme plus à jour (test `index_plus_recent_jamais_touche`).
+
+| L'index existant… | `Rebuild` | Ménage à l'ouverture | Validation |
+|---|---|---|---|
+| est valable | aucun | les orphelins | au fil de l'eau |
+| n'existe pas | aucun | les orphelins | au fil de l'eau |
+| est d'une version précédente, ou abîmé | `Obsolete` | **tous** ses segments | au fil de l'eau |
+| n'a pas pu être lu | `Unreadable` | rien | d'un seul coup, à la fin |
+| est d'un autre dossier, ou d'une autre option OCR | `OtherRoot`, `OcrChanged` | les orphelins | d'un seul coup, à la fin |
+| (demande : `index --full`) | `Requested` | les orphelins | d'un seul coup, à la fin |
+| est d'une version plus récente | — | rien | refusé : erreur |
+
+(« Les orphelins » : les fichiers que le manifeste ne cite pas, laissés par un écrivain
+interrompu.)
 
 ### 5.5 Recherche pendant l'écriture : les instantanés
 
@@ -333,7 +362,21 @@ compteur de lecteurs, et sans aucune crate.
 
 **Depuis un autre processus**, `indexfiles search` relit le `MANIFEST` puis les segments.
 Si un segment disparaît entre les deux (fusion validée entre-temps), il relit le
-manifeste, qui désigne alors le nouveau. Les segments sont lus en entier puis fermés
+manifeste, qui désigne alors le nouveau. Il recommence **tant que la génération
+avance** : l'écrivain progresse, chaque essai perdu veut seulement dire qu'il a validé
+pendant la lecture. Si la génération ne bouge pas d'un essai au suivant, le segment a
+vraiment disparu : index abîmé (test `segment_vraiment_absent_signale_abime`). Au-delà de
+64 essais tous perdus, l'erreur est `StoreError::Busy` (« réessaie dans un instant ») ;
+cette borne ne sert qu'à ne jamais tourner indéfiniment.
+
+La première version s'arrêtait après **3 essais**. Le test
+`lecteur_d_un_autre_processus_pendant_les_validations` (un écrivain qui valide 25 fois
+et fusionne en 2 s, en debug) échouait alors environ une fois sur huit : en notant les
+générations lues, les trois essais perdus portaient chaque fois sur trois générations
+**différentes** (`[8, 15, 21]`, `[2, 3, 4]`…). Ce n'était pas un index abîmé, seulement
+un lecteur plus lent que l'écrivain. Avec la nouvelle règle : 0 échec sur 80 passages de
+la suite. En usage réel, `watch` attend 1,5 s de calme entre deux lots : un essai perdu
+est déjà rare. Les segments sont lus en entier puis fermés
 (pas de `mmap`, décision du jalon 2) : Windows laisse donc toujours supprimer un segment
 fusionné, même pendant une recherche.
 
@@ -392,16 +435,46 @@ sa taille (positions, postings, termes, documents). Au-delà de
 - la mémoire ne dépend plus de la taille du dossier (au jalon 2, 5 000 fichiers
   demandaient tout l'index en RAM avant l'écriture) ;
 - une longue première indexation **interrompue reprend où elle en était** : les
-  fichiers déjà validés ont leur taille et leur date dans l'index ;
+  fichiers déjà validés ont leur taille et leur date dans l'index. C'est aussi le cas
+  de la reconstruction d'un index obsolète (section 6.5) ;
 - les petits segments ainsi produits sont ensuite fusionnés (section 7).
 
 ### 6.5 Reconstruction complète
 
 `index --full`, un changement de dossier (`--index-dir` réutilisé pour un autre
-dossier), un changement d'option OCR ou un index illisible déclenchent une
+dossier), un changement d'option OCR ou un index qui n'a pas pu être lu déclenchent une
 **reconstruction** : les segments sont écrits au fil de l'eau (mémoire bornée), mais
 validés **tous ensemble, à la fin**, en remplaçant tout. Jusque-là, les recherches
 voient l'ancien index, entier (testé : plusieurs segments écrits, une seule validation).
+
+**Un index obsolète** (`Rebuild::Obsolete` : version précédente, ou abîmé) fait
+exception. Il n'y a rien à protéger : aucune recherche ne peut le lire. Le garder jusqu'à
+la fin n'apporterait rien, et une interruption ferait **tout recommencer** : sur un gros
+dossier, dont la première lecture prend des dizaines de minutes (section 12), c'est le
+pire cas. L'index obsolète est donc supprimé à l'ouverture, et la reconstruction se
+déroule comme une première indexation : validée par lots, elle **reprend où elle en
+était** après une interruption. C'est ce qui se passe au premier `indexfiles index` sur
+un index des jalons 3 et 4 (segments au format 1) :
+
+```powershell
+PS> indexfiles search zebulon                 # avant : l'ancien index est refusé
+erreur : index créé par une version précédente (segment au format 1, attendu 2) : relance « indexfiles index <dossier> »
+
+PS> indexfiles index …\corpus
+index existant inutilisable (segment au format 1, le format actuel est 2) : il est reconstruit ; une interruption reprendra où elle en était
+documents           : 9
+changements         : 9 ajouté(s), 0 modifié(s), 0 supprimé(s), 0 inchangé(s)
+segments            : 1 (2.2 Ko, génération 2)
+
+PS> indexfiles index …\corpus                 # ensuite : rien n'est relu
+changements         : 0 ajouté(s), 0 modifié(s), 0 supprimé(s), 9 inchangé(s)
+```
+
+(Index temporaire dont le segment a été ramené au format 1 en changeant son octet de
+version ; l'ancien segment a bien disparu du dossier.) Le test
+`ancien_format_reconstruit_au_fil_de_l_eau` vérifie la reprise : une première passe
+limitée à `notes`, interrompue, puis la suivante classe ces fichiers « inchangés » et le
+résultat est identique à une reconstruction.
 
 ### 6.6 Casse des noms
 
@@ -626,6 +699,8 @@ les segments. Elle devient : changer `VERSION` dans `store/segment.rs` **ou**
 | `DiskIndex::term_count() -> usize` | `-> Result<usize>` (fusion des vocabulaires) |
 | `segment_path()` | `segments() -> Vec<SegmentInfo>`, `failures()`, `ocr()` |
 | `for_each_term(f(id, terme))` | `for_each_term(f(terme, &[ids]))` |
+| — | `Index::rebuild_reason() -> Option<&Rebuild>` (`Obsolete`, `Unreadable`, `OtherRoot`, `OcrChanged`, `Requested`) |
+| `StoreError` | + `Locked` (un autre écrivain), + `Busy` (index changé pendant chaque lecture) |
 
 Tout reste indépendant de l'interface : l'explorateur de fichiers prévu à long terme
 pourra demander « les fichiers indexés sous ce dossier » (`Index::known`) ou réagir aux
@@ -666,7 +741,7 @@ puis la passe), et un `index` lancé pendant ce temps est refusé par le verrou.
 
 ---
 
-## 13. Les tests ajoutés (177 au total, tous verts)
+## 13. Les tests ajoutés (180 au total, tous verts)
 
 Le test central, `incremental_identique_a_une_reconstruction`, travaille sur une **copie**
 du corpus et compare après chaque étape l'index tenu à jour avec un index
@@ -686,12 +761,15 @@ lecteur ; fusion complète.
 | `autre_dossier_ou_autre_ocr_reconstruit` | changement d'option OCR ou de dossier : reconstruction, ancien index lisible d'ici là |
 | `dossier_disparu_ne_vide_pas_l_index` | racine introuvable : erreur, aucun document perdu |
 | `recherches_pendant_les_validations` | 4 threads cherchent pendant 30 validations et des fusions : toujours exactement une version du fichier |
-| `lecteur_d_un_autre_processus_pendant_les_validations` | réouvertures depuis le disque pendant validations et fusions : jamais d'échec |
+| `lecteur_d_un_autre_processus_pendant_les_validations` | réouvertures depuis le disque pendant validations et fusions : jamais d'échec (il échouait une fois sur huit avant la correction de la section 5.5) |
+| `segment_vraiment_absent_signale_abime` | segment supprimé à la main, sans écrivain : « index abîmé » au deuxième essai, pas de boucle |
+| `ancien_format_reconstruit_au_fil_de_l_eau` | index au format 1 : `Obsolete`, ancien segment supprimé, reconstruction interrompue puis reprise, identique à une reconstruction |
+| `index_plus_recent_jamais_touche` | index d'une version plus récente : `Index::open` refuse, aucun fichier supprimé |
 | `fichier_ouvert_par_un_autre_programme` | fichier ouvert sans partage : ancienne version gardée, `retry`, relu ensuite |
 | `le_watcher_suit_les_changements` | **vrai watcher** : création, modification, suppression, dossier renommé, renommage de casse, dossier exclu ; puis identique à une reconstruction |
 | `renommage_de_casse` | `moyenne.py` → `MOYENNE.py`, signalé sous l'ancien ou le nouveau nom : un seul document |
 | `un_lot_de_chemins_une_seule_validation` | 21 chemins réconciliés : une validation, un segment |
-| `fusion_pendant_les_modifications` | fusions en continu pendant 40 modifications : suppressions reportées, identique à une reconstruction à chaque tour |
+| `fusion_pendant_les_modifications` | fusions en continu pendant 40 modifications : identique à une reconstruction à chaque tour. **Test de fumée** : rien ne garantit qu'une suppression tombe pendant une fusion, le report des suppressions n'y est donc pas forcément exercé à chaque passage |
 | `validation_vide_sans_effet` | aucune génération pour rien |
 
 Tests unitaires : manifeste (aller-retour, version 1, chaque octet abîmé détecté, nom de
@@ -730,7 +808,7 @@ casse réelle et préfixes de chemins sans casse, curseur de table.
 ## 15. Comment tester
 
 ```powershell
-cargo test --workspace                     # 177 tests
+cargo test --workspace                     # 180 tests
 cargo test -p indexfiles-core --test incremental   # ceux du jalon 5
 
 # Sur une copie, avec un dossier d'index temporaire :
@@ -749,9 +827,15 @@ cargo run -q -p indexfiles-cli -- index "$t\corpus" --index-dir "$t\idx"   # ref
 cargo run -q -p indexfiles-cli -- stats --index-dir "$t\idx"               # segments, suppressions
 ```
 
-Puis, sur tes vrais fichiers : **un `indexfiles index` suffit**. L'ancien index (format 1)
-est reconstruit tout seul, avec un message ; les fois suivantes, seuls les changements
-sont traités.
+Puis, sur tes vrais fichiers : **un `indexfiles index <dossier>` suffit**. Un ancien
+index (format 1) est reconstruit tout seul, avec un message, et une interruption reprend
+où elle en était (section 6.5) ; les fois suivantes, seuls les changements sont traités.
+(Au 12/11, `%LOCALAPPDATA%\IndexFiles` n'existe plus sur ce laptop : le premier `index`
+sera donc une première indexation ordinaire.)
+
+Attention à `--ocr` : c'est une propriété de l'index. Un `watch` lancé sans `--ocr` sur
+un index construit avec `--ocr` (ou l'inverse) déclenche une reconstruction complète.
+Passe la même option à `index` et à `watch`.
 
 ---
 

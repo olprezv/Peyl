@@ -1,12 +1,16 @@
 # À faire à la reprise (état au 2026-11-12)
 
-Jalon 5 terminé et commité. Les 177 tests passent. L'explication est dans
-`docs/jalon5.md`.
+Jalon 5 **terminé et commité**. Les 180 tests passent. L'explication est dans
+`docs/jalon5.md`. Rien n'est en cours.
 
 ## À faire par l'auteur
-- **Lancer `indexfiles index <dossier>` une fois** : l'index réel (format 1) est
-  reconstruit tout seul, avec un message. Ensuite, seuls les changements sont relus, ou
-  `indexfiles watch <dossier>` tient l'index à jour en continu.
+- **Lancer `indexfiles index <dossier>` une fois** sur tes vrais fichiers.
+  `%LOCALAPPDATA%\IndexFiles` n'existe plus sur ce laptop (constaté le 12/11) : ce sera
+  une première indexation ordinaire. Un ancien index (format 1) serait de toute façon
+  reconstruit tout seul, et une interruption reprendrait où elle en était. Ensuite,
+  seuls les changements sont relus, ou `indexfiles watch <dossier>` tient l'index à jour.
+- Passer la **même option `--ocr`** à `index` et à `watch` : sinon, reconstruction
+  complète.
 
 ## Questions réglées
 - OCR désactivé par défaut (`--ocr` pour l'activer) : **gardé** (réponse de l'auteur).
@@ -28,4 +32,7 @@ Jalon 5 terminé et commité. Les 177 tests passent. L'explication est dans
   images à l'envers (180°).
 - Jalon 5 : segments lus en entier en RAM (lecture par blocs ?) ; clés sans accents
   « périmées » après suppression (voir `jalon5.md`, section 14) ; première indexation
-  ralentie par l'antivirus (lecture à froid) ; chemins de plus de 260 caractères.
+  ralentie par l'antivirus (lecture à froid) ; chemins de plus de 260 caractères ;
+  `fusion_pendant_les_modifications` n'est qu'un test de fumée (un test déterministe
+  d'une suppression pendant une fusion serait mieux) ; mise à niveau d'un vrai index au
+  format 1 jamais essayée (seulement un segment ramené au format 1 à la main).
