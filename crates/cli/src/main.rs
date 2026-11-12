@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use indexfiles_core::analysis::Language;
+use indexfiles_core::extract::ocr;
 use indexfiles_core::store::{self, default_index_dir};
 use indexfiles_core::{BuildOptions, DiskIndex, IndexRead, StoreError, build_index, search};
 
@@ -41,6 +42,15 @@ enum Command {
         /// Liste les fichiers qui n'ont pas pu être lus.
         #[arg(short, long)]
         verbose: bool,
+        /// Lit aussi les images et les PDF scannés avec Tesseract (OCR). Lent la
+        /// première fois (une à plusieurs secondes par image) ; le texte reconnu
+        /// est ensuite gardé en cache dans le dossier d'index.
+        #[arg(long)]
+        ocr: bool,
+        /// Chemin de tesseract.exe (sinon : INDEXFILES_TESSERACT, le PATH, puis
+        /// D:\Programs\Tesseract-OCR et C:\Program Files\Tesseract-OCR).
+        #[arg(long, value_name = "EXE", requires = "ocr")]
+        tesseract: Option<PathBuf>,
         #[command(flatten)]
         store: StoreArgs,
     },
@@ -96,8 +106,13 @@ fn main() -> ExitCode {
             dir,
             excludes,
             verbose,
+            ocr,
+            tesseract,
             store,
-        } => run_index(&dir, excludes, verbose, &store.dir()),
+        } => {
+            let ocr = ocr.then_some(tesseract);
+            run_index(&dir, excludes, verbose, ocr, &store.dir())
+        }
         Command::Search {
             query,
             more,
@@ -143,7 +158,14 @@ fn open(index_dir: &Path) -> Result<(DiskIndex, std::time::Duration), String> {
     }
 }
 
-fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path) -> Result<(), String> {
+/// `ocr` : `None` si l'OCR est désactivé, sinon le chemin éventuel de Tesseract.
+fn run_index(
+    dir: &Path,
+    excludes: Vec<String>,
+    verbose: bool,
+    ocr: Option<Option<PathBuf>>,
+    index_dir: &Path,
+) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("« {} » n'est pas un dossier", dir.display()));
     }
@@ -152,6 +174,13 @@ fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path)
     let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
     let mut options = BuildOptions::default();
     options.excludes.extend(excludes);
+    if let Some(explicit) = ocr {
+        let exe = ocr::locate(explicit.as_deref()).ok_or_else(|| ocr::OcrError::NotFound.to_string())?;
+        let engine =
+            ocr::Ocr::new(exe.clone(), Some(index_dir.join("ocr-cache"))).map_err(|e| e.to_string())?;
+        eprintln!("OCR : {} ({})", exe.display(), engine.languages());
+        options.ocr = Some(engine);
+    }
 
     let start = Instant::now();
     let report = build_index(&root, &options);
@@ -185,6 +214,18 @@ fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path)
         saved.generation
     );
     println!("fichier             : {}", saved.segment_path.display());
+    if let Some(stats) = report.ocr {
+        println!(
+            "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge",
+            stats.recognized, stats.cached, stats.failures, stats.unsupported_pages
+        );
+    }
+    if report.images_skipped > 0 {
+        eprintln!(
+            "{} image(s) ignorée(s) : OCR désactivé (ajoute --ocr pour les lire)",
+            report.images_skipped
+        );
+    }
     if !report.failed.is_empty() {
         if verbose {
             eprintln!("{} fichier(s) illisible(s) :", report.failed.len());
