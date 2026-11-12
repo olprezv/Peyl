@@ -23,7 +23,8 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "center": true
+        "center": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AutofillServerCommunication,OptimizationHints,Translate,MediaRouter --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-sync --no-pings --no-proxy-server --host-resolver-rules=\"MAP * ~NOTFOUND\""
       }
     ],
     "security": {

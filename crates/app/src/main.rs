@@ -58,6 +58,13 @@ struct SettingsView {
     warning: Option<String>,
 }
 
+/// Journal de diagnostic sur stderr, seulement si `INDEXFILES_TRACE` est définie.
+fn trace(what: std::fmt::Arguments<'_>) {
+    if std::env::var_os("INDEXFILES_TRACE").is_some() {
+        eprintln!("[indexfiles] {what}");
+    }
+}
+
 fn settings_view(state: &AppState) -> SettingsView {
     let settings = state.settings.lock().unwrap().clone();
     SettingsView {
@@ -73,17 +80,33 @@ fn settings_view(state: &AppState) -> SettingsView {
 
 #[tauri::command(async)]
 fn search(state: State<'_, AppState>, seq: u64, query: String) -> SearchResponse {
-    state.engine.search(seq, &query)
+    let response = state.engine.search(seq, &query);
+    trace(format_args!(
+        "search #{seq} : {} résultat(s) en {} µs",
+        response.total, response.micros
+    ));
+    response
 }
 
 #[tauri::command(async)]
 fn snippets(state: State<'_, AppState>, seq: u64, docs: Vec<u32>) -> Vec<SnippetView> {
-    state.engine.snippets(seq, &docs)
+    let snippets = state.engine.snippets(seq, &docs);
+    trace(format_args!(
+        "snippets #{seq} : {} demandé(s), {} rendu(s)",
+        docs.len(),
+        snippets.len()
+    ));
+    snippets
 }
 
 #[tauri::command(async)]
 fn status(state: State<'_, AppState>) -> Status {
-    state.engine.status()
+    let status = state.engine.status();
+    trace(format_args!(
+        "status : {:?}, {} document(s)",
+        status.phase, status.docs
+    ));
+    status
 }
 
 #[tauri::command]

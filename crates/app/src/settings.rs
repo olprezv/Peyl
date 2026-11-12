@@ -81,7 +81,10 @@ impl Settings {
     /// enregistrement, après avoir été gardé sous `settings.json.bak`).
     pub fn load(path: &Path) -> (Settings, Option<String>) {
         match fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+            // Un fichier retouché au Bloc-notes peut commencer par un BOM UTF-8.
+            Ok(bytes) => match serde_json::from_slice::<Settings>(
+                bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes),
+            ) {
                 Ok(settings) => (settings.normalized(), None),
                 Err(e) => {
                     let _ = fs::copy(path, path.with_extension("json.bak"));
@@ -165,6 +168,16 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(s.root, Some(PathBuf::from(r"D:\Cours")));
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn bom_utf8_accepte() {
+        let dir = scratch("bom");
+        let path = dir.join("settings.json");
+        fs::write(&path, b"\xEF\xBB\xBF{ \"ocr\": true }\r\n").unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(s.ocr);
     }
 
     #[test]

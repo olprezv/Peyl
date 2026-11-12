@@ -1,0 +1,112 @@
+/* IndexFiles : une fenêtre de recherche dans des cours.
+   Une seule audace : le surligneur (mark). Le reste se tait. */
+
+:root {
+  --ink: #1d2433;
+  --paper: #f6f7f9;
+  --panel: #ffffff;
+  --graphite: #2b3242;
+  --muted: #6b7385;
+  --line: #e3e6ec;
+  --row-active: #eef1f6;
+  --amber: #e8a33d;
+  --hl: rgba(255, 216, 77, 0.85);
+  --hl-text: #1d2433;
+  --danger: #b4372f;
+  --focus: #3a62c9;
+
+  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --ui-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --read: Cambria, "Cambria Math", Georgia, serif;
+  --code: "Cascadia Mono", Consolas, monospace;
+
+  /* Échelle typographique (rapport ~1,2) */
+  --t-small: 12px;
+  --t-body: 14px;
+  --t-read: 15px;
+  --t-query: 22px;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #161b25;
+    --panel: #1d2433;
+    --graphite: #e6e9ef;
+    --muted: #98a0b3;
+    --line: #2c3446;
+    --row-active: #263049;
+    --hl: rgba(255, 216, 77, 0.92);
+    --hl-text: #1d2433;
+    --danger: #f08a80;
+    --focus: #8fb0ff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--panel);
+  color: var(--graphite);
+  font: var(--t-body) / 1.45 var(--ui);
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Le surligneur : un trait de Stabilo, bords irréguliers, légèrement penché.
+   `box-decoration-break` garde la forme quand le passage passe à la ligne. */
+mark {
+  color: var(--hl-text);
+  background: linear-gradient(
+    100deg,
+    transparent 0.4%,
+    var(--hl) 2%,
+    var(--hl) 96%,
+    transparent 99.6%
+  );
+  padding: 0.05em 0.22em 0.08em;
+  margin: 0 -0.12em;
+  border-radius: 0.3em 0.75em 0.35em 0.8em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+kbd {
+  font: 600 11px / 1 var(--ui);
+  color: var(--graphite);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: var(--paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
