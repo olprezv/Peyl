@@ -151,6 +151,17 @@ impl InMemoryIndex {
         self.postings.iter().map(Vec::len).sum()
     }
 
+    /// Le posting de `term` pour chacun des documents `docs`, s'il existe.
+    fn postings_of_docs<'s>(
+        &'s self,
+        term: TermId,
+        docs: &'s [DocId],
+    ) -> impl Iterator<Item = Option<&'s Posting>> {
+        let list = self.postings_by_id(term);
+        docs.iter()
+            .map(move |&doc| list.binary_search_by_key(&doc, |p| p.doc).ok().map(|i| &list[i]))
+    }
+
     /// Nombre total d'occurrences indexées.
     pub fn position_count(&self) -> usize {
         self.postings.iter().flatten().map(|p| p.positions.len()).sum()
@@ -199,6 +210,27 @@ impl IndexRead for InMemoryIndex {
                     .and_then(|i| list[i].positions.first().copied())
             })
             .collect())
+    }
+
+    fn tfs(&self, term: TermId, docs: &[DocId]) -> Result<Vec<u32>, StoreError> {
+        Ok(self
+            .postings_of_docs(term, docs)
+            .map(|p| p.map_or(0, |p| p.positions.len() as u32))
+            .collect())
+    }
+
+    fn positions_in(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError> {
+        Ok(self
+            .postings_of_docs(term, docs)
+            .map(|p| p.map_or_else(Vec::new, |p| p.positions.clone()))
+            .collect())
+    }
+
+    fn for_each_term(&self, f: &mut dyn FnMut(TermId, &str)) -> Result<(), StoreError> {
+        for (id, term) in self.terms.iter().enumerate() {
+            f(id as TermId, term);
+        }
+        Ok(())
     }
 }
 

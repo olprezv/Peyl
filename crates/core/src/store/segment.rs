@@ -455,6 +455,66 @@ impl<'a> TermPostings<'a> {
     }
 }
 
+impl TermPostings<'_> {
+    /// La fréquence du terme dans chacun des documents `targets` (triés), 0
+    /// s'il n'y apparaît pas. Ne lit que la partie « documents » : les
+    /// positions, stockées à part, ne sont pas décodées.
+    pub fn tfs(&self, doc_count: u32, targets: &[DocId]) -> Result<Vec<u32>, StoreError> {
+        let mut out = vec![0; targets.len()];
+        let mut docs = self.docs(doc_count);
+        let mut t = 0;
+        while t < targets.len() {
+            let Some((doc, tf)) = docs.next()? else { break };
+            while t < targets.len() && targets[t] < doc {
+                t += 1;
+            }
+            if t < targets.len() && targets[t] == doc {
+                out[t] = tf;
+                t += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Toutes les positions du terme dans chacun des documents `targets`
+    /// (triés), en un seul passage, comme [`Self::first_positions`].
+    pub fn positions_in(&self, doc_count: u32, targets: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError> {
+        let mut out = vec![Vec::new(); targets.len()];
+        let mut positions = Cursor::new(self.positions);
+        let mut docs = self.docs(doc_count);
+        let mut t = 0;
+        while t < targets.len() {
+            let Some((doc, tf)) = docs.next()? else { break };
+            while t < targets.len() && targets[t] < doc {
+                t += 1;
+            }
+            let wanted = t < targets.len() && targets[t] == doc;
+            let mut previous: u32 = 0;
+            for i in 0..tf {
+                let delta = positions.varint_u32()?;
+                if wanted {
+                    // 1re position, puis écarts strictement positifs.
+                    let position = if i == 0 {
+                        delta
+                    } else if delta == 0 {
+                        return Err(corrupt("positions non triées"));
+                    } else {
+                        previous
+                            .checked_add(delta)
+                            .ok_or_else(|| corrupt("position hors limites"))?
+                    };
+                    out[t].push(position);
+                    previous = position;
+                }
+            }
+            if wanted {
+                t += 1;
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Décodage séquentiel des (doc, tf) d'une liste de postings, avec
 /// vérification : DocId strictement croissants et existants, tf non nul.
 struct DocCursor<'a> {

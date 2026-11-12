@@ -69,7 +69,8 @@ impl FileStamp {
 pub struct DocMeta {
     pub path: PathBuf,
     pub language: Language,
-    /// Longueur du document en tokens (servira à BM25 au jalon 3).
+    /// Longueur du document en tokens, mots vides compris (BM25 s'en sert
+    /// pour comparer la longueur d'un document à la moyenne).
     pub token_count: u32,
     pub locations: LocationMap,
     pub stamp: FileStamp,
@@ -96,6 +97,28 @@ pub trait IndexRead {
     /// La première position du terme dans chacun des documents `docs`
     /// (triés), ou `None` s'il n'y apparaît pas.
     fn first_positions(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Option<u32>>, StoreError>;
+
+    /// La fréquence (tf) du terme dans chacun des documents `docs` (triés),
+    /// 0 s'il n'y apparaît pas. Un seul passage, sans décoder les positions.
+    fn tfs(&self, term: TermId, docs: &[DocId]) -> Result<Vec<u32>, StoreError>;
+
+    /// Toutes les positions du terme dans chacun des documents `docs` (triés),
+    /// vide s'il n'y apparaît pas. Un seul passage sur les postings.
+    fn positions_in(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError>;
+
+    /// Appelle `f(identifiant, terme)` pour chaque terme du vocabulaire. Sur
+    /// disque, l'ordre est alphabétique ; en mémoire, il est quelconque.
+    fn for_each_term(&self, f: &mut dyn FnMut(TermId, &str)) -> Result<(), StoreError>;
+
+    /// Longueur moyenne des documents, en tokens (0 si l'index est vide).
+    fn avg_doc_len(&self) -> f64 {
+        let n = self.doc_count();
+        if n == 0 {
+            return 0.0;
+        }
+        let total: u64 = (0..n).map(|d| u64::from(self.doc(d).token_count)).sum();
+        total as f64 / f64::from(n)
+    }
 
     /// La première position du terme dans un document.
     fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError> {

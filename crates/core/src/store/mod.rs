@@ -286,6 +286,8 @@ pub struct DiskIndex {
     root: PathBuf,
     docs: Vec<DocMeta>,
     term_count: usize,
+    /// Longueur moyenne des documents (BM25), calculée une fois à l'ouverture.
+    avg_doc_len: f64,
     generation: u64,
     segment_path: PathBuf,
 }
@@ -329,12 +331,19 @@ impl DiskIndex {
         segment::check_tables(&bytes, &layout)?;
         let (root, docs) = segment::decode_docs(layout.docs(&bytes))?;
         let term_count = Table::parse(layout.terms(&bytes))?.len();
+        let total: u64 = docs.iter().map(|d| u64::from(d.token_count)).sum();
+        let avg_doc_len = if docs.is_empty() {
+            0.0
+        } else {
+            total as f64 / docs.len() as f64
+        };
         Ok(DiskIndex {
             bytes,
             layout,
             root,
             docs,
             term_count,
+            avg_doc_len,
             generation,
             segment_path,
         })
@@ -418,6 +427,29 @@ impl IndexRead for DiskIndex {
 
     fn first_positions(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Option<u32>>, StoreError> {
         self.term_postings(term)?.first_positions(self.doc_count(), docs)
+    }
+
+    fn tfs(&self, term: TermId, docs: &[DocId]) -> Result<Vec<u32>, StoreError> {
+        self.term_postings(term)?.tfs(self.doc_count(), docs)
+    }
+
+    fn positions_in(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError> {
+        self.term_postings(term)?.positions_in(self.doc_count(), docs)
+    }
+
+    /// Parcours dans l'ordre alphabétique : deux termes voisins partagent
+    /// souvent leur début, ce dont profite l'automate de Levenshtein. Un terme
+    /// qui ne serait pas de l'UTF-8 valide (fichier abîmé) est ignoré.
+    fn for_each_term(&self, f: &mut dyn FnMut(TermId, &str)) -> Result<(), StoreError> {
+        self.terms()?.for_each(|ordinal, key, _| {
+            if let Ok(term) = std::str::from_utf8(key) {
+                f(ordinal, term);
+            }
+        })
+    }
+
+    fn avg_doc_len(&self) -> f64 {
+        self.avg_doc_len
     }
 }
 
