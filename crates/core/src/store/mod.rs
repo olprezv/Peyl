@@ -62,7 +62,8 @@ pub enum StoreError {
     NotFound(PathBuf),
     /// Fichier abîmé ou incohérent.
     Corrupt(String),
-    /// Fichier écrit par une version plus récente du programme.
+    /// Fichier écrit par une autre version du programme (plus ancienne ou
+    /// plus récente).
     UnsupportedVersion(u32),
 }
 
@@ -72,6 +73,11 @@ impl fmt::Display for StoreError {
             StoreError::Io(e) => write!(f, "{e}"),
             StoreError::NotFound(dir) => write!(f, "aucun index dans « {} »", dir.display()),
             StoreError::Corrupt(why) => write!(f, "index abîmé : {why}"),
+            StoreError::UnsupportedVersion(v) if *v < segment::VERSION => write!(
+                f,
+                "index créé par une version précédente (format {v}, attendu {}) : relance « indexfiles index <dossier> »",
+                segment::VERSION
+            ),
             StoreError::UnsupportedVersion(v) => write!(f, "format d'index inconnu (version {v})"),
         }
     }

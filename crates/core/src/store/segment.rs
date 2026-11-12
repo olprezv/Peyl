@@ -48,7 +48,8 @@
 //! ```text
 //! chemin racine · varint nombre de documents
 //! pour chaque document :
-//!   chemin relatif · u8 langue · varint nb de tokens · u8 unité (page/ligne)
+//!   chemin relatif · u8 langue · varint nb de tokens
+//!   u8 unité (0 page, 1 ligne, 2 paragraphe, 3 diapositive)
 //!   varint nb d'unités · débuts d'unité (écarts) · varint taille · varint date
 //! chemin : u8 0 + varint longueur + UTF-8, ou u8 1 + varint nb + UTF-16 (Windows)
 //! ```
@@ -71,7 +72,8 @@ use crate::location::{LocationMap, UnitKind};
 
 pub const MAGIC: &[u8; 8] = b"IXFSEG\r\n";
 pub const MAGIC_END: &[u8; 8] = b"IXFEND\r\n";
-pub const VERSION: u32 = 1;
+/// Version 2 (jalon 4) : unités « paragraphe » (2) et « diapositive » (3).
+pub const VERSION: u32 = 2;
 
 const HEADER_LEN: usize = 16;
 const SECTION_COUNT: usize = 4;
@@ -182,6 +184,8 @@ fn encode_docs(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
         out.push(match doc.locations.kind() {
             UnitKind::Page => 0,
             UnitKind::Line => 1,
+            UnitKind::Paragraph => 2,
+            UnitKind::Slide => 3,
         });
         let starts = doc.locations.starts();
         varint::put(&mut out, starts.len() as u64);
@@ -344,6 +348,8 @@ pub fn decode_docs(section: &[u8]) -> Result<(PathBuf, Vec<DocMeta>), StoreError
         let kind = match cursor.u8()? {
             0 => UnitKind::Page,
             1 => UnitKind::Line,
+            2 => UnitKind::Paragraph,
+            3 => UnitKind::Slide,
             _ => return Err(corrupt("type d'unité inconnu")),
         };
         let unit_count = cursor.varint_usize()?;

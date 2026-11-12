@@ -1,4 +1,5 @@
-//! Localisation d'un passage : page (PDF) ou ligne (texte).
+//! Localisation d'un passage : page (PDF), ligne (texte, image), paragraphe
+//! (DOCX) ou diapositive (PPTX).
 
 use std::fmt;
 
@@ -7,6 +8,10 @@ use std::fmt;
 pub enum UnitKind {
     Page,
     Line,
+    /// Un paragraphe de traitement de texte : un DOCX n'a pas de pages, leur
+    /// découpage dépend de la mise en page à l'affichage.
+    Paragraph,
+    Slide,
 }
 
 /// Une localisation lisible, numérotée à partir de 1.
@@ -14,6 +19,8 @@ pub enum UnitKind {
 pub enum Location {
     Page(u32),
     Line(u32),
+    Paragraph(u32),
+    Slide(u32),
 }
 
 impl fmt::Display for Location {
@@ -21,6 +28,8 @@ impl fmt::Display for Location {
         match self {
             Location::Page(n) => write!(f, "page {n}"),
             Location::Line(n) => write!(f, "ligne {n}"),
+            Location::Paragraph(n) => write!(f, "paragraphe {n}"),
+            Location::Slide(n) => write!(f, "diapo {n}"),
         }
     }
 }
@@ -68,6 +77,8 @@ impl LocationMap {
         Some(match self.kind {
             UnitKind::Page => Location::Page(n),
             UnitKind::Line => Location::Line(n),
+            UnitKind::Paragraph => Location::Paragraph(n),
+            UnitKind::Slide => Location::Slide(n),
         })
     }
 }
@@ -98,5 +109,7 @@ mod tests {
     fn affichage() {
         assert_eq!(Location::Page(3).to_string(), "page 3");
         assert_eq!(Location::Line(12).to_string(), "ligne 12");
+        assert_eq!(Location::Paragraph(4).to_string(), "paragraphe 4");
+        assert_eq!(Location::Slide(7).to_string(), "diapo 7");
     }
 }
