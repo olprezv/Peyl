@@ -38,8 +38,9 @@ est écrit de zéro.
 3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
    **✔ terminé** (explication : `docs/jalon3.md`)
 4. DOCX, PPTX, OCR. **✔ terminé** (explication : `docs/jalon4.md`)
-   - Prochain : jalon 5, à démarrer seulement sur demande explicite.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
+   **✔ terminé** (explication : `docs/jalon5.md`)
+   - Prochain : jalon 6, à démarrer seulement sur demande explicite.
 6. Interface Tauri type Spotlight.
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
 
@@ -76,7 +77,8 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -q -p indexfiles-cli -- index <dossier> [--ocr [--tesseract EXE]] [-v] [--index-dir D]
+cargo run -q -p indexfiles-cli -- index <dossier> [--full] [--ocr [--tesseract EXE]] [-v] [--index-dir D]
+cargo run -q -p indexfiles-cli -- watch <dossier> [--ocr [--tesseract EXE]] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
@@ -85,7 +87,15 @@ L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour
 essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
 écraser l'index réel de l'utilisateur.
 
+`index` est incrémental (seuls les fichiers changés sont relus) ; `watch` tient l'index à
+jour au fil de l'eau. Un seul écrivain par dossier d'index (fichier `LOCK`) : un `index`
+lancé pendant un `watch` sur le même `--index-dir` est refusé.
+
 Format sur disque : ne jamais le modifier sans changer `VERSION` dans
-`store/segment.rs` et mettre à jour `docs/jalon2.md`.
+`store/segment.rs` (format des segments) ou dans `store/manifest.rs` (format du
+`MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
+
+Code `unsafe` : interdit dans toute la crate (`#![deny(unsafe_code)]`), sauf dans
+`watch/win32.rs` (FFI du watcher), où chaque bloc porte un commentaire `SAFETY`.
 
 Le binaire compilé s'appelle `indexfiles` (`target/debug/indexfiles.exe`).

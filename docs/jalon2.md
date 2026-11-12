@@ -5,6 +5,16 @@ comment l'index est rangé sur le disque (avec un vrai fichier décortiqué octe
 pourquoi chaque choix a été fait, et ce qui se passe si l'ordinateur plante au mauvais
 moment. Le code correspondant est dans `crates/core/src/store/`.
 
+> **Mise à jour du jalon 5.** Le format des **segments** décrit ici (sections 4.1 à 4.6,
+> version 2 depuis le jalon 4) n'a pas changé. Le **`MANIFEST`** est passé en
+> **version 2** : il liste *plusieurs* segments, avec pour chacun ses documents
+> supprimés, plus la racine, l'option OCR et les fichiers illisibles. La version 1
+> décrite en 4.7 est encore lue. Le dossier d'index contient aussi un fichier `LOCK`
+> (le verrou de l'écrivain). Format détaillé, exemple réel et cycle d'écriture
+> incrémental : [`jalon5.md`](jalon5.md), sections 3 et 5. Règle : un changement du
+> format d'un segment change `VERSION` dans `store/segment.rs` ; un changement du
+> manifeste change `VERSION` dans `store/manifest.rs`.
+
 ---
 
 ## 1. En bref
@@ -212,11 +222,14 @@ Le **pied** contient, pour chacune des 4 sections, sa position (u64), sa longueu
 et son CRC-32 (u32). Suivent un CRC du pied lui-même et la signature `IXFEND\r\n`.
 Le lecteur commence par lire les 92 derniers octets.
 
-Le **MANIFEST** contient :
+Le **MANIFEST** contient (version 1, celle des jalons 2 à 4) :
 
 ```text
 "IXFMAN\r\n" · version 1 · génération 1 (u64) · 16 · "seg_00000001.ixf" · CRC-32
 ```
+
+Depuis le jalon 5, le manifeste est en version 2 (plusieurs segments et leurs
+suppressions) : voir [`jalon5.md`](jalon5.md), section 3.
 
 ---
 
@@ -406,11 +419,12 @@ le nouveau n'est pas complètement prêt.
 - **Toujours une reconstruction complète.** `index` refait tout l'index à chaque fois.
   La mise à jour fichier par fichier, avec un watcher, est le jalon 5. Le format y est
   prêt : taille et date sont déjà enregistrées, et le manifeste pourra lister
-  plusieurs segments.
+  plusieurs segments. *(Fait au jalon 5 : voir
+  `jalon5.md`.)*
 - **RAM pendant l'indexation.** L'index complet est construit en mémoire avant d'être
   écrit. Un fichier de 40 Mo demande 236 Mo de RAM. Sur 20 000 fichiers, il faudra
   probablement écrire un segment tous les N Mo puis les fusionner : à mesurer au
-  jalon 7.
+  jalon 7. *(Jalon 5 : un segment est validé tous les 64 Mo estimés, puis fusionné.)*
 - **Les nombres gonflent le vocabulaire.** Dans le `.log`, `id=1`, `id=2`… donnent
   300 000 termes distincts. On pourrait limiter l'indexation des longs nombres ; je
   ne l'ai pas fait, car un numéro peut être exactement ce que tu cherches.

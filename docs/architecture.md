@@ -1,8 +1,9 @@
 # Architecture
 
-Statut : **jalons 1 à 4 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 5 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
-est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md).
+est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
+segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
 
 ---
 
@@ -45,9 +46,18 @@ IndexFiles/
 │   │       │   ├── crc32.rs       somme de contrôle
 │   │       │   ├── strtable.rs    table de chaînes triées, préfixes partagés, blocs
 │   │       │   ├── segment.rs     format du fichier segment (écriture, lecture)
-│   │       │   └── mod.rs         MANIFEST, enregistrement atomique, DiskIndex
-│   │       └── walk.rs         parcours des dossiers et exclusions
-│   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage
+│   │       │   ├── manifest.rs    MANIFEST v2 : segments, suppressions, échecs (jalon 5)
+│   │       │   ├── reader.rs      DiskIndex : plusieurs segments lus comme un seul (jalon 5)
+│   │       │   ├── writer.rs      Index : écrivain unique, validations, instantanés (jalon 5)
+│   │       │   ├── merge.rs       fusion de segments, politique par niveaux (jalon 5)
+│   │       │   └── mod.rs         erreurs, enregistrement complet, ménage
+│   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale (jalon 5)
+│   │       ├── watch/          surveillance des dossiers (jalon 5)
+│   │       │   ├── mod.rs      watcher, regroupement des rafales, boucle watch::run
+│   │       │   └── win32.rs    FFI kernel32 écrite à la main (seul code unsafe)
+│   │       └── walk.rs         parcours des dossiers, exclusions, casse réelle
+│   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage,
+│   │                           incrémental et watcher (jalon 5)
 │   └── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
 ├── tests/fixtures/             corpus versionné + listes de référence Snowball
 └── docs/
@@ -331,9 +341,11 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
   pas `mmap`, qui empêcherait sous Windows de remplacer le fichier pendant une recherche.
 - **Concurrence entre processus** : si le segment disparaît pendant l'ouverture, on relit
   le manifeste ; « accès refusé » pendant un remplacement provoque un nouvel essai bref.
-- **Reste à faire au jalon 5** : plusieurs segments par manifeste, marques de documents
-  supprimés (*tombstones*), fusion en tâche de fond, et instantané partagé
-  `Arc<Snapshot>` pour chercher sans verrou dans le même processus.
+- **Jalon 5 (réalisé)** : plusieurs segments par manifeste, documents supprimés notés
+  dans le manifeste (validés avec le segment qui les remplace), fusion en tâche de fond
+  avec report des suppressions survenues pendant la fusion, instantané partagé
+  `Arc<DiskIndex>` pour chercher sans verrou, écrivain unique (fichier `LOCK`),
+  réconciliation incrémentale et watcher. Détail : [`jalon5.md`](jalon5.md).
 
 ---
 
@@ -369,7 +381,9 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
 Le moteur lit **tous** les fichiers de l'utilisateur, y compris des fichiers téléchargés.
 La surface d'attaque est donc surtout la lecture des formats.
 
-- **Code du moteur** : aucun `unsafe`. Les découpes de chaînes passent par des indices de
+- **Code du moteur** : aucun `unsafe`, sauf dans `watch/win32.rs` (jalon 5) : les cinq
+  appels à `kernel32.dll` du watcher, chacun avec un commentaire `SAFETY`. La crate est
+  compilée avec `#![deny(unsafe_code)]`, qui l'interdit partout ailleurs. Les découpes de chaînes passent par des indices de
   caractères, jamais par des indices d'octets arbitraires, car une découpe au milieu
   d'un caractère UTF-8 fait paniquer. Tests de propriété : le tokenizer et les stemmers
   ne doivent jamais paniquer, quelle que soit l'entrée. Les tokens de plus de 64
@@ -449,6 +463,17 @@ La surface d'attaque est donc surtout la lecture des formats.
 19. **OCR en sous-processus, désactivé par défaut** (`--ocr`), avec un cache du texte
     reconnu dans le dossier d'index.
 20. **Format d'index version 2** : unités paragraphe (2) et diapositive (3).
+
+**Décisions du jalon 5 :**
+
+21. **Watcher par FFI écrite à la main** (`ReadDirectoryChangesW`, 5 fonctions de
+    `kernel32`), aucune crate de plus ; le watcher n'est qu'un déclencheur de la
+    réconciliation, qui compare toujours le disque à l'index.
+22. **Suppressions dans le manifeste** plutôt que dans des fichiers à part, pour qu'un
+    fichier modifié (nouveau segment + suppression) soit validé d'un seul coup.
+23. **Identifiants globaux denses** (sans les supprimés) : le module `query` est inchangé.
+24. **Manifeste version 2**, segments inchangés (version 2) ; manifeste v1 encore lu.
+25. **OCR toujours désactivé par défaut** (confirmé) ; changer l'option reconstruit l'index.
 
 ## 10. Environnement de développement
 
