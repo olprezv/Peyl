@@ -18,23 +18,34 @@ créé au jalon 2 fonctionne tel quel.
 ## 1. En bref
 
 ```powershell
-indexfiles search "tri OR fourier" --scores
+PS> indexfiles search "tri OR fourier" --scores
   2.957  notes\algorithmes.md  (ligne 1)
   2.121  notes\fourier_utf16.txt  (ligne 1)
 
-indexfiles search '"théorème de Pythagore"'
+PS> indexfiles search '\"théorème de Pythagore\"'
 notes\ancien_windows1252.txt  (ligne 2)
 
-indexfiles search "fourrier"
-« fourrier » : recherche approchée (racines proches : fouri)
-notes\fourier_utf16.txt  (ligne 1)
+PS> indexfiles search laplase
+« laplase » : recherche approchée (racines proches : laplac)
+...
 ```
+
+**Les guillemets dans PowerShell.** Windows PowerShell 5.1 retire les guillemets à
+l'intérieur d'un argument avant de le passer au programme : avec `'"tri fusion"'`, le
+programme reçoit `tri fusion`, et la phrase devient un simple ET. Je l'ai vérifié. La
+forme qui marche est **`'\"tri fusion\"'`** (vérifié aussi, avec PowerShell 5.1.26100).
+PowerShell coupe alors la requête en deux arguments, et la CLI les recolle avec un
+espace. Dans Git Bash ou cmd, `'"tri fusion"'` et `"\"tri fusion\""` fonctionnent
+normalement.
+
+Effet secondaire utile du recollage : `indexfiles search tri fusion`, sans guillemets,
+équivaut à `search "tri fusion"`.
 
 | Syntaxe | Sens |
 |---|---|
 | `"mots entre guillemets"` | phrase exacte (un guillemet non fermé englobe la fin) |
 | `mot~` | recherche approchée **forcée**, même si le mot existe |
-| un mot absent de l'index | recherche approchée **automatique**, annoncée par la CLI |
+| un mot absent de l'index | recherche approchée **automatique**, annoncée par la CLI (jamais pour un mot nié, ni dans une phrase) |
 | `-"une phrase"` | tout sauf cette phrase |
 | `--scores` | affiche le score BM25 de chaque résultat |
 
@@ -82,6 +93,8 @@ struct PhraseHits {               // une phrase, déjà cherchée
 }
 
 enum Leaf { Group(Group), Phrase(PhraseHits) }
+
+enum Approx { Off, Auto, Forced }  // quand chercher les termes proches d'un token
 
 enum Node { Leaf(usize), And(Vec<Node>), Or(Vec<Node>), Not(Box<Node>), Empty }
 
@@ -243,10 +256,15 @@ phrase est souvent coupée en fin de ligne.
   `"calculer la moyenne"` trouve aussi « calculé la moyenne », et
   `"théorème de Pythagore"` trouve « théorèmes de Pythagore ». En pratique, c'est plutôt
   ce qu'on veut.
-- **La place d'un mot vide accepte n'importe quel mot.** L'index ne sait pas quel mot
-  occupait la position 1, seulement qu'aucun terme indexé n'y commence la phrase. Donc
-  `"théorème de Pythagore"` trouve aussi « théorème sur Pythagore ». Le corriger
-  demanderait de stocker le texte des documents, ce qui ferait nettement grossir l'index.
+- **La place d'un mot vide accepte n'importe quel mot**, vide ou non. On vérifie
+  seulement que `pythagor` est deux positions après `theorem` ; ce qui occupe la
+  position du milieu n'est pas regardé, et l'index ne le saurait d'ailleurs pas. Donc
+  `"théorème de Pythagore"` trouve aussi « théorème sur Pythagore », et même « théorème
+  remarquable Pythagore » (test `place_du_mot_vide_accepte_n_importe_quel_mot`). Le
+  corriger demanderait de stocker le texte des documents, ce qui ferait nettement
+  grossir l'index.
+- **Une phrase n'est jamais élargie aux fautes de frappe** : `"tri fussion"` ne trouve
+  rien. Une phrase exacte doit rester exacte.
 
 ---
 
@@ -264,9 +282,15 @@ string alignment*) de la distance de Damerau-Levenshtein.
 - **Automatiquement**, pour un mot qui ne correspond à **aucun** terme de l'index. Un mot
   qui existe n'est jamais « corrigé » : `signal` ne ramène pas `sigma`.
 - **Sur demande**, avec `mot~`, même si le mot existe.
-- La CLI l'annonce : `« fourrier » : recherche approchée (racines proches : fouri)`.
+- **Jamais d'office pour un mot nié.** Sans cette règle, `signal -laplase` (faute de
+  frappe, ou mot absent de tes fichiers) exclurait en silence tous les documents qui
+  contiennent « laplace ». `-laplase~` reste possible si c'est vraiment voulu.
+- **Jamais dans une phrase** (section 4).
+- La CLI l'annonce : `« laplase » : recherche approchée (racines proches : laplac)`, ou
+  `« convolutoin » : absent de l'index, et aucun terme proche`.
 
-**Distance tolérée**, selon la longueur du mot tapé :
+**Distance tolérée**, selon la longueur de **chaque forme** comparée (le mot tapé, ou
+l'une de ses racines, voir plus bas) :
 
 | Mot | Distance max | Pourquoi |
 |---|---|---|
@@ -276,10 +300,10 @@ string alignment*) de la distance de Damerau-Levenshtein.
 
 Avec `mot~`, la distance est d'au moins 1.
 
-**Dans le score**, un terme à distance `d` est pénalisé : son poids vaut `1 / (1 + d)`.
-Avec `laplace~`, le document qui contient vraiment « laplace » passe devant celui qui
-contient « laplase ». On garde au plus **50** termes proches par mot, les plus proches
-d'abord.
+**Seuls les plus proches.** Si des termes sont à distance 1, ceux à distance 2 sont
+écartés. **Dans le score**, un terme à distance `d` est pénalisé : son poids vaut
+`1 / (1 + d)`. Avec `laplace~`, le document qui contient vraiment « laplace » passe devant
+celui qui contient « laplase ». On garde au plus **50** termes proches par mot.
 
 ### Le calcul ligne par ligne, c'est l'automate
 
@@ -323,13 +347,23 @@ lettres en commun, coupe la pile à cet endroit et ne calcule que la fin.
 
 **2. Branches mortes.** Si **toutes** les valeurs d'une ligne dépassent la distance
 maximale, aucune lettre ajoutée ne peut les faire redescendre. Tous les termes qui
-commencent par ce préfixe sont alors rejetés **sans aucun calcul**. Avec la requête
-`fourrier` et une distance de 2, dès qu'on lit `zx…`, tout ce qui commence par `zx` est
-sauté.
+commencent par ce préfixe sont alors rejetés **sans aucun calcul**. La ligne `i` commence
+toujours par la valeur `i` : avec une distance de 2, une ligne ne peut donc pas mourir
+avant la 3ᵉ lettre. Avec la requête `fourrier` :
 
-C'est vrai aussi avec les inversions. Une inversion part de la ligne `i − 2` et coûte 1.
-Mais si cette ligne contenait une petite valeur, une simple substitution depuis la même
-case aurait déjà laissé une petite valeur dans la ligne `i − 1`.
+```text
+            q:  ""  f  o  u  r  r  i  e  r
+      z          1  1  2  3  4  5  6  7  8    minimum 1 : vivante
+      x          2  2  2  3  4  5  6  7  8    minimum 2 : vivante
+      w          3  3  3  3  4  5  6  7  8    minimum 3 > 2 : MORTE
+```
+
+Tous les termes qui commencent par `zxw` sont sautés.
+
+C'est vrai aussi avec les inversions. Une inversion part de la case `D[i − 2][j − 2]` et
+coûte 1. Mais une simple substitution depuis cette même case, qui coûte au plus 1,
+aurait déjà laissé une valeur aussi petite dans la ligne `i − 1`, et cette ligne serait
+donc vivante.
 
 **3. Filtre sur la longueur**, avant tout calcul : si la longueur diffère de plus de la
 distance maximale, c'est perdu d'avance.
@@ -349,15 +383,35 @@ donc chaque terme à toutes les formes du mot tapé : le mot lui-même, ses raci
 française et anglaise, ses clés sans accents. On garde la plus petite distance. Il y a
 un automate par forme, et tous lisent le vocabulaire **en un seul parcours**.
 
-### Ce que j'ai mesuré avant de coder
+Chaque automate a **son propre seuil**, calculé sur la longueur de sa forme. `fourrier`
+(8 lettres) tolère 2 erreurs, mais sa racine `fourri` (6 lettres) n'en tolère qu'une.
+Sinon, `fourri` à distance 2 ramènerait `four`, `pourri`, `nourri`…
 
-Pour 22 fautes réalistes, j'ai comparé la racine de la faute à la racine du bon mot :
+### Ce que j'ai mesuré
 
-| Résultat | Fautes |
-|---|---|
-| distance 0 ou 1 : **trouvé** | `fourrier`, `laplase`, `matrcie`, `eqution`, `algoritme`, `diferentielle`, `intergrale`, `recurssion`, `gradiant`, `vectuer`, `dervivée`, `moyene`, `signl`, `transfromée`, `theroeme`, `recieve`, `lenght`, `fonctoin`, `pythagor`, `eigenvalu` |
-| distance 2, mot long : **trouvé** | `probabilté` |
-| distance 3 : **raté** | `convergance` : le raciniseur fait de `convergence` la racine `convergent` |
+**Avant de coder**, pour 22 fautes réalistes, j'ai comparé la racine de la faute à la
+racine du bon mot. 21 étaient à distance 0, 1 ou 2, et une seule à distance 3
+(`convergance`, car le raciniseur fait de `convergence` la racine `convergent`).
+
+**Après avoir codé**, j'ai mesuré la **précision**, c'est-à-dire le bruit. J'ai construit
+un index réaliste avec les 64 000 mots des listes Snowball (39 208 termes, français et
+anglais), plus un document cible qui contient les 22 bons mots. Pour chaque faute, j'ai
+compté les termes ramenés, et vérifié que la cible était trouvée.
+
+| Version | Termes ramenés (22 fautes) | Exemples de bruit | Cible trouvée |
+|---|---|---|---|
+| première version : seuil sur le mot tapé, toutes les distances | **120** | `gradiant` → 50 termes, `dervivée` → 23, `recurssion` → 8 | — |
+| version finale : seuil par forme, seuls les plus proches | **40** | `gradiant` → 8 (`grad`, `grade`, `gradient`, `radiant`…), `vectuer` → 5 | **19 / 22** |
+
+Les trois ratés de la version finale :
+- `fourrier` : c'est **un vrai mot français** (le fourrier, sous-officier), présent dans
+  le vocabulaire. Il est donc trouvé exactement, sans recherche approchée. C'est la
+  conséquence du choix A ; `fourrier~` force la recherche approchée.
+- `convergance` : la faute tombe dans le suffixe, et la racinisation l'aggrave (voir
+  plus haut).
+- `probabilté` : `probabilit` est à distance 1, donc la cible `probabl`, à distance 2,
+  est écartée par la règle « seuls les plus proches ». C'est le prix de la division du
+  bruit par trois.
 
 J'ai trouvé un autre raté en essayant : `convolutoin`. La racine de `convolution` est
 `convolu` (Snowball retire `-tion`), et `convolutoin` n'a pas de suffixe reconnu, donc il
@@ -396,7 +450,7 @@ atom := MOT | MOT~ | "PHRASE" | ( or )
 
 ---
 
-## 7. Les tests ajoutés (110 au total, tous verts)
+## 7. Les tests ajoutés (115 au total, tous verts)
 
 | Test | Ce qu'il vérifie |
 |---|---|
@@ -408,6 +462,9 @@ atom := MOT | MOT~ | "PHRASE" | ( or )
 | `phrase_exacte` | ordre, écart, mot vide, flexion, négation de phrase, phrase d'un mot, phrase de mots vides |
 | `phrase_localisee_et_comptee`, `phrase_sur_deux_lignes` | localisation sur la phrase, tf de phrase, phrase sur deux lignes |
 | `faute_de_frappe_automatique`, `tilde_force_l_approche_et_penalise` | déclenchement automatique, mots courts, pénalité dans le score |
+| `mot_nie_jamais_elargi_d_office`, `phrase_jamais_approchee` | pas de recherche approchée sous une négation, ni dans une phrase |
+| `seuls_les_termes_les_plus_proches`, `seuil_par_forme` | les deux règles anti-bruit |
+| `place_du_mot_vide_accepte_n_importe_quel_mot` | fige la limite des phrases (section 4) |
 | `phrases`, `tilde_force_l_approche` (parseur) | guillemets, guillemet non fermé, `~` |
 | `phrase_garde_les_ecarts` (analyse) | écarts, mots vides, élisions (`l'algorithme`) |
 | `jalon3_phrase_classement_fautes` (corpus) | sur les vrais fichiers : PDF, UTF-16, Windows-1252 |
@@ -425,14 +482,12 @@ cargo test --workspace
 cargo build --release
 .\target\release\indexfiles.exe index "C:\chemin\vers\tes\cours"
 .\target\release\indexfiles.exe search "transformée fourier" --scores
-.\target\release\indexfiles.exe search '"série de Fourier"'
-.\target\release\indexfiles.exe search "laplase"
+.\target\release\indexfiles.exe search '\"série de Fourier\"'
+.\target\release\indexfiles.exe search laplase
 .\target\release\indexfiles.exe search "laplace~ -brouillon"
 ```
 
-Dans PowerShell, une phrase s'écrit entre apostrophes autour des guillemets :
-`'"série de Fourier"'`. Sinon, PowerShell retire les guillemets avant de passer la
-requête au programme.
+Dans PowerShell 5.1, une phrase s'écrit `'\"…\"'` (section 1).
 
 ---
 
@@ -440,8 +495,10 @@ requête au programme.
 
 - **La faute dans le suffixe** (`convolutoin`, `convergance`) n'est pas retrouvée : voir
   section 5.
-- **Les suggestions affichées sont des racines** (`fouri`), pas des mots : l'index ne
+- **Les suggestions affichées sont des racines** (`laplac`), pas des mots : l'index ne
   garde pas les mots d'origine.
+- **Un mot mal tapé qui est aussi un vrai mot** (`fourrier`) n'est pas corrigé
+  d'office : il faut `fourrier~`.
 - **La place d'un mot vide dans une phrase accepte n'importe quel mot** : voir section 4.
 - **Pas de recherche approchée dans un mot composé tapé avec un trait d'union**, au-delà
   du traitement mot par mot : `calcul-diferentiel` corrige chaque moitié séparément, et

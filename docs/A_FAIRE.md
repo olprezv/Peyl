@@ -1,6 +1,6 @@
 # À faire à la reprise (état au 2026-11-12)
 
-Jalon 3 terminé et commité. Les 110 tests passent. L'explication est dans
+Jalon 3 terminé et commité. Les 115 tests passent. L'explication est dans
 `docs/jalon3.md`.
 
 ## Ensuite : jalon 4 (sur demande explicite)

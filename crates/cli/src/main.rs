@@ -51,9 +51,15 @@ enum Command {
     /// Opérateurs en MAJUSCULES. Un mot absent de l'index est cherché de façon
     /// approchée automatiquement.
     Search {
-        /// La requête, entre guillemets. Peut commencer par un tiret (`"-brouillon"`).
+        /// La requête. Peut commencer par un tiret (`"-brouillon"`). Plusieurs
+        /// arguments sont recollés avec un espace : `search tri fusion` équivaut à
+        /// `search "tri fusion"`. Sous Windows PowerShell 5.1, écrire une phrase
+        /// `'\"tri fusion\"'` (PowerShell retire sinon les guillemets intérieurs).
         #[arg(allow_hyphen_values = true)]
         query: String,
+        /// Suite de la requête, si elle a été coupée en plusieurs arguments.
+        #[arg(hide = true)]
+        more: Vec<String>,
         /// Nombre maximal de résultats affichés.
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -94,10 +100,14 @@ fn main() -> ExitCode {
         } => run_index(&dir, excludes, verbose, &store.dir()),
         Command::Search {
             query,
+            more,
             limit,
             scores,
             store,
-        } => run_search(&query, limit, scores, &store.dir()),
+        } => {
+            let query = std::iter::once(query).chain(more).collect::<Vec<_>>().join(" ");
+            run_search(&query, limit, scores, &store.dir())
+        }
         Command::Stats { store } => run_stats(&store.dir()),
     };
     match result {
@@ -202,7 +212,14 @@ fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) ->
     }
     for correction in &outcome.corrections {
         if correction.suggestions.is_empty() {
-            eprintln!("« {} » : aucun autre terme proche dans l'index", correction.word);
+            if correction.forced {
+                eprintln!("« {} » : aucun autre terme proche dans l'index", correction.word);
+            } else {
+                eprintln!(
+                    "« {} » : absent de l'index, et aucun terme proche",
+                    correction.word
+                );
+            }
         } else {
             eprintln!(
                 "« {} » : recherche approchée (racines proches : {})",

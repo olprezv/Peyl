@@ -254,9 +254,11 @@ Détail complet, avec exemples chiffrés, dans [`jalon3.md`](jalon3.md).
   mots niés ne comptent pas. Tri par score décroissant, puis par chemin.
 - **Phrase** : intersection des documents, puis vérification des écarts de position
   (les mots vides consomment une position) sur les seuls candidats.
-- **Fautes** (`fuzzy.rs`) : distance OSA (inversion = 1), 0/1/2 selon la longueur du
-  mot ; automate simulé ligne par ligne sur le vocabulaire trié, avec réutilisation des
-  préfixes et élagage des branches mortes ; au plus 50 termes, poids `1/(1 + d)`.
+- **Fautes** (`fuzzy.rs`) : distance OSA (inversion = 1), 0/1/2 selon la longueur de la
+  forme comparée (mot tapé, racines) ; automate simulé ligne par ligne sur le vocabulaire
+  trié, avec réutilisation des préfixes et élagage des branches mortes ; seuls les termes
+  les plus proches, au plus 50, poids `1/(1 + d)`. Jamais d'office pour un mot nié, ni
+  dans une phrase.
 - **Trait `IndexRead`** : `tfs`, `positions_in`, `for_each_term`, `avg_doc_len`. Format
   disque inchangé.
 
@@ -290,7 +292,7 @@ fichier ou d'un dossier, sans tenir compte de la casse : `build` (nom exact) ou 
 crash simulé, chaque octet abîmé détecté, corruption masquée sans panique, recherche
 pendant une réindexation. Détail dans [`jalon2.md`](jalon2.md), section 7.
 
-**Tests du jalon 3** (110 tests au total) : automate de Levenshtein identique au calcul
+**Tests du jalon 3** (115 tests au total) : automate de Levenshtein identique au calcul
 naïf sur des mots aléatoires, classement BM25, phrases, fautes de frappe, scores
 identiques au bit près en mémoire et sur disque. Détail dans [`jalon3.md`](jalon3.md),
 section 7.
