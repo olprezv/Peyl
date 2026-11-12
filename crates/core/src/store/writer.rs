@@ -220,7 +220,13 @@ impl Index {
         };
         // Nous tenons le verrou : les fichiers temporaires et les segments
         // non référencés viennent d'un écrivain précédent, interrompu.
-        cleanup(dir, &state.keep());
+        // Sauf si l'index est illisible : ses segments ne sont alors pas
+        // dans `keep`, et une erreur passagère, suivie d'une reconstruction
+        // interrompue, détruirait un index valable. La première validation
+        // fera le ménage.
+        if !matches!(reason, Some(Rebuild::Unreadable(_))) {
+            cleanup(dir, &state.keep());
+        }
         Ok(Index {
             dir: dir.to_path_buf(),
             _lock: lock,
@@ -266,9 +272,15 @@ impl Index {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Les fichiers indexés (et les échecs notés) sous `scope`. Vide si
-    /// l'index va être reconstruit.
-    pub fn known(&self, scope: &Path) -> Known {
+    /// Les fichiers indexés (et les échecs notés) sous l'un des chemins de
+    /// `scopes`. Vide si l'index va être reconstruit.
+    ///
+    /// Sous Windows, la comparaison ignore la casse, comme le système de
+    /// fichiers : après le renommage de `Notes.txt` en `notes.txt`, les deux
+    /// noms désignent le même fichier, et l'ancienne version doit être
+    /// trouvée pour être remplacée.
+    pub fn known(&self, scopes: &[PathBuf]) -> Known {
+        let under = |path: &Path| scopes.iter().any(|s| crate::walk::starts_with_fs(path, s));
         let state = self.lock();
         let mut known = Known::default();
         if state.rebuild {
@@ -277,13 +289,13 @@ impl Index {
         for part in &state.parts {
             for &local in part.live() {
                 let doc = &part.segment.docs()[local as usize];
-                if doc.path.starts_with(scope) {
+                if under(&doc.path) {
                     known.files.insert(doc.path.clone(), doc.stamp);
                 }
             }
         }
         for failure in &state.manifest.failures {
-            if failure.path.starts_with(scope) {
+            if under(&failure.path) {
                 known.failures.insert(failure.path.clone(), failure.clone());
             }
         }

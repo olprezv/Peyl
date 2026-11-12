@@ -41,6 +41,61 @@ pub fn is_excluded(name: &str, patterns: &[String]) -> bool {
     })
 }
 
+/// `path` est-il `prefix` ou à l'intérieur ? Sous Windows, sans tenir compte
+/// de la casse, comme le système de fichiers (NTFS) ; ailleurs, à l'identique.
+pub fn starts_with_fs(path: &Path, prefix: &Path) -> bool {
+    if cfg!(windows) {
+        let mut path = path.components();
+        prefix.components().all(|p| {
+            path.next().is_some_and(|c| {
+                c == p
+                    || c.as_os_str().to_string_lossy().to_lowercase()
+                        == p.as_os_str().to_string_lossy().to_lowercase()
+            })
+        })
+    } else {
+        path.starts_with(prefix)
+    }
+}
+
+/// Le chemin avec la casse **réelle** de chaque nom sur le disque, à partir
+/// de `root` (gardé tel quel) : `C:\Cours\NOTES.txt` → `C:\Cours\notes.txt`.
+///
+/// Sous Windows, `NOTES.txt` et `notes.txt` ouvrent le même fichier, mais
+/// l'index les compare à l'identique. Un watcher qui signale l'ancien nom
+/// après un renommage de casse donnerait sinon deux documents. Les noms
+/// introuvables (chemin supprimé) sont gardés tels quels.
+pub fn disk_case(root: &Path, path: &Path) -> PathBuf {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return path.to_path_buf();
+    };
+    let mut out = root.to_path_buf();
+    let mut found = true;
+    for component in relative.components() {
+        let name = component.as_os_str();
+        let actual = found
+            .then(|| std::fs::read_dir(&out).ok())
+            .flatten()
+            .and_then(|entries| {
+                let lower = name.to_string_lossy().to_lowercase();
+                let mut candidate = None;
+                for entry in entries.flatten() {
+                    let entry_name = entry.file_name();
+                    if entry_name == name {
+                        return Some(entry_name);
+                    }
+                    if entry_name.to_string_lossy().to_lowercase() == lower {
+                        candidate = Some(entry_name);
+                    }
+                }
+                candidate
+            });
+        found = actual.is_some();
+        out.push(actual.as_deref().unwrap_or(name));
+    }
+    out
+}
+
 /// Les fichiers sous `root`, en ordre alphabétique (donc reproductible).
 /// Les dossiers exclus ne sont pas parcourus du tout. Les liens symboliques ne
 /// sont pas suivis, ce qui évite les boucles.
@@ -79,5 +134,34 @@ mod tests {
         let office = pats(&["~$*"]);
         assert!(is_excluded("~$cours.docx", &office));
         assert!(!is_excluded("cours~$.docx", &office));
+    }
+
+    #[test]
+    fn prefixe_de_chemin() {
+        let p = Path::new(r"C:\Cours\Notes\a.txt");
+        assert!(starts_with_fs(p, Path::new(r"C:\Cours")));
+        assert!(starts_with_fs(p, p));
+        assert!(!starts_with_fs(p, Path::new(r"C:\Cour")));
+        assert!(!starts_with_fs(Path::new(r"C:\Cours"), p));
+        // Sans casse sous Windows seulement.
+        assert_eq!(starts_with_fs(p, Path::new(r"C:\cours\NOTES")), cfg!(windows));
+    }
+
+    #[test]
+    fn casse_reelle() {
+        let root = std::env::temp_dir().join(format!("indexfiles-casse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Cours")).unwrap();
+        std::fs::write(root.join("Cours").join("Notes.txt"), "x").unwrap();
+        let exact = root.join("Cours").join("Notes.txt");
+        assert_eq!(disk_case(&root, &exact), exact);
+        // Un chemin disparu reste tel quel ; hors de la racine aussi.
+        let gone = root.join("Cours").join("absent").join("x.txt");
+        assert_eq!(disk_case(&root, &gone), gone);
+        assert_eq!(disk_case(&root, Path::new("ailleurs")), Path::new("ailleurs"));
+        if cfg!(windows) {
+            assert_eq!(disk_case(&root, &root.join("COURS").join("notes.TXT")), exact);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

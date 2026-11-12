@@ -34,7 +34,10 @@ use std::time::{Duration, Instant};
 
 use crate::BuildOptions;
 use crate::store::{Index, MergeReport, StoreError};
-use crate::sync::{SyncReport, sync};
+use crate::sync::{SyncReport, sync, sync_paths};
+
+/// Au-delà de ce nombre de chemins dans un lot, on reparcourt tout le dossier.
+pub const MAX_PATHS: usize = 256;
 use crate::walk;
 
 /// Ce que signale le watcher.
@@ -432,23 +435,26 @@ pub fn run(
         }
 
         if let Some(pending) = debouncer.ready(now) {
-            let scopes = if pending.rescan {
+            // Une seule passe (une seule validation) pour tout le lot ; au-delà
+            // de MAX_PATHS chemins, reparcourir la racine coûte moins cher.
+            let rescan = pending.rescan || pending.paths.len() > MAX_PATHS;
+            let scopes = if rescan {
                 vec![root.clone()]
             } else {
                 pending.paths.clone()
             };
-            let mut total = SyncReport::default();
-            for scope in &scopes {
-                match sync(&index, scope, options) {
-                    Ok(report) => total.absorb(report),
-                    Err(e) => on_event(WatchEvent::Error(format!("{} : {e}", scope.display()))),
+            let total = match sync_paths(&index, &scopes, options) {
+                Ok(report) => report,
+                Err(e) => {
+                    on_event(WatchEvent::Error(e.to_string()));
+                    SyncReport::default()
                 }
-            }
+            };
             retries.schedule(&total.retry, Instant::now(), watch);
             let changed = total.changed();
             let removed = total.removed > 0 || total.modified > 0;
             on_event(WatchEvent::Synced {
-                rescan: pending.rescan,
+                rescan,
                 paths: pending.paths,
                 report: total,
             });
@@ -456,7 +462,7 @@ pub fn run(
                 merger.start(&index);
             }
             if let Some(cache) = &ocr_cache
-                && (pending.rescan || removed)
+                && (rescan || removed)
             {
                 let purged = crate::extract::ocr::purge_cache(cache, &root);
                 if purged > 0 {
@@ -464,7 +470,7 @@ pub fn run(
                 }
             }
         }
-        merger.drain(on_event);
+        merger.drain(&index, on_event);
     }
     merger.finish(on_event);
     Ok(())
@@ -478,7 +484,13 @@ struct Retries {
 }
 
 impl Retries {
+    /// Programme un nouvel essai pour les fichiers `paths`, encore
+    /// inaccessibles après la dernière passe. Un fichier qui n'y figure plus
+    /// (et n'attend pas son tour) a été lu : son compteur repart de zéro.
     fn schedule(&mut self, paths: &[PathBuf], now: Instant, options: &WatchOptions) {
+        let due = &self.due;
+        self.attempts
+            .retain(|p, _| paths.contains(p) || due.iter().any(|(_, d)| d == p));
         for path in paths {
             let attempts = self.attempts.entry(path.clone()).or_default();
             *attempts += 1;
@@ -541,7 +553,16 @@ impl Merger {
             .ok();
     }
 
-    fn drain(&mut self, on_event: &mut dyn FnMut(WatchEvent)) {
+    /// Transmet les bilans de fusion ; relance une fusion si une validation
+    /// est arrivée pendant la précédente.
+    fn drain(&mut self, index: &Arc<Index>, on_event: &mut dyn FnMut(WatchEvent)) {
+        self.report(on_event);
+        if self.again && self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
+            self.start(index);
+        }
+    }
+
+    fn report(&mut self, on_event: &mut dyn FnMut(WatchEvent)) {
         if let Some(rx) = &self.events {
             while let Ok(result) = rx.try_recv() {
                 on_event(match result {
@@ -556,7 +577,7 @@ impl Merger {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        self.drain(on_event);
+        self.report(on_event);
     }
 }
 

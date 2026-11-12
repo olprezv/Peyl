@@ -185,8 +185,11 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String
     // Priorité basse : l'indexation laisse la main aux autres programmes.
     let _ = watch::lower_priority();
     // Chemins absolus : l'index doit rester valable quel que soit le dossier
-    // depuis lequel on lance la recherche.
+    // depuis lequel on lance la recherche. Casse réelle du disque :
+    // `index c:\cours` et `index C:\Cours` désignent le même index.
     let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
+    let root = indexfiles_core::walk::disk_case(&drive, &root);
     let index_dir = source.store.dir();
     let mut options = BuildOptions::default();
     options.excludes.extend(source.excludes.iter().cloned());

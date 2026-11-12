@@ -98,6 +98,18 @@ impl SyncReport {
 /// Met l'index en accord avec le contenu de `scope` (le dossier indexé ou
 /// un chemin à l'intérieur : dossier, fichier, ou chemin qui n'existe plus).
 pub fn sync(index: &Index, scope: &Path, options: &BuildOptions) -> Result<SyncReport, StoreError> {
+    sync_paths(index, &[scope.to_path_buf()], options)
+}
+
+/// Comme [`sync`], pour plusieurs chemins à la fois : **une seule passe et
+/// une seule validation**. Le watcher s'en sert pour une rafale de
+/// changements (décompresser une archive de 2 000 fichiers ne doit pas
+/// produire 2 000 manifestes et 2 000 segments d'un document).
+pub fn sync_paths(
+    index: &Index,
+    scopes: &[PathBuf],
+    options: &BuildOptions,
+) -> Result<SyncReport, StoreError> {
     let root = index.root();
     if !root.is_dir() {
         return Err(StoreError::Io(std::io::Error::new(
@@ -110,15 +122,28 @@ pub fn sync(index: &Index, scope: &Path, options: &BuildOptions) -> Result<SyncR
         ..SyncReport::default()
     };
     let index_dir = std::path::absolute(index.dir()).unwrap_or_else(|_| index.dir().to_path_buf());
-    // Hors du dossier indexé, ou dans le dossier d'index lui-même : rien à faire.
-    if !scope.starts_with(&root) || scope.starts_with(&index_dir) {
+    // Les chemins utiles : dans le dossier indexé, hors du dossier d'index,
+    // avec la casse réelle du disque, et sans ceux qu'un autre couvre déjà.
+    let mut wanted: Vec<PathBuf> = scopes
+        .iter()
+        .filter(|s| s.starts_with(&root) && !s.starts_with(&index_dir))
+        .map(|s| walk::disk_case(&root, s))
+        .collect();
+    wanted.sort();
+    let mut scopes: Vec<PathBuf> = Vec::with_capacity(wanted.len());
+    for scope in wanted {
+        if !scopes.last().is_some_and(|parent| scope.starts_with(parent)) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
         return Ok(report);
     }
 
     let mut pass = Pass {
         index,
         options,
-        known: index.known(scope),
+        known: index.known(&scopes),
         rebuilding: index.is_rebuilding(),
         seen: HashSet::new(),
         incomplete: Vec::new(),
@@ -127,15 +152,17 @@ pub fn sync(index: &Index, scope: &Path, options: &BuildOptions) -> Result<SyncR
         commit: Commit::default(),
         report: &mut report,
     };
-
-    // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce que
-    // l'index y aurait est retiré.
-    if !scope_excluded(&root, scope, &options.excludes) {
+    for scope in &scopes {
+        // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce
+        // que l'index y aurait est retiré.
+        if scope_excluded(&root, scope, &options.excludes) {
+            continue;
+        }
         match fs::symlink_metadata(scope) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                pass.incomplete.push(scope.to_path_buf());
-                pass.report.failed.push((scope.to_path_buf(), e.to_string()));
+                pass.incomplete.push(scope.clone());
+                pass.report.failed.push((scope.clone(), e.to_string()));
             }
             Ok(_) => {
                 for entry in walk::files(scope, &options.excludes) {
@@ -143,7 +170,7 @@ pub fn sync(index: &Index, scope: &Path, options: &BuildOptions) -> Result<SyncR
                         Ok(path) if path.starts_with(&index_dir) => {}
                         Ok(path) => pass.file(path)?,
                         Err(e) => {
-                            let path = e.path().map_or_else(|| scope.to_path_buf(), Path::to_path_buf);
+                            let path = e.path().map_or_else(|| scope.clone(), Path::to_path_buf);
                             pass.report.failed.push((path.clone(), e.to_string()));
                             pass.incomplete.push(path);
                         }
@@ -302,7 +329,7 @@ impl Pass<'_> {
 
     fn finish(mut self) -> Result<(), StoreError> {
         let under_incomplete =
-            |path: &Path, incomplete: &[PathBuf]| incomplete.iter().any(|p| path.starts_with(p));
+            |path: &Path, incomplete: &[PathBuf]| incomplete.iter().any(|p| walk::starts_with_fs(path, p));
         let mut gone: Vec<PathBuf> = self
             .known
             .files

@@ -491,6 +491,9 @@ fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// Sous Windows seulement : ailleurs, le watcher se contente de reparcourir
+/// le dossier toutes les 30 secondes.
+#[cfg(windows)]
 #[test]
 fn le_watcher_suit_les_changements() {
     let (work, dir) = workspace("watcher");
@@ -536,6 +539,17 @@ fn le_watcher_suit_les_changements() {
                 .any(|d| d.path.starts_with(work.join("notes_renommees")))
             && !snapshot.docs().any(|d| d.path.starts_with(work.join("notes")))
     });
+    // Renommage qui ne change que la casse : toujours un seul document.
+    fs::rename(work.join("code/moyenne.py"), work.join("code/Moyenne.py")).unwrap();
+    wait_for("renommage de casse", || {
+        let snapshot = index.snapshot();
+        let names: Vec<_> = snapshot
+            .docs()
+            .filter_map(|d| d.path.file_name())
+            .filter(|n| n.eq_ignore_ascii_case("moyenne.py"))
+            .collect();
+        names == ["Moyenne.py"] && snapshot.doc_count() == before
+    });
     // Un dossier exclu est ignoré.
     touch(&work.join("node_modules/x/zebulon.js"), "zébulon caché");
     std::thread::sleep(Duration::from_millis(600));
@@ -545,6 +559,87 @@ fn le_watcher_suit_les_changements() {
     let events = thread.join().unwrap();
     assert!(events[0].starts_with("Started"), "{events:?}");
     assert_same_as_fresh(&*index.snapshot(), &work, "après la surveillance");
+}
+
+#[cfg(windows)]
+#[test]
+fn renommage_de_casse() {
+    // Le watcher peut ne signaler que l'ancien nom, ou que le nouveau : dans
+    // les deux cas, un seul document, sous le nouveau nom.
+    for report_old_name in [true, false] {
+        let (work, dir) = workspace(&format!("casse-{report_old_name}"));
+        let index = Index::open(&dir, &work, false).unwrap();
+        sync(&index, &work, &BuildOptions::default()).unwrap();
+        let old = work.join("code/moyenne.py");
+        let new = work.join("code/MOYENNE.py");
+        fs::rename(&old, &new).unwrap();
+        let scope = if report_old_name { &old } else { &new };
+        let report = sync(&index, scope, &BuildOptions::default()).unwrap();
+        assert_eq!((report.added, report.removed), (1, 1), "{report:?}");
+        // L'autre nom, signalé ensuite, ne change plus rien.
+        let other = if report_old_name { &new } else { &old };
+        assert!(!sync(&index, other, &BuildOptions::default()).unwrap().changed());
+        assert_same_as_fresh(&*index.snapshot(), &work, "renommage de casse");
+    }
+}
+
+#[test]
+fn un_lot_de_chemins_une_seule_validation() {
+    let (work, dir) = workspace("lot");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let mut paths = Vec::new();
+    for i in 0..20 {
+        let path = work.join(format!("archive/f{i}.txt"));
+        touch(&path, &format!("fichier numéro {i} de l'archive"));
+        paths.push(path);
+    }
+    paths.push(work.join("archive")); // le dossier couvre déjà ses fichiers
+    let report = indexfiles_core::sync_paths(&index, &paths, &BuildOptions::default()).unwrap();
+    assert_eq!(report.added, 20);
+    assert_eq!(report.commits, 1);
+    assert_eq!(index.snapshot().segments().len(), 2);
+    assert_same_as_fresh(&*index.snapshot(), &work, "lot");
+}
+
+#[test]
+fn fusion_pendant_les_modifications() {
+    // Un thread fusionne sans arrêt pendant qu'un autre modifie, supprime et
+    // ajoute : les suppressions validées pendant une fusion doivent être
+    // reportées sur le segment fusionné.
+    let (work, dir) = workspace("fusion-concurrente");
+    let index = Arc::new(Index::open(&dir, &work, false).unwrap());
+    let options = BuildOptions::default();
+    sync(&index, &work, &options).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let merger = {
+        let index = index.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut merges = 0;
+            while !done.load(Ordering::SeqCst) {
+                if index.compact().unwrap().is_some() {
+                    merges += 1;
+                }
+            }
+            merges
+        })
+    };
+    for i in 0..40 {
+        let path = work.join(format!("notes/tour{}.txt", i % 5));
+        if i % 3 == 2 {
+            let _ = fs::remove_file(&path);
+        } else {
+            touch(&path, &format!("tour {i} : alpha {}", "z".repeat(i)));
+        }
+        sync(&index, &path, &options).unwrap();
+        assert_same_as_fresh(&*index.snapshot(), &work, &format!("tour {i}"));
+    }
+    done.store(true, Ordering::SeqCst);
+    assert!(merger.join().unwrap() > 0);
+    index.compact().unwrap();
+    assert_same_as_fresh(&*index.snapshot(), &work, "fin");
+    assert_same_as_fresh(&DiskIndex::open(&dir).unwrap(), &work, "fin, relu");
 }
 
 #[test]

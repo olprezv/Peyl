@@ -22,7 +22,7 @@ use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
 pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
 pub use store::{DiskIndex, Index, StoreError};
-pub use sync::{SyncReport, sync};
+pub use sync::{SyncReport, sync, sync_paths};
 
 /// Options d'indexation (construction complète ou réconciliation).
 pub struct BuildOptions {

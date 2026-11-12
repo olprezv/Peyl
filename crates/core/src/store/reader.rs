@@ -101,7 +101,23 @@ impl Part {
         self.rank.get(local as usize).is_some_and(|&r| r != DELETED)
     }
 
-    /// Le terme d'ordinal `ordinal` a-t-il encore un document vivant ?
+    /// Le terme de charge utile `payload` a-t-il encore un document vivant ?
+    /// Ne décode que ce terme : c'est le test d'une recherche exacte, qui ne
+    /// doit pas payer la table complète de [`Self::term_alive`].
+    fn payload_alive(&self, payload: &[u8]) -> Result<bool, StoreError> {
+        if self.deleted.is_empty() {
+            return Ok(true);
+        }
+        let docs = self
+            .segment
+            .postings_of(payload)?
+            .doc_ids(self.segment.doc_count())?;
+        Ok(docs.iter().any(|&d| self.is_live(d)))
+    }
+
+    /// Le terme d'ordinal `ordinal` a-t-il encore un document vivant ? La
+    /// réponse vient d'une table calculée une fois pour tout le segment (à la
+    /// première recherche approchée, qui parcourt tout le vocabulaire).
     fn term_alive(&self, ordinal: u32) -> Result<bool, StoreError> {
         if self.deleted.is_empty() {
             return Ok(true);
@@ -365,8 +381,8 @@ impl DiskIndex {
     /// Un identifiant du terme (déjà analysé), s'il existe et est vivant.
     pub fn term_id(&self, term: &str) -> Result<Option<TermId>, StoreError> {
         for (i, part) in self.parts.iter().enumerate() {
-            if let Some((ordinal, _)) = part.segment.terms()?.get(term.as_bytes())?
-                && part.term_alive(ordinal)?
+            if let Some((ordinal, payload)) = part.segment.terms()?.get(term.as_bytes())?
+                && part.payload_alive(payload)?
             {
                 return Ok(Some(self.term_bases[i] + ordinal));
             }
@@ -458,8 +474,8 @@ impl IndexRead for DiskIndex {
         for (i, part) in self.parts.iter().enumerate() {
             let terms = part.segment.terms()?;
             for s in &strings {
-                if let Some((ordinal, _)) = terms.get(s)?
-                    && part.term_alive(ordinal)?
+                if let Some((ordinal, payload)) = terms.get(s)?
+                    && part.payload_alive(payload)?
                 {
                     ids.push(self.term_bases[i] + ordinal);
                 }
