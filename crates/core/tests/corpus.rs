@@ -191,7 +191,9 @@ fn fichiers_illisibles_notes_sans_plantage() {
         .collect();
     failed.sort();
     assert_eq!(failed, ["binaire.txt", "corrompu.pdf"]);
-    assert_eq!(r.unsupported, 1); // photo.png
+    // photo.png : une image, ignorée tant que l'OCR est désactivé.
+    assert_eq!(r.unsupported, 0);
+    assert_eq!(r.images_skipped, 1);
     // 8 documents : 1 PDF + 7 fichiers texte (dont le fichier vide)
     assert_eq!(r.index.doc_count(), 8);
 }

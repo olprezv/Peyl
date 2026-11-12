@@ -14,16 +14,19 @@ pub mod walk;
 
 use std::path::{Path, PathBuf};
 
+use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
 pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
 pub use store::{DiskIndex, StoreError};
 
 /// Options de construction de l'index.
-#[derive(Debug, Clone)]
 pub struct BuildOptions {
     /// Motifs d'exclusion (voir [`walk::is_excluded`]).
     pub excludes: Vec<String>,
     pub max_file_bytes: u64,
+    /// OCR des images et des PDF scannés. Désactivé par défaut : l'OCR coûte
+    /// une à plusieurs secondes par image.
+    pub ocr: Option<Ocr>,
 }
 
 impl Default for BuildOptions {
@@ -31,6 +34,7 @@ impl Default for BuildOptions {
         BuildOptions {
             excludes: walk::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             max_file_bytes: extract::DEFAULT_MAX_FILE_BYTES,
+            ocr: None,
         }
     }
 }
@@ -43,6 +47,10 @@ pub struct BuildReport {
     pub failed: Vec<(PathBuf, String)>,
     /// Fichiers d'un format non pris en charge (ignorés sans bruit).
     pub unsupported: usize,
+    /// Images ignorées parce que l'OCR est désactivé.
+    pub images_skipped: usize,
+    /// Bilan de l'OCR, s'il est activé.
+    pub ocr: Option<OcrStats>,
 }
 
 /// Parcourt `root` et indexe tous les fichiers reconnus.
@@ -63,19 +71,32 @@ pub fn build_index(root: &Path, options: &BuildOptions) -> BuildReport {
                 continue;
             }
         };
-        if extract::file_kind(&path).is_none() {
-            report.unsupported += 1;
-            continue;
+        match extract::file_kind(&path) {
+            None => {
+                report.unsupported += 1;
+                continue;
+            }
+            Some(FileKind::Image) if options.ocr.is_none() => {
+                report.images_skipped += 1;
+                continue;
+            }
+            Some(_) => {}
         }
-        match extract::extract_file(&path, options.max_file_bytes) {
+        let extract_options = ExtractOptions {
+            max_bytes: options.max_file_bytes,
+            ocr: options.ocr.as_ref(),
+        };
+        match extract::extract_file(&path, &extract_options) {
             Ok(extracted) => {
                 let stamp = std::fs::metadata(&path)
                     .map(|m| FileStamp::from_metadata(&m))
                     .unwrap_or_default();
                 report.index.add_document(path, stamp, &extracted);
             }
+            Err(ExtractError::Unsupported) => report.unsupported += 1,
             Err(e) => report.failed.push((path, e.to_string())),
         }
     }
+    report.ocr = options.ocr.as_ref().map(Ocr::stats);
     report
 }

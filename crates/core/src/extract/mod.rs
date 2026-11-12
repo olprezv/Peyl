@@ -1,16 +1,31 @@
-//! Extraction : du fichier au texte découpé en unités (pages ou lignes).
+//! Extraction : du fichier au texte découpé en unités (pages, lignes,
+//! paragraphes, diapositives).
 //!
 //! L'extraction ne sait rien de l'index. Elle renvoie un seul `String` et la
 //! liste des débuts d'unité, ce qui évite une allocation par ligne.
+//!
+//! | Format | Module | Unité |
+//! |---|---|---|
+//! | texte, Markdown, code | `text` | ligne |
+//! | PDF (scanné : OCR) | `pdf` | page |
+//! | DOCX | `office` (`zip` + `xml`) | paragraphe |
+//! | PPTX | `office` (`zip` + `xml`) | diapositive |
+//! | images | `ocr` (Tesseract) | ligne |
 
+pub mod ocr;
+pub mod office;
 pub mod pdf;
 pub mod text;
+pub mod xml;
+pub mod zip;
 
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
+use crate::index::FileStamp;
 use crate::location::UnitKind;
+use ocr::{CacheKey, Ocr};
 
 /// Taille maximale d'un fichier lu, par défaut (50 Mo).
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
@@ -53,6 +68,10 @@ impl Extracted {
 pub enum FileKind {
     Text,
     Pdf,
+    Docx,
+    Pptx,
+    /// Lue seulement si l'OCR est activé.
+    Image,
 }
 
 /// Extensions lues comme du texte : notes, Markdown, code, données.
@@ -63,25 +82,35 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "hs", "ml", "asm", "vhd", "vhdl", "v", "sv",
 ];
 
+/// Images passées à l'OCR (formats lus par Tesseract).
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "jfif", "tif", "tiff", "bmp", "webp", "gif"];
+
 /// Le format d'un fichier, d'après son extension.
 pub fn file_kind(path: &Path) -> Option<FileKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if ext == "pdf" {
-        Some(FileKind::Pdf)
-    } else if TEXT_EXTENSIONS.contains(&ext.as_str()) {
-        Some(FileKind::Text)
-    } else {
-        None
+    match ext.as_str() {
+        "pdf" => Some(FileKind::Pdf),
+        "docx" | "docm" => Some(FileKind::Docx),
+        "pptx" | "pptm" => Some(FileKind::Pptx),
+        e if IMAGE_EXTENSIONS.contains(&e) => Some(FileKind::Image),
+        e if TEXT_EXTENSIONS.contains(&e) => Some(FileKind::Text),
+        _ => None,
     }
 }
 
 #[derive(Debug)]
 pub enum ExtractError {
     Unsupported,
-    TooLarge { size: u64, max: u64 },
+    TooLarge {
+        size: u64,
+        max: u64,
+    },
     Binary,
     Io(std::io::Error),
     Pdf(String),
+    /// DOCX ou PPTX illisible (archive ou contenu).
+    Office(String),
+    Ocr(ocr::OcrError),
 }
 
 impl fmt::Display for ExtractError {
@@ -99,6 +128,8 @@ impl fmt::Display for ExtractError {
             ExtractError::Binary => write!(f, "contenu binaire"),
             ExtractError::Io(e) => write!(f, "lecture impossible : {e}"),
             ExtractError::Pdf(e) => write!(f, "PDF illisible : {e}"),
+            ExtractError::Office(e) => write!(f, "document Office illisible : {e}"),
+            ExtractError::Ocr(e) => write!(f, "{e}"),
         }
     }
 }
@@ -120,11 +151,34 @@ impl From<std::io::Error> for ExtractError {
     }
 }
 
+/// Comment extraire.
+#[derive(Clone, Copy)]
+pub struct ExtractOptions<'a> {
+    pub max_bytes: u64,
+    /// OCR des images et des pages scannées ; `None` : désactivé.
+    pub ocr: Option<&'a Ocr>,
+}
+
+impl Default for ExtractOptions<'_> {
+    fn default() -> Self {
+        ExtractOptions {
+            max_bytes: DEFAULT_MAX_FILE_BYTES,
+            ocr: None,
+        }
+    }
+}
+
 /// Lit et extrait un fichier, en refusant ceux qui dépassent `max_bytes`.
-pub fn extract_file(path: &Path, max_bytes: u64) -> Result<Extracted, ExtractError> {
+pub fn extract_file(path: &Path, options: &ExtractOptions<'_>) -> Result<Extracted, ExtractError> {
+    let max_bytes = options.max_bytes;
     let kind = file_kind(path).ok_or(ExtractError::Unsupported)?;
+    if kind == FileKind::Image && options.ocr.is_none() {
+        return Err(ExtractError::Unsupported);
+    }
     let file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let size = metadata.len();
+    let stamp = FileStamp::from_metadata(&metadata);
     if size > max_bytes {
         return Err(ExtractError::TooLarge { size, max: max_bytes });
     }
@@ -139,7 +193,25 @@ pub fn extract_file(path: &Path, max_bytes: u64) -> Result<Extracted, ExtractErr
     }
     match kind {
         FileKind::Text => text::extract(&bytes),
-        FileKind::Pdf => pdf::extract(&bytes),
+        FileKind::Pdf => {
+            let ocr = options.ocr.map(|ocr| pdf::PdfOcr { ocr, path, stamp });
+            pdf::extract(&bytes, ocr.as_ref())
+        }
+        FileKind::Docx => office::extract_docx(&bytes),
+        FileKind::Pptx => office::extract_pptx(&bytes),
+        FileKind::Image => {
+            let ocr = options.ocr.ok_or(ExtractError::Unsupported)?;
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase();
+            let text = ocr
+                .recognize(&bytes, &extension, &CacheKey::new(path, stamp, None))
+                .map_err(ExtractError::Ocr)?;
+            // Le texte reconnu, une unité par ligne, comme un fichier texte.
+            Ok(text::from_string(text))
+        }
     }
 }
 
@@ -152,7 +224,10 @@ mod tests {
         assert_eq!(file_kind(Path::new("cours.PDF")), Some(FileKind::Pdf));
         assert_eq!(file_kind(Path::new("notes.md")), Some(FileKind::Text));
         assert_eq!(file_kind(Path::new("main.rs")), Some(FileKind::Text));
-        assert_eq!(file_kind(Path::new("photo.jpg")), None);
+        assert_eq!(file_kind(Path::new("photo.JPG")), Some(FileKind::Image));
+        assert_eq!(file_kind(Path::new("cours.docx")), Some(FileKind::Docx));
+        assert_eq!(file_kind(Path::new("td.pptx")), Some(FileKind::Pptx));
+        assert_eq!(file_kind(Path::new("vieux.doc")), None);
         assert_eq!(file_kind(Path::new("Makefile")), None);
     }
 
