@@ -131,6 +131,7 @@ pub struct Ocr {
     stats: Cell<OcrStats>,
 }
 
+/// Numérote les fichiers temporaires et les instances d'`Ocr` du processus.
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl Ocr {
@@ -150,7 +151,11 @@ impl Ocr {
         if languages.is_empty() {
             return Err(OcrError::NoLanguage);
         }
-        let temp_dir = std::env::temp_dir().join(format!("indexfiles-ocr-{}", std::process::id()));
+        // Un dossier par instance : à sa destruction, une instance supprime son
+        // dossier sans toucher à celui d'une autre (tests en parallèle, ou
+        // deux indexations dans le même processus).
+        let instance = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_dir = std::env::temp_dir().join(format!("indexfiles-ocr-{}-{instance}", std::process::id()));
         Ok(Ocr {
             exe,
             languages: languages.join("+"),

@@ -49,6 +49,9 @@ pub struct BuildReport {
     pub unsupported: usize,
     /// Images ignorées parce que l'OCR est désactivé.
     pub images_skipped: usize,
+    /// Pages de PDF qui semblent scannées et restent sans texte, parce que
+    /// l'OCR est désactivé.
+    pub pages_needing_ocr: usize,
     /// Bilan de l'OCR, s'il est activé.
     pub ocr: Option<OcrStats>,
 }
@@ -91,6 +94,7 @@ pub fn build_index(root: &Path, options: &BuildOptions) -> BuildReport {
                 let stamp = std::fs::metadata(&path)
                     .map(|m| FileStamp::from_metadata(&m))
                     .unwrap_or_default();
+                report.pages_needing_ocr += extracted.pages_needing_ocr as usize;
                 report.index.add_document(path, stamp, &extracted);
             }
             Err(ExtractError::Unsupported) => report.unsupported += 1,

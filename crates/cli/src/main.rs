@@ -226,6 +226,12 @@ fn run_index(
             report.images_skipped
         );
     }
+    if report.pages_needing_ocr > 0 {
+        eprintln!(
+            "{} page(s) de PDF sans texte, probablement scannée(s) : ajoute --ocr pour les lire",
+            report.pages_needing_ocr
+        );
+    }
     if !report.failed.is_empty() {
         if verbose {
             eprintln!("{} fichier(s) illisible(s) :", report.failed.len());

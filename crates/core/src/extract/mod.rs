@@ -37,6 +37,9 @@ pub struct Extracted {
     pub text: String,
     /// Décalage en octets du début de chaque unité dans `text`, croissant.
     unit_starts: Vec<usize>,
+    /// Pages qui semblent scannées (sans texte, avec une image) et qui n'ont
+    /// pas été lues par l'OCR, parce qu'il est désactivé.
+    pub pages_needing_ocr: u32,
 }
 
 impl Extracted {
@@ -49,6 +52,7 @@ impl Extracted {
             kind,
             text,
             unit_starts,
+            pages_needing_ocr: 0,
         }
     }
 

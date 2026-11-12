@@ -59,6 +59,7 @@ pub fn extract(bytes: &[u8], ocr: Option<&PdfOcr<'_>>) -> Result<Extracted, Extr
 
     let mut text = String::new();
     let mut starts = Vec::new();
+    let mut pages_needing_ocr = 0;
     for (number, page) in doc.get_pages() {
         starts.push(text.len());
         let page_text = catch_unwind(AssertUnwindSafe(|| {
@@ -69,17 +70,31 @@ pub fn extract(bytes: &[u8], ocr: Option<&PdfOcr<'_>>) -> Result<Extracted, Extr
             _ => String::new(),
         };
         let alphanumeric = page_text.chars().filter(|c| c.is_alphanumeric()).count();
-        if alphanumeric < SCANNED_THRESHOLD
+        let scanned = alphanumeric < SCANNED_THRESHOLD;
+        if scanned
             && let Some(ocr) = ocr
             && let Some(recognized) = ocr_page(&doc, page, number, ocr)
         {
             text.push_str(&recognized);
         } else {
+            if scanned && ocr.is_none() && has_images(&doc, page) {
+                pages_needing_ocr += 1;
+            }
             text.push_str(&page_text);
         }
         text.push('\n');
     }
-    Ok(Extracted::new(UnitKind::Page, text, starts))
+    let mut extracted = Extracted::new(UnitKind::Page, text, starts);
+    extracted.pages_needing_ocr = pages_needing_ocr;
+    Ok(extracted)
+}
+
+/// Vrai si la page contient au moins une image (sans la décoder).
+fn has_images(doc: &Document, page: lopdf::ObjectId) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        doc.get_page_images(page).is_ok_and(|i| !i.is_empty())
+    }))
+    .unwrap_or(false)
 }
 
 /// L'OCR d'une page scannée, ou `None` si elle n'a pas d'image exploitable.

@@ -107,17 +107,27 @@ fn images_ignorees_sans_ocr() {
     let r = build_index(&fixtures("ocr"), &BuildOptions::default());
     assert_eq!(r.images_skipped, 2);
     assert!(r.ocr.is_none());
-    // Le PDF scanné est indexé, mais sans OCR il n'a pas de texte.
+    // Le PDF scanné est indexé, mais sans OCR il n'a pas de texte : sa page
+    // est signalée.
     assert_eq!(r.index.doc_count(), 1);
     assert!(find(&r, "rolle").is_empty());
+    assert_eq!(r.pages_needing_ocr, 1);
 }
 
+/// Tesseract, s'il est installé **avec** le modèle français (les tests
+/// vérifient des accents).
 fn tesseract() -> Option<PathBuf> {
-    let found = ocr::locate(None);
-    if found.is_none() {
+    let Some(exe) = ocr::locate(None) else {
         eprintln!("Tesseract introuvable : test OCR ignoré");
+        return None;
+    };
+    match Ocr::new(exe.clone(), None) {
+        Ok(engine) if engine.languages().split('+').any(|l| l == "fra") => Some(exe),
+        _ => {
+            eprintln!("Tesseract sans le modèle « fra » : test OCR ignoré");
+            None
+        }
     }
-    found
 }
 
 fn build_with_ocr(exe: &Path, cache: &Path) -> BuildReport {
