@@ -17,7 +17,24 @@ ne pas les ouvrir puis les réenregistrer avec un éditeur qui changerait l'enco
 | `english/lecture.md` | document anglais (racinisation anglaise) |
 | `node_modules/…` | doit être exclu par défaut |
 | `divers/binaire.txt`, `divers/corrompu.pdf` | illisibles : notés et ignorés, sans plantage |
-| `divers/photo.png` | format non pris en charge : ignoré |
+| `divers/photo.png` | fausse image (signature PNG, contenu bidon) : ignorée sans OCR, en échec avec OCR |
+
+## `office/` : DOCX et PPTX (jalon 4)
+
+| Fichier | Comment il a été produit | Ce qu'il teste |
+|---|---|---|
+| `td_series.pptx` | PowerPoint 365, par automatisation COM | 3 diapos ; « Plan » créée en 3e puis **déplacée en tête** (l'ordre d'affichage ne suit plus `slideN.xml`) ; notes de l'orateur sur la diapo 3 |
+| `cours_integrales.docx` | **construit par un script Python** (`zipfile`), à la structure d'un fichier Word : Word, bloqué en automatisation, n'a pas pu l'enregistrer | paragraphe vide, tabulation, `w:proofErr`, signet, note de bas de page, tableau, lien hypertexte, entités XML, zone de texte en `mc:Choice` + `mc:Fallback`, texte supprimé et inséré en mode révision |
+
+## `ocr/` : OCR (jalon 4)
+
+| Fichier | Comment il a été produit | Ce qu'il teste |
+|---|---|---|
+| `tableau_rolle.png`, `tableau_rolle.jpg` | diapo PowerPoint exportée en image | « Le théorème de Rolle / dérivée nulle sur un intervalle » : accents, modèle français |
+| `scan_rolle.pdf` | Chrome (`--print-to-pdf`) d'une page HTML qui ne contient que le JPEG | page « scannée » : aucun texte, une image `DCTDecode` |
+
+Les tests OCR lancent le vrai Tesseract ; sans Tesseract ou sans le modèle `fra`, ils
+sont ignorés (avec un message) et la suite reste verte.
 
 ## `stem/` : listes de référence Snowball
 

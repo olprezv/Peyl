@@ -1,6 +1,6 @@
 # Architecture
 
-Statut : **jalons 1, 2 et 3 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 4 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md).
 
@@ -19,7 +19,11 @@ IndexFiles/
 │   │       ├── extract/        lecture des formats → texte + localisation
 │   │       │   ├── mod.rs      Extracted, choix selon l'extension, taille max
 │   │       │   ├── text.rs     TXT, Markdown, code (BOM, CRLF, UTF-16, Windows-1252)
-│   │       │   └── pdf.rs      PDF page par page (crate lopdf)
+│   │       │   ├── pdf.rs      PDF page par page (crate lopdf), pages scannées → OCR
+│   │       │   ├── zip.rs      lecteur ZIP écrit de zéro (jalon 4)
+│   │       │   ├── xml.rs      lecteur XML minimal écrit de zéro, sans DTD (jalon 4)
+│   │       │   ├── office.rs   DOCX (paragraphes), PPTX (diapositives) (jalon 4)
+│   │       │   └── ocr.rs      tesseract.exe en sous-processus, cache (jalon 4)
 │   │       ├── analysis/       ÉCRIT DE ZÉRO
 │   │       │   ├── tokenizer.rs   découpage en tokens + positions
 │   │       │   ├── normalize.rs   minuscules + suppression des accents
@@ -72,7 +76,7 @@ débuts d'unité (page ou ligne). C'est plus économe que le `String` par ligne 
 départ : un fichier de 100 000 lignes ne fait qu'une allocation.
 
 ```rust
-enum UnitKind { Page, Line }          // Slide s'ajoutera au jalon 4
+enum UnitKind { Page, Line, Paragraph, Slide }   // Paragraph et Slide : jalon 4
 
 struct Extracted {
     kind: UnitKind,
@@ -342,9 +346,10 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
   sont gérés par des plugins officiels.
 - **Vue 3 : rien à redire.** Svelte serait un peu plus léger, mais l'écart ne compte pas
   pour une fenêtre de résultats. On garde Vue si tu le connais.
-- **Tesseract : c'est le point faible sous Windows.** Le lier en C (`leptess`) passe par
-  vcpkg ou Leptonica, ce qui est pénible sur un laptop modeste. Trois options, à trancher
-  au jalon 4 :
+- **Tesseract : c'est le point faible sous Windows.** **Décidé au jalon 4 : option 1**,
+  `tesseract.exe` en sous-processus, installé dans `D:\Programs\Tesseract-OCR`, et les
+  PDF scannés lus par leurs images intégrées, sans pdfium (voir `jalon4.md`). Les options
+  envisagées :
   1. **Appeler `tesseract.exe` en sous-processus** (installé à part ou embarqué dans
      l'application, avec les modèles `fra` et `eng`). Un plantage de l'OCR ne fait pas
      tomber l'indexeur, et on peut le lancer en priorité basse. C'est ma préférence
@@ -354,8 +359,8 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
      et les scans dégradés.
   3. Lier Tesseract en C : la meilleure intégration, mais la compilation la plus coûteuse.
 
-  Les PDF scannés demandent aussi de *rendre* les pages en images (pdfium, en DLL), ce
-  qui fait une dépendance de plus à prévoir au jalon 4.
+  Les PDF scannés auraient pu être *rendus* en images (pdfium, en DLL) ; on lit à la
+  place l'image intégrée la plus grande de chaque page.
 
 ---
 
@@ -374,17 +379,22 @@ La surface d'attaque est donc surtout la lecture des formats.
   variantes `*_with_limit` de lopdf, une taille maximale par fichier, une gestion
   d'erreur fichier par fichier. En dernier recours, extraction dans un thread à pile
   dédiée ou dans un processus séparé.
-- **DOCX et PPTX** (jalon 4) : bombe ZIP, XML piégé. Parades : limite de taille
-  décompressée, aucune résolution d'entités externes.
-- **OCR** (jalon 4) : Tesseract est écrit en C, il tourne donc en sous-processus pour
-  qu'un plantage reste isolé.
+- **DOCX et PPTX** (jalon 4, réalisé) : lecteurs ZIP et XML écrits de zéro. Bombe ZIP :
+  décompression arrêtée à la limite (64 Mo par partie, 256 Mo par document), taille
+  annoncée jamais crue, CRC-32 vérifié. XML : la DTD est sautée sans être lue, donc XXE
+  et « milliard de rires » sont impossibles par construction.
+- **OCR** (jalon 4, réalisé) : Tesseract est écrit en C++, il tourne donc en
+  sous-processus (priorité basse, un thread, 120 s au plus) pour qu'un plantage reste
+  isolé. L'image est recopiée sous un nom ASCII dans un dossier temporaire propre à
+  chaque instance.
 - **Interface** (jalon 6) : les extraits sont échappés avant le surlignage, contre le
   XSS dans la WebView. On n'ouvre que des chemins présents dans l'index. Les
   permissions (capabilities) Tauri sont réduites au strict nécessaire.
 - **Index** : il contient le texte des documents privés. Il est stocké dans le profil
   utilisateur et n'est jamais versionné.
 - **Supply chain** : le minimum de dépendances, et aucune pour l'indexation elle-même
-  (seulement `lopdf`, `encoding_rs`, `walkdir` pour lire, et `clap` pour le CLI). `lopdf`
+  (seulement `lopdf`, `encoding_rs`, `walkdir` pour lire, `flate2` pour décompresser, déjà
+  présente via `lopdf`, et `clap` pour le CLI). `lopdf`
   est utilisée sans ses features par défaut (pas de `rayon` ni de `chrono`).
 
 ---
@@ -430,6 +440,15 @@ La surface d'attaque est donc surtout la lecture des formats.
 15. **Phrase exacte au niveau des racines**, et place d'un mot vide = n'importe quel mot :
     ce sont les limites de ce que l'index stocke, assumées plutôt que de stocker le texte.
 16. **Tri dans `core`** et non dans la CLI, pour l'interface du jalon 6.
+
+**Décisions du jalon 4 :**
+
+17. **ZIP et XML écrits de zéro** (0 crate de plus), `flate2` réutilisée.
+18. **DOCX localisé au paragraphe non vide**, PPTX à la diapositive dans l'ordre de
+    `presentation.xml`, notes de l'orateur rattachées à leur diapo.
+19. **OCR en sous-processus, désactivé par défaut** (`--ocr`), avec un cache du texte
+    reconnu dans le dossier d'index.
+20. **Format d'index version 2** : unités paragraphe (2) et diapositive (3).
 
 ## 10. Environnement de développement
 

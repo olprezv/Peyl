@@ -24,8 +24,10 @@ est écrit de zéro.
   (extraction, analyse, index, requêtes). La crate `indexfiles-cli` est un binaire mince.
 - **Interface** (jalon 6) : Tauri 2 et Vue 3, fenêtre type Spotlight ouverte par raccourci
   global. Elle réutilise `indexfiles-core` directement.
-- **OCR** (jalon 4) : Tesseract en local, pour les images et les PDF scannés. Le mode de
-  packaging sous Windows reste à décider au jalon 4.
+- **OCR** (jalon 4) : Tesseract en local, pour les images et les PDF scannés, lancé en
+  sous-processus (`tesseract.exe`). Installé dans `D:\Programs\Tesseract-OCR` (modèles
+  `eng`, `fra`, `osd`). OCR désactivé par défaut, activé par `index --ocr`. Le packaging
+  avec l'application se décidera au jalon 6.
 
 ## Jalons
 
@@ -35,8 +37,8 @@ est écrit de zéro.
    **✔ terminé** (explication : `docs/jalon2.md`)
 3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
    **✔ terminé** (explication : `docs/jalon3.md`)
-   - Prochain : jalon 4, à démarrer seulement sur demande explicite.
-4. DOCX, PPTX, OCR.
+4. DOCX, PPTX, OCR. **✔ terminé** (explication : `docs/jalon4.md`)
+   - Prochain : jalon 5, à démarrer seulement sur demande explicite.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
 6. Interface Tauri type Spotlight.
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
@@ -74,7 +76,7 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -q -p indexfiles-cli -- index <dossier> [--index-dir D]
+cargo run -q -p indexfiles-cli -- index <dossier> [--ocr [--tesseract EXE]] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```

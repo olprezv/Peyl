@@ -117,6 +117,12 @@ Le fichier obtenu fait **400 octets** :
 00 00 00 00               réservé, doit valoir 0
 ```
 
+> **Depuis le jalon 4, la version vaut 2** (`02 00 00 00`). Seul changement : l'octet
+> « unité » des documents (section 4.6) peut aussi valoir 2 (paragraphe, DOCX) ou 3
+> (diapositive, PPTX). Un index au format 1 est refusé avec un message qui demande de
+> relancer `indexfiles index`. L'exemple ci-dessous date du jalon 2 et garde la
+> version 1 ; le reste des octets est identique en version 2.
+
 ### 4.3 POSTINGS (15 octets) : qui contient quoi, et où
 
 Les termes sont rangés dans l'ordre alphabétique. Chaque nombre est un **varint**
@@ -187,7 +193,8 @@ l'ordinal 1 (`deriv`), et les postings de `deriv` donnent `a.txt`, position 3, l
 00 05 61 2E 74 78 74      chemin relatif à la racine : "a.txt"
 00                        langue : français
 04                        4 tokens (calcul, de, la, dérivée)
-01                        unité : ligne
+01                        unité : ligne (0 page, 1 ligne ; depuis la version 2 :
+                          2 paragraphe, 3 diapositive)
 01 00                     1 ligne, qui commence à la position 0
 17                        taille : 23 octets
 B0 89 D4 FA C3 BE C8 F3 18   date de modification (ns depuis 1970)
