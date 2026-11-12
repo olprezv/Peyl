@@ -74,6 +74,13 @@ choisir un autre.
    `IndexRead`, et ne savent donc pas si l'index est en mémoire ou sur disque. Pour
    chaque mot, on cherche ses racines dans le vocabulaire et sa clé sans accents dans
    la table dédiée, puis on décode les listes de documents.
+5. **Localiser chaque résultat** (page ou ligne de la première occurrence). On fait un
+   seul passage sur les postings de chaque terme, en relevant au passage la première
+   position des documents retenus. Avant, on refaisait un passage par couple (terme,
+   résultat) : 5 000 résultats prenaient ~1 s, ils prennent maintenant ~1 ms.
+
+La requête peut commencer par un tiret : `search "-brouillon"` est compris comme
+« tout sauf brouillon », et non comme une option inconnue de la ligne de commande.
 
 ---
 
@@ -218,10 +225,18 @@ Le **MANIFEST** contient :
 3. ménage                 seg_00000001.ixf et les .tmp sont supprimés
 ```
 
+Le ménage ne touche **que les fichiers créés par l'index** : `seg_<chiffres>.ixf`,
+`seg_<chiffres>.ixf.tmp` et `MANIFEST.tmp`, et jamais un dossier. `--index-dir` peut
+désigner n'importe quel dossier : un `notes.tmp` à toi qui s'y trouverait n'est pas
+effacé.
+
 Le principe : **rien n'est jamais modifié sur place**. On écrit du neuf à côté, puis
-un seul renommage fait basculer l'index. Sous Windows, `std::fs::rename` utilise
-`MoveFileExW` avec `MOVEFILE_REPLACE_EXISTING`, qui remplace le fichier cible en une
-seule opération.
+un seul renommage fait basculer l'index. Sous Windows, avec Rust 1.99, `std::fs::rename`
+appelle `MoveFileExW` avec le seul drapeau `MOVEFILE_REPLACE_EXISTING`, qui remplace le
+fichier cible en une seule opération. Si cet appel échoue avec « accès refusé », `std`
+réessaie avec `SetFileInformationByHandle` (`FileRenameInfoEx`, sémantique POSIX).
+Vérifié dans le source de `std` (`library/std/src/sys/fs/windows.rs`, fonction
+`rename`), consultable dans la doc locale installée par `rustup`.
 
 ### 5.2 Que se passe-t-il si l'ordinateur plante ?
 
@@ -255,7 +270,10 @@ révélé deux cas réels :
    l'ancienne ou de la nouvelle version. Correctif : les lectures et les renommages
    réessaient brièvement, pendant une seconde au plus.
 
-Le test a ensuite réussi 15 fois sur 15. Ce cas préfigure le jalon 5, où l'indexeur
+Le test a ensuite réussi 15 fois sur 15. Attention : il **dépend du timing**. Il
+compte sur la fenêtre de nouvel essai d'environ 1 s ; sur une machine très chargée
+(antivirus en pleine analyse, par exemple), un blocage plus long le ferait échouer
+sans que le code soit faux. Ce cas préfigure le jalon 5, où l'indexeur
 tournera en permanence pendant qu'on cherche.
 
 Le test `crash_pendant_l_ecriture` reproduit ces situations : il laisse un segment
@@ -264,9 +282,10 @@ index reste lisible et que l'indexation suivante fait le ménage.
 
 Ce qui n'est **pas** garanti, honnêtement :
 - je n'ai pas fait de vraie coupure de courant, seulement des crashs simulés ;
-- Windows ne permet pas de forcer sur le disque l'entrée de répertoire d'un
-  renommage. Après une coupure de courant, le renommage du manifeste peut donc être
-  perdu, et on retrouve alors l'**ancien** index, toujours cohérent.
+- le code ne demande pas que le renommage soit écrit immédiatement sur le disque :
+  `std::fs::rename` ne passe pas le drapeau `MOVEFILE_WRITE_THROUGH`. Après une
+  coupure de courant, le renommage du manifeste peut donc être perdu, et on retrouve
+  alors l'**ancien** index, toujours cohérent.
 
 ### 5.3 Fichier abîmé
 
@@ -355,7 +374,7 @@ désigner un terme par un simple petit nombre, sans répéter le mot.
 | `chemin_windows_non_utf8` | un nom de fichier Windows sans équivalent UTF-8 survit à l'aller-retour |
 | unitaires `varint`, `crc32`, `strtable`, `manifest` | valeurs connues (`crc32("123456789") = CBF43926`), entrées invalides, plusieurs blocs, table vide |
 
-Au total, **91 tests**, tous verts : `cargo test --workspace`.
+Au total, **92 tests**, tous verts : `cargo test --workspace`.
 
 ---
 
@@ -388,6 +407,12 @@ le nouveau n'est pas complètement prêt.
 - **Les nombres gonflent le vocabulaire.** Dans le `.log`, `id=1`, `id=2`… donnent
   300 000 termes distincts. On pourrait limiter l'indexation des longs nombres ; je
   ne l'ai pas fait, car un numéro peut être exactement ce que tu cherches.
+- **Un seul dossier indexé par `--index-dir`.** Réindexer un autre dossier dans le même
+  dossier d'index remplace l'ancien ; la CLI affiche alors un avertissement. Pour
+  garder les deux, utiliser deux `--index-dir`.
+- **L'antivirus ralentit la première indexation.** Windows Defender analyse chaque
+  fichier jamais ouvert : 5 000 petits fichiers ont pris 106 s la première fois,
+  puis 1 s ensuite. Ce temps n'est pas celui du moteur.
 - **Les chemins de plus de 260 caractères** ne sont toujours pas testés.
 
 **Jalon 3** : le classement BM25 (les fréquences et longueurs sont déjà dans le

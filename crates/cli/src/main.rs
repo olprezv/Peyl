@@ -143,7 +143,7 @@ fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path)
         && previous.root() != root
     {
         eprintln!(
-            "attention : l'index de « {} » est remplacé par celui de « {} »              (utilise --index-dir pour garder les deux)",
+            "attention : l'index de « {} » est remplacé par celui de « {} » (utilise --index-dir pour garder les deux)",
             previous.root().display(),
             root.display()
         );
