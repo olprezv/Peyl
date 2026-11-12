@@ -12,7 +12,9 @@ pub mod index;
 pub mod location;
 pub mod query;
 pub mod store;
+pub mod sync;
 pub mod walk;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,7 @@ use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
 pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
 pub use store::{DiskIndex, Index, StoreError};
+pub use sync::{SyncReport, sync};
 
 /// Options d'indexation (construction complète ou réconciliation).
 pub struct BuildOptions {

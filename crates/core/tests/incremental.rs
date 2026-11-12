@@ -1,0 +1,559 @@
+//! Tests d'intégration du jalon 5 : indexation incrémentale, segments
+//! multiples, suppressions, fusion, crashs, recherche concurrente, watcher.
+//!
+//! Le test central compare, après chaque série de modifications, l'index
+//! tenu à jour pas à pas avec un index **reconstruit de zéro** sur le même
+//! dossier : mêmes résultats, mêmes scores au bit près, mêmes localisations.
+//! Le corpus versionné n'est jamais modifié : on travaille sur une copie.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use indexfiles_core::store::Commit;
+use indexfiles_core::watch::{self, WatchOptions};
+use indexfiles_core::{
+    BuildOptions, DiskIndex, InMemoryIndex, Index, IndexRead, StoreError, build_index, search, sync,
+};
+
+fn corpus_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/corpus")
+}
+
+/// Un dossier de travail vide, propre à chaque test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("incremental-tests")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Une copie du corpus et un dossier d'index, à côté.
+fn workspace(name: &str) -> (PathBuf, PathBuf) {
+    let base = scratch(name);
+    let work = base.join("corpus");
+    copy_dir(&corpus_dir(), &work);
+    (work, base.join("index"))
+}
+
+const QUERIES: &[&str] = &[
+    "convolution",
+    "nyquist",
+    "échantillonnage",
+    "calculer",
+    "derivee",
+    "donnee OR riemann",
+    "pythagore",
+    "ELEVE",
+    "fourier -cooley",
+    "(fourier OR riemann) -cooley",
+    "tri -fusion",
+    "-convolution",
+    "-fourier",
+    "compute eigenvalue",
+    "le la les",
+    "inexistantxyz",
+    "fourier OR convolution OR tri",
+    "\"transformée de fourier\"",
+    "\"théorème de pythagore\" OR \"tri fusion\"",
+    "signal -\"traitement du signal\"",
+    "fourrier",
+    "echantillonage",
+    "convolutoin",
+    "transformee~ tri~",
+    "\"tri fussion\"",
+    "zebulon",
+    "zebulom",
+    "moyenne",
+    "lecture",
+];
+
+/// Résultats comparables d'un index à l'autre : chemin relatif, score au bit
+/// près, localisation ; et les mots corrigés.
+type Results = (Vec<(String, u64, Option<String>)>, Vec<(String, Vec<String>)>);
+
+fn results(index: &impl IndexRead, root: &Path, query: &str) -> Results {
+    let outcome = search(index, query).unwrap_or_else(|e| panic!("{query} : {e}"));
+    let hits = outcome
+        .hits
+        .iter()
+        .map(|h| {
+            let path = index
+                .doc(h.doc)
+                .path
+                .strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string();
+            (path, h.score.to_bits(), h.location.map(|l| l.to_string()))
+        })
+        .collect();
+    let corrections = outcome
+        .corrections
+        .into_iter()
+        .map(|c| (c.word, c.suggestions))
+        .collect();
+    (hits, corrections)
+}
+
+/// L'index tenu à jour doit donner exactement les résultats d'une
+/// reconstruction complète du même dossier.
+fn assert_same_as_fresh(index: &impl IndexRead, root: &Path, context: &str) {
+    let fresh: InMemoryIndex = build_index(root, &BuildOptions::default()).index;
+    assert_eq!(
+        index.doc_count(),
+        fresh.doc_count(),
+        "{context} : nombre de documents"
+    );
+    assert_eq!(
+        index.avg_doc_len().to_bits(),
+        fresh.avg_doc_len().to_bits(),
+        "{context} : longueur moyenne"
+    );
+    for query in QUERIES {
+        assert_eq!(
+            results(index, root, query),
+            results(&fresh, root, query),
+            "{context} : requête {query}"
+        );
+    }
+}
+
+fn touch(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn incremental_identique_a_une_reconstruction() {
+    let (work, dir) = workspace("identique");
+    let options = BuildOptions::default();
+    let index = Index::open(&dir, &work, false).unwrap();
+
+    // 1. Première indexation.
+    let first = sync(&index, &work, &options).unwrap();
+    assert!(first.added > 5, "{first:?}");
+    assert_eq!(first.modified + first.removed + first.unchanged, 0);
+    assert_eq!(first.commits, 1);
+    assert_same_as_fresh(&*index.snapshot(), &work, "première indexation");
+
+    // 2. Rien n'a changé : aucun fichier relu, aucune validation. Les
+    //    fichiers illisibles ne sont pas réessayés, mais toujours signalés.
+    let generation = index.snapshot().generation();
+    let again = sync(&index, &work, &options).unwrap();
+    assert_eq!((again.added, again.modified, again.removed), (0, 0, 0));
+    assert_eq!(again.unchanged, first.added);
+    assert_eq!(again.failed.len(), first.failed.len());
+    assert!(
+        !again.failed.is_empty(),
+        "le corpus contient des fichiers illisibles"
+    );
+    assert_eq!(again.commits, 0);
+    assert_eq!(index.snapshot().generation(), generation);
+
+    // 3. Ajout, modification, suppression, renommage, dossier supprimé.
+    fs::remove_file(work.join("cours/signal.pdf")).unwrap();
+    let algo = work.join("notes/algorithmes.md");
+    let mut text = fs::read_to_string(&algo).unwrap();
+    text.push_str("\n\nAjout : la transformée de Fourier rapide, et Zébulon.\n");
+    fs::write(&algo, text).unwrap();
+    touch(
+        &work.join("notes/nouveau.txt"),
+        "Convolution discrète et échantillonnage selon Nyquist.\nThéorème de Pythagore.",
+    );
+    fs::create_dir_all(work.join("code/sous")).unwrap();
+    fs::rename(work.join("code/moyenne.py"), work.join("code/sous/moyenne_v2.py")).unwrap();
+    fs::remove_dir_all(work.join("english")).unwrap();
+
+    let changes = sync(&index, &work, &options).unwrap();
+    assert_eq!(changes.added, 2, "{changes:?}"); // nouveau.txt, moyenne_v2.py
+    assert_eq!(changes.modified, 1); // algorithmes.md
+    assert_eq!(changes.removed, 3); // signal.pdf, moyenne.py, english/lecture.md
+    let snapshot = index.snapshot();
+    assert_eq!(snapshot.segments().len(), 2);
+    assert!(snapshot.segments()[0].deleted > 0);
+    assert_same_as_fresh(&*snapshot, &work, "après modifications");
+
+    // 4. Le PDF revient, le fichier ajouté repart : « convolution » n'est
+    //    plus vivant que dans le dernier segment.
+    fs::copy(
+        corpus_dir().join("cours/signal.pdf"),
+        work.join("cours/signal.pdf"),
+    )
+    .unwrap();
+    fs::remove_file(work.join("notes/nouveau.txt")).unwrap();
+    let back = sync(&index, &work, &options).unwrap();
+    assert_eq!((back.added, back.removed), (1, 1));
+    assert_same_as_fresh(&*index.snapshot(), &work, "après retour du PDF");
+
+    // 5. Relu depuis le disque par un autre lecteur : pareil.
+    let disk = DiskIndex::open(&dir).unwrap();
+    assert_eq!(disk.segments().len(), 3);
+    assert_same_as_fresh(&disk, &work, "relu depuis le disque");
+
+    // 6. Fusion complète : un seul segment, plus aucune suppression.
+    let merged = index.compact().unwrap().expect("fusion");
+    assert_eq!(merged.inputs, 3);
+    assert!(merged.purged >= 4);
+    let snapshot = index.snapshot();
+    assert_eq!(snapshot.segments().len(), 1);
+    assert_eq!(snapshot.segments()[0].deleted, 0);
+    assert_same_as_fresh(&*snapshot, &work, "après fusion");
+    assert_same_as_fresh(&DiskIndex::open(&dir).unwrap(), &work, "fusion relue");
+    // Plus rien à fusionner ; les anciens segments ont disparu du disque.
+    assert!(index.compact().unwrap().is_none());
+    let segment_files = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".ixf"))
+        .count();
+    assert_eq!(segment_files, 1);
+}
+
+#[test]
+fn budget_memoire_et_politique_de_fusion() {
+    let (work, dir) = workspace("budget");
+    // Budget minuscule : un segment validé par fichier.
+    let options = BuildOptions {
+        memory_budget: 1,
+        ..BuildOptions::default()
+    };
+    let index = Index::open(&dir, &work, false).unwrap();
+    let report = sync(&index, &work, &options).unwrap();
+    // Une validation par fichier, plus la dernière, qui note les illisibles.
+    assert_eq!(report.commits, report.added + 1);
+    let before = index.snapshot().segments().len();
+    assert_eq!(before, report.added);
+    assert_same_as_fresh(&*index.snapshot(), &work, "un segment par fichier");
+
+    // La politique fusionne par paquets de quatre petits segments.
+    let mut merges = 0;
+    while index.maybe_merge().unwrap().is_some() {
+        merges += 1;
+    }
+    let after = index.snapshot().segments().len();
+    assert!(merges > 0 && after < before && after < 4, "{before} → {after}");
+    assert_same_as_fresh(&*index.snapshot(), &work, "après fusions");
+}
+
+#[test]
+fn reconstruction_complete_validee_d_un_coup() {
+    let (work, dir) = workspace("reconstruction");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let generation = index.snapshot().generation();
+
+    index.rebuild();
+    let options = BuildOptions {
+        memory_budget: 1,
+        ..BuildOptions::default()
+    };
+    let report = sync(&index, &work, &options).unwrap();
+    // Plusieurs segments écrits, mais une seule validation, à la fin.
+    assert_eq!(report.commits, 1);
+    assert_eq!(report.unchanged, 0);
+    let snapshot = index.snapshot();
+    // La génération reprend le numéro du dernier segment écrit.
+    assert_eq!(snapshot.generation(), generation + report.added as u64);
+    assert_eq!(snapshot.segments().len(), report.added);
+    assert!(snapshot.segments().iter().all(|s| s.deleted == 0));
+    assert_same_as_fresh(&*snapshot, &work, "reconstruction");
+}
+
+#[test]
+fn crash_avant_la_validation() {
+    let (work, dir) = workspace("crash");
+    {
+        let index = Index::open(&dir, &work, false).unwrap();
+        sync(&index, &work, &BuildOptions::default()).unwrap();
+    }
+    let docs = DiskIndex::open(&dir).unwrap().doc_count();
+    {
+        // Un segment écrit mais jamais validé (le processus « meurt » ici),
+        // et un manifeste temporaire à moitié écrit.
+        let index = Index::open(&dir, &work, false).unwrap();
+        let mut batch = InMemoryIndex::new();
+        let extracted = indexfiles_core::extract::text::from_string("orphelin".into());
+        batch.add_document(work.join("fantome.txt"), Default::default(), &extracted);
+        let staged = index.stage(&batch).unwrap();
+        assert!(dir.join(staged.name()).exists());
+        fs::write(dir.join("MANIFEST.tmp"), b"moitie").unwrap();
+        std::mem::forget(staged);
+    }
+    // Les lecteurs voient l'index validé, sans le document fantôme.
+    let disk = DiskIndex::open(&dir).unwrap();
+    assert_eq!(disk.doc_count(), docs);
+    assert!(search(&disk, "orphelin").unwrap().hits.is_empty());
+    // L'écrivain suivant fait le ménage dès l'ouverture.
+    let _index = Index::open(&dir, &work, false).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 3, "{names:?}"); // LOCK, MANIFEST, un segment
+}
+
+#[test]
+fn un_seul_ecrivain_a_la_fois() {
+    let (work, dir) = workspace("verrou");
+    let first = Index::open(&dir, &work, false).unwrap();
+    assert!(matches!(
+        Index::open(&dir, &work, false),
+        Err(StoreError::Locked(_))
+    ));
+    drop(first);
+    assert!(Index::open(&dir, &work, false).is_ok());
+}
+
+#[test]
+fn autre_dossier_ou_autre_ocr_reconstruit() {
+    let (work, dir) = workspace("options");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    drop(index);
+    let index = Index::open(&dir, &work, true).unwrap();
+    assert_eq!(
+        index.rebuild_reason(),
+        Some(&indexfiles_core::store::Rebuild::OcrChanged)
+    );
+    // En attendant la reconstruction, l'ancien index reste lisible.
+    assert!(index.snapshot().doc_count() > 0);
+    drop(index);
+    let other = work.join("notes");
+    let index = Index::open(&dir, &other, false).unwrap();
+    assert!(matches!(
+        index.rebuild_reason(),
+        Some(indexfiles_core::store::Rebuild::OtherRoot(_))
+    ));
+    sync(&index, &other, &BuildOptions::default()).unwrap();
+    assert_same_as_fresh(&*index.snapshot(), &other, "autre dossier");
+}
+
+#[test]
+fn dossier_disparu_ne_vide_pas_l_index() {
+    let (work, dir) = workspace("disparu");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let docs = index.snapshot().doc_count();
+    // Disque débranché, dossier renommé : la passe échoue, sans rien supprimer.
+    let moved = work.with_file_name("ailleurs");
+    fs::rename(&work, &moved).unwrap();
+    assert!(sync(&index, &work, &BuildOptions::default()).is_err());
+    assert_eq!(index.snapshot().doc_count(), docs);
+    fs::rename(&moved, &work).unwrap();
+    let report = sync(&index, &work, &BuildOptions::default()).unwrap();
+    assert!(!report.changed());
+}
+
+#[test]
+fn recherches_pendant_les_validations() {
+    // Un thread modifie un fichier et valide en boucle ; quatre threads
+    // cherchent pendant ce temps. Chaque recherche voit un instantané
+    // complet : jamais deux versions du fichier, jamais aucune.
+    let (work, dir) = workspace("concurrence");
+    let index = Arc::new(Index::open(&dir, &work, false).unwrap());
+    let options = BuildOptions::default();
+    let target = work.join("notes/bascule.txt");
+    touch(&target, "version paire : alpha");
+    sync(&index, &work, &options).unwrap();
+    let docs = index.snapshot().doc_count();
+
+    let done = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let index = index.clone();
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let mut searches = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let snapshot = index.snapshot();
+                    assert_eq!(snapshot.doc_count(), docs);
+                    let alpha = search(&*snapshot, "alpha").unwrap().hits.len();
+                    let omega = search(&*snapshot, "omega").unwrap().hits.len();
+                    assert_eq!(alpha + omega, 1, "une et une seule version visible");
+                    assert_eq!(
+                        search(&*snapshot, "-alpha -omega").unwrap().hits.len(),
+                        docs as usize - 1
+                    );
+                    searches += 1;
+                }
+                searches
+            })
+        })
+        .collect();
+    for i in 0..30 {
+        let word = if i % 2 == 0 { "omega" } else { "alpha" };
+        // Taille différente à chaque fois : la modification est toujours vue.
+        touch(&target, &format!("version {i} : {word} {}", "x".repeat(i)));
+        let report = sync(&index, &target, &options).unwrap();
+        assert_eq!(report.modified, 1);
+        if i % 7 == 6 {
+            index.compact().unwrap();
+        }
+    }
+    done.store(true, Ordering::SeqCst);
+    let searches: usize = readers.into_iter().map(|r| r.join().unwrap()).sum();
+    assert!(searches > 0);
+}
+
+#[test]
+fn lecteur_d_un_autre_processus_pendant_les_validations() {
+    // Le lecteur rouvre l'index depuis le disque (comme `indexfiles search`)
+    // pendant que l'écrivain valide et fusionne : les segments disparaissent
+    // sous ses pieds, il doit relire le manifeste et réussir quand même.
+    let (work, dir) = workspace("autre-processus");
+    let target = work.join("notes/bascule.txt");
+    touch(&target, "debut");
+    {
+        let index = Index::open(&dir, &work, false).unwrap();
+        sync(&index, &work, &BuildOptions::default()).unwrap();
+    }
+    let docs = DiskIndex::open(&dir).unwrap().doc_count();
+    let writer_work = work.clone();
+    let writer_dir = dir.clone();
+    let writer = std::thread::spawn(move || {
+        let index = Index::open(&writer_dir, &writer_work, false).unwrap();
+        for i in 0..25 {
+            touch(&target, &format!("version {i} {}", "y".repeat(i)));
+            sync(&index, &target, &BuildOptions::default()).unwrap();
+            if i % 3 == 2 {
+                index.compact().unwrap();
+            }
+        }
+    });
+    let mut opens = 0;
+    while !writer.is_finished() {
+        let disk = DiskIndex::open(&dir).unwrap_or_else(|e| panic!("ouverture n° {opens} : {e}"));
+        assert_eq!(disk.doc_count(), docs);
+        opens += 1;
+    }
+    writer.join().unwrap();
+    assert!(opens > 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn fichier_ouvert_par_un_autre_programme() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (work, dir) = workspace("verrouille");
+    let target = work.join("notes/rapport.txt");
+    touch(&target, "premier jet");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+
+    touch(&target, "version finale relue");
+    // Un programme garde le fichier ouvert sans partage (comme Word).
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&target)
+        .unwrap();
+    let report = sync(&index, &target, &BuildOptions::default()).unwrap();
+    assert_eq!(report.retry, vec![target.clone()]);
+    assert_eq!(report.modified, 0);
+    // L'ancienne version reste cherchable.
+    assert_eq!(search(&*index.snapshot(), "premier").unwrap().hits.len(), 1);
+    drop(held);
+    let report = sync(&index, &target, &BuildOptions::default()).unwrap();
+    assert_eq!(report.modified, 1);
+    assert_eq!(search(&*index.snapshot(), "finale").unwrap().hits.len(), 1);
+    assert!(search(&*index.snapshot(), "premier").unwrap().hits.is_empty());
+}
+
+/// Attend qu'une condition soit vraie (le watcher travaille en arrière-plan).
+fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "délai dépassé : {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn le_watcher_suit_les_changements() {
+    let (work, dir) = workspace("watcher");
+    let index = Arc::new(Index::open(&dir, &work, false).unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let index = index.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let options = WatchOptions {
+                quiet: Duration::from_millis(200),
+                max_wait: Duration::from_secs(2),
+                retry_delay: Duration::from_millis(200),
+                max_retries: 5,
+            };
+            let mut events = Vec::new();
+            watch::run(index, &BuildOptions::default(), &options, &stop, &mut |e| {
+                events.push(format!("{e:?}"))
+            })
+            .unwrap();
+            events
+        })
+    };
+    let count = |q: &str| search(&*index.snapshot(), q).unwrap().hits.len();
+    wait_for("indexation de départ", || count("pythagore") > 0);
+
+    // Fichier créé, modifié, supprimé.
+    touch(&work.join("notes/vu.txt"), "zébulon apparaît");
+    wait_for("création", || count("zebulon") == 1);
+    touch(&work.join("notes/vu.txt"), "zébulon a changé : quasimodo");
+    wait_for("modification", || count("quasimodo") == 1);
+    fs::remove_file(work.join("notes/vu.txt")).unwrap();
+    wait_for("suppression", || count("zebulon") == 0);
+
+    // Dossier renommé : Windows n'annonce que le dossier, pas ses fichiers.
+    let before = index.snapshot().doc_count();
+    fs::rename(work.join("notes"), work.join("notes_renommees")).unwrap();
+    wait_for("renommage de dossier", || {
+        let snapshot = index.snapshot();
+        snapshot.doc_count() == before
+            && snapshot
+                .docs()
+                .any(|d| d.path.starts_with(work.join("notes_renommees")))
+            && !snapshot.docs().any(|d| d.path.starts_with(work.join("notes")))
+    });
+    // Un dossier exclu est ignoré.
+    touch(&work.join("node_modules/x/zebulon.js"), "zébulon caché");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(count("zebulon"), 0);
+
+    stop.store(true, Ordering::SeqCst);
+    let events = thread.join().unwrap();
+    assert!(events[0].starts_with("Started"), "{events:?}");
+    assert_same_as_fresh(&*index.snapshot(), &work, "après la surveillance");
+}
+
+#[test]
+fn validation_vide_sans_effet() {
+    let (work, dir) = workspace("vide");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let generation = index.snapshot().generation();
+    let report = index.commit(Commit::default()).unwrap();
+    assert!(!report.changed);
+    assert_eq!(index.snapshot().generation(), generation);
+}

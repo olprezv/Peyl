@@ -1,19 +1,26 @@
 //! `indexfiles` : interface en ligne de commande du moteur.
 //!
-//! Depuis le jalon 2, l'index est persistant :
-//! - `indexfiles index <dossier>` construit l'index et l'enregistre ;
-//! - `indexfiles search "<requête>"` le recharge depuis le disque et cherche ;
+//! - `indexfiles index <dossier>` met l'index à jour : seuls les fichiers
+//!   ajoutés, modifiés ou supprimés depuis la fois précédente sont traités
+//!   (jalon 5) ;
+//! - `indexfiles watch <dossier>` fait de même, puis surveille le dossier et
+//!   tient l'index à jour au fil de l'eau (jalon 5) ;
+//! - `indexfiles search "<requête>"` recharge l'index depuis le disque et
+//!   cherche ;
 //! - `indexfiles stats` décrit l'index enregistré.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use indexfiles_core::analysis::Language;
 use indexfiles_core::extract::ocr;
-use indexfiles_core::store::{self, default_index_dir};
-use indexfiles_core::{BuildOptions, DiskIndex, IndexRead, StoreError, build_index, search};
+use indexfiles_core::store::{Rebuild, default_index_dir};
+use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
+use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, SyncReport, search, sync};
 
 #[derive(Parser)]
 #[command(
@@ -28,31 +35,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Indexe un dossier et enregistre l'index sur le disque.
+    /// Met à jour l'index d'un dossier : seuls les fichiers ajoutés, modifiés
+    /// ou supprimés depuis la dernière fois sont traités.
     ///
-    /// L'index précédent est remplacé d'un seul coup : une recherche lancée
-    /// pendant l'indexation voit l'ancien index, jamais un index à moitié écrit.
+    /// Les changements deviennent visibles d'un seul coup : une recherche
+    /// lancée pendant l'indexation voit l'index d'avant ou celui d'après,
+    /// jamais un index à moitié écrit.
     Index {
-        /// Dossier à indexer.
-        dir: PathBuf,
-        /// Exclut un nom de fichier ou de dossier (`build`, `*.log`…). Répétable.
-        /// S'ajoute aux exclusions par défaut (.git, node_modules, target…).
-        #[arg(long = "exclude", value_name = "MOTIF")]
-        excludes: Vec<String>,
-        /// Liste les fichiers qui n'ont pas pu être lus.
-        #[arg(short, long)]
-        verbose: bool,
-        /// Lit aussi les images et les PDF scannés avec Tesseract (OCR). Lent la
-        /// première fois (une à plusieurs secondes par image) ; le texte reconnu
-        /// est ensuite gardé en cache dans le dossier d'index.
-        #[arg(long)]
-        ocr: bool,
-        /// Chemin de tesseract.exe (sinon : INDEXFILES_TESSERACT, le PATH, puis
-        /// D:\Programs\Tesseract-OCR et C:\Program Files\Tesseract-OCR).
-        #[arg(long, value_name = "EXE", requires = "ocr")]
-        tesseract: Option<PathBuf>,
         #[command(flatten)]
-        store: StoreArgs,
+        source: SourceArgs,
+        /// Reconstruit tout l'index, au lieu de ne traiter que les changements.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Met à jour l'index, puis surveille le dossier et indexe chaque
+    /// changement au fil de l'eau. Ctrl+C pour arrêter (sans risque : l'index
+    /// reste toujours cohérent, et la fois suivante rattrape ce qui a manqué).
+    Watch {
+        #[command(flatten)]
+        source: SourceArgs,
     },
     /// Cherche dans l'index enregistré. Résultats classés par pertinence (BM25).
     ///
@@ -86,6 +87,32 @@ enum Command {
     },
 }
 
+/// Ce qu'il faut indexer, et comment (commun à `index` et `watch`).
+#[derive(Args)]
+struct SourceArgs {
+    /// Dossier à indexer.
+    dir: PathBuf,
+    /// Exclut un nom de fichier ou de dossier (`build`, `*.log`, `brouillon*`).
+    /// Répétable. S'ajoute aux exclusions par défaut (.git, node_modules, target…).
+    #[arg(long = "exclude", value_name = "MOTIF")]
+    excludes: Vec<String>,
+    /// Liste les fichiers qui n'ont pas pu être lus (et, pour `watch`, chaque
+    /// passe, même sans changement).
+    #[arg(short, long)]
+    verbose: bool,
+    /// Lit aussi les images et les PDF scannés avec Tesseract (OCR). Lent la
+    /// première fois (une à plusieurs secondes par image) ; le texte reconnu
+    /// est ensuite gardé en cache dans le dossier d'index.
+    #[arg(long)]
+    ocr: bool,
+    /// Chemin de tesseract.exe (sinon : INDEXFILES_TESSERACT, le PATH, puis
+    /// D:\Programs\Tesseract-OCR et C:\Program Files\Tesseract-OCR).
+    #[arg(long, value_name = "EXE", requires = "ocr")]
+    tesseract: Option<PathBuf>,
+    #[command(flatten)]
+    store: StoreArgs,
+}
+
 #[derive(Args)]
 struct StoreArgs {
     /// Dossier de l'index (par défaut : %LOCALAPPDATA%\IndexFiles\index).
@@ -102,17 +129,8 @@ impl StoreArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Index {
-            dir,
-            excludes,
-            verbose,
-            ocr,
-            tesseract,
-            store,
-        } => {
-            let ocr = ocr.then_some(tesseract);
-            run_index(&dir, excludes, verbose, ocr, &store.dir())
-        }
+        Command::Index { source, full } => run_index(&source, full),
+        Command::Watch { source } => run_watch(&source),
         Command::Search {
             query,
             more,
@@ -146,7 +164,7 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-fn open(index_dir: &Path) -> Result<(DiskIndex, std::time::Duration), String> {
+fn open(index_dir: &Path) -> Result<(DiskIndex, Duration), String> {
     let start = Instant::now();
     match DiskIndex::open(index_dir) {
         Ok(index) => Ok((index, start.elapsed())),
@@ -158,63 +176,96 @@ fn open(index_dir: &Path) -> Result<(DiskIndex, std::time::Duration), String> {
     }
 }
 
-/// `ocr` : `None` si l'OCR est désactivé, sinon le chemin éventuel de Tesseract.
-fn run_index(
-    dir: &Path,
-    excludes: Vec<String>,
-    verbose: bool,
-    ocr: Option<Option<PathBuf>>,
-    index_dir: &Path,
-) -> Result<(), String> {
+/// Ouvre l'index en écriture et prépare les options d'indexation.
+fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String> {
+    let dir = &source.dir;
     if !dir.is_dir() {
         return Err(format!("« {} » n'est pas un dossier", dir.display()));
     }
+    // Priorité basse : l'indexation laisse la main aux autres programmes.
+    let _ = watch::lower_priority();
     // Chemins absolus : l'index doit rester valable quel que soit le dossier
     // depuis lequel on lance la recherche.
     let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let index_dir = source.store.dir();
     let mut options = BuildOptions::default();
-    options.excludes.extend(excludes);
-    if let Some(explicit) = ocr {
-        let exe = ocr::locate(explicit.as_deref()).ok_or_else(|| ocr::OcrError::NotFound.to_string())?;
+    options.excludes.extend(source.excludes.iter().cloned());
+    if source.ocr {
+        let exe =
+            ocr::locate(source.tesseract.as_deref()).ok_or_else(|| ocr::OcrError::NotFound.to_string())?;
         let engine =
             ocr::Ocr::new(exe.clone(), Some(index_dir.join("ocr-cache"))).map_err(|e| e.to_string())?;
         eprintln!("OCR : {} ({})", exe.display(), engine.languages());
         options.ocr = Some(engine);
     }
-
-    let start = Instant::now();
-    let report = build_index(&root, &options);
-    let build_time = start.elapsed();
-
-    // Un dossier d'index ne contient qu'un dossier indexé à la fois (plusieurs
-    // dossiers : plus tard). On prévient avant d'écraser celui d'un autre.
-    if let Ok(previous) = DiskIndex::open(index_dir)
-        && previous.root() != root
-    {
-        eprintln!(
+    let index = Index::open(&index_dir, &root, source.ocr).map_err(|e| e.to_string())?;
+    match index.rebuild_reason() {
+        Some(Rebuild::OtherRoot(previous)) => eprintln!(
             "attention : l'index de « {} » est remplacé par celui de « {} » (utilise --index-dir pour garder les deux)",
-            previous.root().display(),
+            previous.display(),
             root.display()
-        );
+        ),
+        Some(Rebuild::OcrChanged) => eprintln!(
+            "OCR {} depuis la dernière indexation : reconstruction complète",
+            if source.ocr { "activé" } else { "désactivé" }
+        ),
+        Some(Rebuild::Unreadable(why)) => {
+            eprintln!("index existant inutilisable ({why}) : reconstruction complète")
+        }
+        Some(Rebuild::Requested) | None => {}
+    }
+    Ok((index, options, root))
+}
+
+fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
+    let (index, options, root) = prepare(source)?;
+    if full {
+        index.rebuild();
     }
 
     let start = Instant::now();
-    let saved = store::save(&report.index, &root, index_dir).map_err(|e| e.to_string())?;
-    let save_time = start.elapsed();
+    let report = sync(&index, &root, &options).map_err(|e| e.to_string())?;
+    let sync_time = start.elapsed();
 
-    let index = &report.index;
+    let start = Instant::now();
+    let mut merges = Vec::new();
+    while let Some(merge) = index.maybe_merge().map_err(|e| e.to_string())? {
+        merges.push(merge);
+    }
+    let merge_time = start.elapsed();
+    let purged = options
+        .ocr
+        .as_ref()
+        .map(|_| ocr::purge_cache(&index.dir().join("ocr-cache"), &root));
+
+    let snapshot = index.snapshot();
     println!("dossier indexé      : {}", root.display());
-    println!("documents           : {}", index.doc_count());
-    println!("termes distincts    : {}", index.term_count());
-    println!("occurrences        : {}", index.position_count());
-    println!("indexation          : {build_time:.0?}");
+    println!("documents           : {}", snapshot.doc_count());
     println!(
-        "enregistrement      : {save_time:.0?} ({}, génération {})",
-        human_bytes(saved.segment_bytes),
-        saved.generation
+        "changements         : {} ajouté(s), {} modifié(s), {} supprimé(s), {} inchangé(s)",
+        report.added, report.modified, report.removed, report.unchanged
     );
-    println!("fichier             : {}", saved.segment_path.display());
-    if let Some(stats) = report.ocr {
+    println!("indexation          : {sync_time:.0?}");
+    let segments = snapshot.segments();
+    println!(
+        "segments            : {} ({}, génération {})",
+        segments.len(),
+        human_bytes(snapshot.segment_bytes()),
+        snapshot.generation()
+    );
+    if !merges.is_empty() {
+        println!("fusions             : {} en {merge_time:.0?}", merges.len());
+    }
+    print_sync_details(&report, &root, source.verbose);
+    if let Some(purged) = purged.filter(|&n| n > 0) {
+        println!("cache OCR           : {purged} entrée(s) périmée(s) supprimée(s)");
+    }
+    Ok(())
+}
+
+/// Bilan d'OCR, fichiers ignorés, illisibles, à réessayer.
+fn print_sync_details(report: &SyncReport, root: &Path, verbose: bool) {
+    if let Some(stats) = &report.ocr {
         println!(
             "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge",
             stats.recognized, stats.cached, stats.failures, stats.unsupported_pages
@@ -232,11 +283,20 @@ fn run_index(
             report.pages_needing_ocr
         );
     }
+    if !report.retry.is_empty() {
+        eprintln!(
+            "{} fichier(s) ouvert(s) par un autre programme, non relu(s) pour l'instant :",
+            report.retry.len()
+        );
+        for path in &report.retry {
+            eprintln!("  {}", relative(path, root));
+        }
+    }
     if !report.failed.is_empty() {
         if verbose {
             eprintln!("{} fichier(s) illisible(s) :", report.failed.len());
             for (path, reason) in &report.failed {
-                eprintln!("  {} : {reason}", relative(path, &root));
+                eprintln!("  {} : {reason}", relative(path, root));
             }
         } else {
             eprintln!(
@@ -245,7 +305,108 @@ fn run_index(
             );
         }
     }
-    Ok(())
+}
+
+fn run_watch(source: &SourceArgs) -> Result<(), String> {
+    let (index, options, root) = prepare(source)?;
+    let index = Arc::new(index);
+    let start = Instant::now();
+    let clock = || {
+        let s = start.elapsed().as_secs();
+        format!("[{:02}:{:02}:{:02}]", s / 3600, s / 60 % 60, s % 60)
+    };
+    eprintln!(
+        "{} surveillance de « {} » (Ctrl+C pour arrêter)",
+        clock(),
+        root.display()
+    );
+    // Ctrl+C termine le processus : l'index reste cohérent (chaque
+    // validation est atomique) et le prochain lancement rattrape le reste.
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let verbose = source.verbose;
+    let summary = |r: &SyncReport| {
+        format!(
+            "+{} ajouté(s), ~{} modifié(s), -{} supprimé(s)",
+            r.added, r.modified, r.removed
+        )
+    };
+    let snapshot_line = |index: &Index| {
+        let s = index.snapshot();
+        format!(
+            "{} document(s), {} segment(s), génération {}",
+            s.doc_count(),
+            s.segments().len(),
+            s.generation()
+        )
+    };
+    let index_for_events = index.clone();
+    watch::run(
+        index,
+        &options,
+        &WatchOptions::default(),
+        &STOP,
+        &mut |event| match event {
+            WatchEvent::Started(report) => {
+                println!(
+                    "{} index à jour : {} ; {} inchangé(s) ; {}",
+                    clock(),
+                    summary(&report),
+                    report.unchanged,
+                    snapshot_line(&index_for_events)
+                );
+                print_sync_details(&report, &root, verbose);
+            }
+            WatchEvent::Synced {
+                rescan,
+                paths,
+                report,
+            } => {
+                if !report.changed() && report.failed.is_empty() && report.retry.is_empty() && !verbose {
+                    return;
+                }
+                let what = if rescan {
+                    "tout le dossier".to_string()
+                } else {
+                    let mut names: Vec<String> = paths.iter().take(3).map(|p| relative(p, &root)).collect();
+                    if paths.len() > 3 {
+                        names.push(format!("… ({} chemins)", paths.len()));
+                    }
+                    names.join(", ")
+                };
+                println!(
+                    "{} {} : {} ; {}",
+                    clock(),
+                    what,
+                    summary(&report),
+                    snapshot_line(&index_for_events)
+                );
+                for (path, reason) in &report.failed {
+                    eprintln!("  illisible : {} : {reason}", relative(path, &root));
+                }
+                for path in &report.retry {
+                    eprintln!(
+                        "  ouvert ailleurs, nouvel essai bientôt : {}",
+                        relative(path, &root)
+                    );
+                }
+            }
+            WatchEvent::Merged(m) => println!(
+                "{} fusion : {} segments → 1 ({} documents, {} suppression(s) effacée(s), {})",
+                clock(),
+                m.inputs,
+                m.docs,
+                m.purged,
+                human_bytes(m.bytes)
+            ),
+            WatchEvent::OcrPurged(n) => {
+                if n > 0 || verbose {
+                    println!("{} cache OCR : {n} entrée(s) périmée(s) supprimée(s)", clock());
+                }
+            }
+            WatchEvent::Error(e) => eprintln!("{} erreur : {e}", clock()),
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) -> Result<(), String> {
@@ -309,10 +470,25 @@ fn run_stats(index_dir: &Path) -> Result<(), String> {
     println!("termes distincts    : {terms}");
     println!("clés sans accents   : {unaccented}");
     println!(
+        "OCR                 : {}",
+        if index.ocr() { "activé" } else { "désactivé" }
+    );
+    println!("fichiers illisibles : {}", index.failures().len());
+    let segments = index.segments();
+    println!(
         "segments            : {} ({})",
-        index.segments().len(),
+        segments.len(),
         human_bytes(index.segment_bytes())
     );
+    for s in &segments {
+        println!(
+            "  {}  {} document(s), {} supprimé(s), {}",
+            s.name,
+            s.docs,
+            s.deleted,
+            human_bytes(s.bytes)
+        );
+    }
     println!("génération          : {}", index.generation());
     println!("chargement          : {load_time:.0?}");
     Ok(())

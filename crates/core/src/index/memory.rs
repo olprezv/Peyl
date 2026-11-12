@@ -22,6 +22,9 @@ pub struct InMemoryIndex {
     terms: Vec<String>,
     /// Indexé par `DocId`.
     docs: Vec<DocMeta>,
+    /// Estimation de la mémoire occupée, en octets (jalon 5 : l'indexation
+    /// écrit un segment dès qu'elle dépasse son budget).
+    approx_bytes: usize,
 }
 
 impl InMemoryIndex {
@@ -70,8 +73,10 @@ impl InMemoryIndex {
         // `doc` est plus grand que tous les DocId déjà présents : chaque liste
         // reste triée.
         for (id, positions) in local {
+            self.approx_bytes += 32 + 4 * positions.len();
             self.postings[id as usize].push(Posting { doc, positions });
         }
+        self.approx_bytes += 128 + path.as_os_str().len() + 4 * unit_starts.len();
         self.docs.push(DocMeta {
             path,
             language,
@@ -89,6 +94,7 @@ impl InMemoryIndex {
             Some(&id) => id,
             None => {
                 let id = TermId::try_from(self.postings.len()).expect("vocabulaire trop grand");
+                self.approx_bytes += 96 + 2 * forms.term.len() + forms.unaccented.len();
                 self.terms.push(forms.term.clone());
                 self.vocab.insert(forms.term, id);
                 self.postings.push(Vec::new());
@@ -100,6 +106,11 @@ impl InMemoryIndex {
             ids.push(id);
         }
         id
+    }
+
+    /// Estimation de la mémoire occupée par l'index, en octets.
+    pub fn approx_bytes(&self) -> usize {
+        self.approx_bytes
     }
 
     pub fn term_id(&self, term: &str) -> Option<TermId> {

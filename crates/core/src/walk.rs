@@ -18,19 +18,25 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".vscode",
     ".gradle",
     ".index",
+    // Fichiers de verrou d'Office (`~$cours.docx`), créés pendant l'édition.
+    "~$*",
 ];
 
 /// Un motif d'exclusion porte sur le **nom** d'un fichier ou dossier, sans
 /// tenir compte de la casse (comme Windows) :
 /// - `node_modules` : nom exact ;
-/// - `*.log` : nom qui se termine par `.log`.
+/// - `*.log` : nom qui se termine par `.log` ;
+/// - `~$*` : nom qui commence par `~$` (jalon 5).
 pub fn is_excluded(name: &str, patterns: &[String]) -> bool {
     let name = name.to_lowercase();
     patterns.iter().any(|p| {
         let p = p.to_lowercase();
-        match p.strip_prefix('*') {
-            Some(suffix) => name.ends_with(suffix),
-            None => name == p,
+        if let Some(suffix) = p.strip_prefix('*') {
+            name.ends_with(suffix)
+        } else if let Some(prefix) = p.strip_suffix('*') {
+            name.starts_with(prefix)
+        } else {
+            name == p
         }
     })
 }
@@ -70,5 +76,8 @@ mod tests {
         assert!(is_excluded("build.LOG", &p));
         assert!(!is_excluded("modules", &p));
         assert!(!is_excluded("log", &p));
+        let office = pats(&["~$*"]);
+        assert!(is_excluded("~$cours.docx", &office));
+        assert!(!is_excluded("cours~$.docx", &office));
     }
 }

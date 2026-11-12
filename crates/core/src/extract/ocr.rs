@@ -300,6 +300,72 @@ impl CacheKey {
     }
 }
 
+impl CacheKey {
+    /// Le fichier et son état, relus depuis une clé (`chemin|taille|date`,
+    /// suivi éventuellement de `|page N`). Le chemin peut contenir des `|` :
+    /// on découpe donc par la droite.
+    fn parse(key: &str) -> Option<(PathBuf, FileStamp)> {
+        let key = match key.rsplit_once("|page ") {
+            Some((rest, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+            _ => key,
+        };
+        let (rest, modified) = key.rsplit_once('|')?;
+        let (path, size) = rest.rsplit_once('|')?;
+        Some((
+            PathBuf::from(path),
+            FileStamp {
+                size: size.parse().ok()?,
+                modified_ns: modified.parse().ok()?,
+            },
+        ))
+    }
+}
+
+/// Supprime du cache les entrées des fichiers de `root` qui n'existent plus
+/// ou qui ont changé depuis (jalon 5). Renvoie le nombre d'entrées supprimées.
+///
+/// Prudence : rien n'est supprimé si `root` est introuvable (disque
+/// débranché), ni pour un fichier qu'on n'arrive pas à interroger pour une
+/// autre raison qu'« absent ». Les entrées d'autres dossiers sont laissées :
+/// on ne sait pas si ces dossiers seront réindexés.
+pub fn purge_cache(cache_dir: &Path, root: &Path) -> usize {
+    use std::io::BufRead;
+
+    if !root.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "txt") {
+            continue;
+        }
+        // Seule la première ligne (la clé) est lue.
+        let Ok(file) = fs::File::open(&path) else { continue };
+        let mut key = String::new();
+        if std::io::BufReader::new(file).read_line(&mut key).is_err() {
+            continue;
+        }
+        let Some((source, stamp)) = CacheKey::parse(key.trim_end_matches(['\n', '\r'])) else {
+            continue;
+        };
+        if !source.starts_with(root) {
+            continue;
+        }
+        let stale = match fs::metadata(&source) {
+            Ok(meta) => FileStamp::from_metadata(&meta) != stamp,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if stale && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// FNV-1a 64 bits : une empreinte simple et rapide, suffisante pour nommer
 /// des fichiers de cache (la clé complète est vérifiée à la lecture).
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -344,6 +410,62 @@ mod tests {
         let a = CacheKey::new(Path::new("C:\\x\\scan.pdf"), stamp, Some(3)).0;
         assert_eq!(a, "C:\\x\\scan.pdf|10|42|page 3");
         assert!(!CacheKey::new(Path::new("a\nb"), stamp, None).0.contains('\n'));
+    }
+
+    #[test]
+    fn cle_relue() {
+        let stamp = FileStamp {
+            size: 10,
+            modified_ns: 42,
+        };
+        for page in [None, Some(3)] {
+            let key = CacheKey::new(Path::new("C:\\x|y\\scan.pdf"), stamp, page).0;
+            assert_eq!(
+                CacheKey::parse(&key),
+                Some((PathBuf::from("C:\\x|y\\scan.pdf"), stamp)),
+                "{key}"
+            );
+        }
+        assert_eq!(CacheKey::parse("pas une clé"), None);
+        assert_eq!(CacheKey::parse("a|b|c"), None);
+    }
+
+    #[test]
+    fn purge_du_cache() {
+        let base = std::env::temp_dir().join(format!("indexfiles-ocr-purge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("dossier");
+        let cache = base.join("cache");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let kept = root.join("garde.png");
+        let changed = root.join("modifie.png");
+        fs::write(&kept, b"image").unwrap();
+        fs::write(&changed, b"image").unwrap();
+        let stamp_of = |p: &Path| FileStamp::from_metadata(&fs::metadata(p).unwrap());
+        let entries = [
+            ("1.txt", CacheKey::new(&kept, stamp_of(&kept), None)),
+            ("2.txt", CacheKey::new(&changed, FileStamp::default(), None)),
+            (
+                "3.txt",
+                CacheKey::new(&root.join("supprime.png"), FileStamp::default(), Some(1)),
+            ),
+            (
+                "4.txt",
+                CacheKey::new(Path::new("Z:\\ailleurs\\x.png"), FileStamp::default(), None),
+            ),
+        ];
+        for (name, key) in &entries {
+            fs::write(cache.join(name), format!("{}\ntexte", key.0)).unwrap();
+        }
+        assert_eq!(purge_cache(&cache, &root), 2);
+        assert!(cache.join("1.txt").exists());
+        assert!(!cache.join("2.txt").exists(), "fichier modifié depuis");
+        assert!(!cache.join("3.txt").exists(), "fichier supprimé");
+        assert!(cache.join("4.txt").exists(), "autre dossier : on n'y touche pas");
+        // Dossier introuvable : rien n'est supprimé.
+        assert_eq!(purge_cache(&cache, &base.join("absent")), 0);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
