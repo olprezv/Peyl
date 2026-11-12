@@ -43,16 +43,35 @@ const QUERIES: &[&str] = &[
     "compute eigenvalue",
     "le la les",
     "inexistantxyz",
+    // jalon 3 : classement, phrases, fautes de frappe
+    "fourier OR convolution OR tri",
+    "\"transformée de fourier\"",
+    "\"théorème de pythagore\" OR \"tri fusion\"",
+    "signal -\"traitement du signal\"",
+    "fourrier",
+    "echantillonage",
+    "transformee~ tri~",
+    "\"tri fussion\"",
 ];
 
-/// Résultats (DocId, localisation) d'une requête.
-fn results(index: &impl IndexRead, query: &str) -> Vec<(u32, Option<String>)> {
-    search(index, query)
-        .unwrap()
+/// Résultats (DocId, score, localisation) d'une requête, dans l'ordre du
+/// classement, et mots corrigés. Les scores doivent être identiques au bit
+/// près en mémoire et sur disque.
+type Results = (Vec<(u32, u64, Option<String>)>, Vec<String>);
+
+fn results(index: &impl IndexRead, query: &str) -> Results {
+    let outcome = search(index, query).unwrap();
+    let hits = outcome
         .hits
         .into_iter()
-        .map(|h| (h.doc, h.location.map(|l| l.to_string())))
-        .collect()
+        .map(|h| (h.doc, h.score.to_bits(), h.location.map(|l| l.to_string())))
+        .collect();
+    let corrections = outcome
+        .corrections
+        .into_iter()
+        .map(|c| format!("{} -> {}", c.word, c.suggestions.join(",")))
+        .collect();
+    (hits, corrections)
 }
 
 fn segment_file(dir: &Path) -> PathBuf {
@@ -116,14 +135,35 @@ fn postings_identiques_terme_par_terme() {
     assert_eq!(disk.term_id("inexistantxyz").unwrap(), None);
 
     // En un seul passage, pour tous les documents à la fois : même résultat.
+    // Idem pour les tf (BM25) et toutes les positions (phrases).
     let all: Vec<u32> = (0..memory.doc_count()).collect();
+    let odd: Vec<u32> = all.iter().copied().filter(|d| d % 2 == 1).collect();
     for memory_id in 0..memory.term_count() as u32 {
         let disk_id = disk.term_id(memory.term(memory_id)).unwrap().unwrap();
         assert_eq!(
             disk.first_positions(disk_id, &all).unwrap(),
             memory.first_positions(memory_id, &all).unwrap()
         );
+        for docs in [&all, &odd] {
+            assert_eq!(
+                disk.tfs(disk_id, docs).unwrap(),
+                memory.tfs(memory_id, docs).unwrap()
+            );
+            assert_eq!(
+                disk.positions_in(disk_id, docs).unwrap(),
+                memory.positions_in(memory_id, docs).unwrap()
+            );
+        }
     }
+    assert_eq!(disk.avg_doc_len().to_bits(), memory.avg_doc_len().to_bits());
+
+    // Le vocabulaire est parcouru dans l'ordre alphabétique sur disque.
+    let mut on_disk = Vec::new();
+    disk.for_each_term(&mut |id, term| on_disk.push((id, term.to_string())))
+        .unwrap();
+    assert_eq!(on_disk.len(), memory.term_count());
+    assert!(on_disk.windows(2).all(|w| w[0].1 < w[1].1));
+    assert!(on_disk.iter().enumerate().all(|(i, (id, _))| *id as usize == i));
 }
 
 #[test]
@@ -137,7 +177,7 @@ fn reindexer_remplace_et_fait_le_menage() {
     assert!(!first.exists(), "l'ancien segment est supprimé");
     let disk = DiskIndex::open(&dir).unwrap();
     assert_eq!(disk.generation(), 2);
-    assert_eq!(results(&disk, "convolution").len(), 1);
+    assert_eq!(results(&disk, "convolution").0.len(), 1);
 }
 
 #[test]
@@ -156,7 +196,7 @@ fn crash_pendant_l_ecriture() {
     // La lecture ignore tout cela : l'ancien index reste valable.
     let disk = DiskIndex::open(&dir).unwrap();
     assert_eq!(disk.generation(), 1);
-    assert_eq!(results(&disk, "nyquist").len(), 1);
+    assert_eq!(results(&disk, "nyquist").0.len(), 1);
     drop(disk);
 
     // L'écriture suivante prend une génération jamais utilisée, puis fait le ménage.
@@ -282,6 +322,8 @@ fn corruption_masquee_ne_fait_jamais_paniquer() {
                     "donnee OR riemann",
                     "fourier -cooley",
                     "-convolution",
+                    "\"transformée de fourier\"",
+                    "fourrier",
                 ] {
                     let _ = search(&index, query);
                 }
@@ -347,7 +389,7 @@ fn recherche_pendant_une_reindexation() {
     let mut opens = 0;
     while !writer.is_finished() {
         let disk = DiskIndex::open(&dir).unwrap_or_else(|e| panic!("ouverture n° {opens} : {e}"));
-        assert_eq!(results(&disk, "convolution").len(), 1);
+        assert_eq!(results(&disk, "convolution").0.len(), 1);
         opens += 1;
     }
     writer.join().unwrap();

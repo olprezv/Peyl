@@ -114,11 +114,35 @@ fn unaccented_key(language: Language, word: &str) -> String {
 /// Un token de requête analysé.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryToken {
+    /// Le mot tapé, en minuscules et sans accents (`Fourrier` → `fourrier`).
+    /// Sa longueur fixe la distance tolérée par la recherche approchée.
+    pub word: String,
     /// Racines candidates (française, anglaise), sans doublon.
     pub stems: Vec<String>,
     /// Clés sans accents (française, anglaise), sans doublon : à chercher dans
     /// la table des clés sans accents de l'index.
     pub unaccented: Vec<String>,
+}
+
+/// Analyse un token brut de requête ; `None` pour un mot vide ou trop long.
+fn query_token(raw: &str) -> Option<QueryToken> {
+    let word = normalize::lowercase(raw);
+    let french = index_term(Language::French, &word)?;
+    let english = index_term(Language::English, &word)?;
+    let mut stems = vec![french];
+    if stems[0] != english {
+        stems.push(english);
+    }
+    let mut unaccented = vec![unaccented_key(Language::French, &word)];
+    let english = unaccented_key(Language::English, &word);
+    if unaccented[0] != english {
+        unaccented.push(english);
+    }
+    Some(QueryToken {
+        word: normalize::fold_accents(&word),
+        stems,
+        unaccented,
+    })
 }
 
 /// Analyse un mot de requête.
@@ -127,22 +151,27 @@ pub struct QueryToken {
 /// on renvoie un [`QueryToken`] par token retenu. Un mot vide ne donne rien.
 pub fn analyze_query_word(raw: &str) -> Vec<QueryToken> {
     tokenize(raw)
-        .filter_map(|token| {
-            let word = normalize::lowercase(token.text);
-            let french = index_term(Language::French, &word)?;
-            let english = index_term(Language::English, &word)?;
-            let mut stems = vec![french];
-            if stems[0] != english {
-                stems.push(english);
-            }
-            let mut unaccented = vec![unaccented_key(Language::French, &word)];
-            let english = unaccented_key(Language::English, &word);
-            if unaccented[0] != english {
-                unaccented.push(english);
-            }
-            Some(QueryToken { stems, unaccented })
-        })
+        .filter_map(|token| query_token(token.text))
         .collect()
+}
+
+/// Analyse une phrase de requête (`"théorème de Pythagore"`).
+///
+/// Chaque token retenu est accompagné de son **écart** avec le premier token
+/// retenu. Les mots vides et les tokens trop longs sont retirés mais comptent
+/// dans les écarts, exactement comme à l'indexation, où ils consomment une
+/// position : `théorème` → 0, `de` (retiré), `pythagore` → 2. Les mots vides
+/// du début et de la fin n'imposent donc rien.
+pub fn analyze_query_phrase(raw: &str) -> Vec<(u32, QueryToken)> {
+    let mut out = Vec::new();
+    let mut first: Option<u32> = None;
+    for (position, token) in (0u32..).zip(tokenize(raw)) {
+        if let Some(t) = query_token(token.text) {
+            let start = *first.get_or_insert(position);
+            out.push((position - start, t));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -193,5 +222,17 @@ mod tests {
         assert_eq!(eleve.stems[0], "elev");
         assert_eq!(eleve.unaccented, vec!["elev"]);
         assert_eq!(analyze_query_word("calcul-différentiel").len(), 2);
+        assert_eq!(analyze_query_word("Fourrier")[0].word, "fourrier");
+    }
+
+    #[test]
+    fn phrase_garde_les_ecarts() {
+        let phrase = analyze_query_phrase("le théorème de Pythagore et");
+        let shape: Vec<(u32, &str)> = phrase.iter().map(|(o, t)| (*o, t.stems[0].as_str())).collect();
+        assert_eq!(shape, vec![(0, "theorem"), (2, "pythagor")]);
+        assert!(analyze_query_phrase("de la").is_empty());
+        // « l'algorithme » : « l » est un mot vide qui occupe une position.
+        let phrase = analyze_query_phrase("tri l'algorithme");
+        assert_eq!(phrase.iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![0, 2]);
     }
 }

@@ -22,6 +22,7 @@ fn octets_et_requetes_aleatoires() {
     const PIECES: &[&str] = &[
         "a", "é", "e\u{301}", "\u{301}", "'", "’", "-", "(", ")", "\"", " ", "\r\n", "\n", "\t", "AND", "OR",
         "NOT", "le", "calcul", "ement", "œ", "ß", "İ", "日本", "🦀", "\u{0}", "\u{FEFF}", "x86_64", "3.14",
+        "~", "fourier~", "\"\"",
     ];
     let mut rng = Rng(0xDEAD_BEEF_CAFE_F00D);
     let mut index = InMemoryIndex::new();

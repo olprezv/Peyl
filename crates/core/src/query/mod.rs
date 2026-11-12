@@ -1,13 +1,24 @@
-//! Requêtes : analyse syntaxique, évaluation booléenne, localisation des résultats.
+//! Requêtes : analyse syntaxique, résolution, évaluation booléenne,
+//! classement BM25 et localisation des résultats.
+//!
+//! ```text
+//! texte ─► parser ─► Query ─► plan (termes, phrases, mots approchés)
+//!                                 │
+//!                                 ├─► boolean : quels documents ?
+//!                                 └─► rank    : dans quel ordre ? où ?
+//! ```
 
 pub mod boolean;
+pub mod fuzzy;
 pub mod parser;
+pub mod plan;
+pub mod rank;
 
 pub use parser::{ParseError, Query, parse};
+pub use plan::Correction;
 
 use std::fmt;
 
-use crate::analysis::analyze_query_word;
 use crate::index::{DocId, IndexRead};
 use crate::location::Location;
 use crate::store::StoreError;
@@ -45,74 +56,60 @@ impl From<StoreError> for SearchError {
 }
 
 /// Un document trouvé.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub doc: DocId,
-    /// Localisation de la première occurrence d'un mot positif de la requête.
+    /// Score BM25 : plus il est élevé, plus le document est pertinent. Vaut 0
+    /// pour une requête sans mot positif (`-brouillon`).
+    pub score: f64,
+    /// Localisation de la première occurrence d'un mot positif de la requête
+    /// (du début de la phrase, pour une phrase).
     pub location: Option<Location>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchOutcome {
-    /// Résultats, triés par `DocId`.
+    /// Résultats, du plus pertinent au moins pertinent ; à score égal, par
+    /// chemin.
     pub hits: Vec<Hit>,
     /// Vrai si la requête ne contenait que des mots vides.
     pub only_stopwords: bool,
+    /// Les mots cherchés de façon approchée (absents du vocabulaire, ou
+    /// suivis de `~`).
+    pub corrections: Vec<Correction>,
 }
 
-/// Analyse puis évalue une requête booléenne.
+/// Analyse, évalue et classe une requête.
 pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, SearchError> {
     let query = parse(input)?;
-    let (docs, only_stopwords) = match boolean::evaluate(index, &query)? {
+    let plan = plan::build(index, &query)?;
+    let (docs, only_stopwords) = match boolean::evaluate(index, &plan.root, &plan.leaves) {
         Eval::Unconstrained => (Vec::new(), true),
         Eval::Docs(docs) => (docs, false),
     };
 
-    let mut positive = Vec::new();
-    positive_words(&query, false, &mut positive);
-    let mut terms = Vec::new();
-    for token in positive.iter().flat_map(|w| analyze_query_word(w)) {
-        terms.extend(index.resolve(&token)?);
-    }
-    terms.sort_unstable();
-    terms.dedup();
-
-    // Première occurrence d'un mot positif dans chaque résultat : un passage
-    // par terme sur ses postings, pas un passage par (terme, résultat).
-    let mut first: Vec<Option<u32>> = vec![None; docs.len()];
-    for &id in &terms {
-        for (slot, pos) in first.iter_mut().zip(index.first_positions(id, &docs)?) {
-            if let Some(pos) = pos {
-                *slot = Some(slot.map_or(pos, |f| f.min(pos)));
-            }
-        }
-    }
-    let hits = docs
+    let scores = rank::scores(index, &plan, &docs)?;
+    let first = rank::first_positions(index, &plan, &docs)?;
+    let mut hits: Vec<Hit> = docs
         .iter()
+        .zip(scores)
         .zip(first)
-        .map(|(&doc, first)| Hit {
+        .map(|((&doc, score), first)| Hit {
             doc,
+            score,
             location: first.and_then(|pos| index.locate(doc, pos)),
         })
         .collect();
-    Ok(SearchOutcome { hits, only_stopwords })
-}
-
-/// Les mots qui ne sont pas sous une négation.
-fn positive_words<'q>(query: &'q Query, negated: bool, out: &mut Vec<&'q str>) {
-    match query {
-        Query::Word(w) => {
-            if !negated {
-                out.push(w);
-            }
-        }
-        Query::Not(inner) => positive_words(inner, !negated, out),
-        Query::And(items) | Query::Or(items) => {
-            for item in items {
-                positive_words(item, negated, out);
-            }
-        }
-    }
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| index.doc(a.doc).path.cmp(&index.doc(b.doc).path))
+    });
+    Ok(SearchOutcome {
+        hits,
+        only_stopwords,
+        corrections: plan.corrections,
+    })
 }
 
 #[cfg(test)]
@@ -132,7 +129,21 @@ mod tests {
         index
     }
 
+    /// Les documents trouvés, triés par identifiant (pour tester le filtrage
+    /// booléen indépendamment du classement).
     fn docs(index: &InMemoryIndex, q: &str) -> Vec<DocId> {
+        let mut docs: Vec<DocId> = search(index, q)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.doc)
+            .collect();
+        docs.sort_unstable();
+        docs
+    }
+
+    /// Les documents trouvés, dans l'ordre du classement.
+    fn ranked(index: &InMemoryIndex, q: &str) -> Vec<DocId> {
         search(index, q)
             .unwrap()
             .hits
@@ -210,6 +221,123 @@ mod tests {
         // un mot nié ne sert pas à localiser
         let out = search(&index, "intro -absent").unwrap();
         assert_eq!(out.hits[0].location, Some(Location::Line(1)));
+    }
+
+    #[test]
+    fn bm25_frequence_rarete_longueur() {
+        let index = index_of(&[
+            "signal bruit",                                    // 0
+            "signal signal signal bruit",                      // 1 : tf plus élevé
+            "bruit bruit bruit bruit bruit bruit signal",      // 2
+            "laplace signal",                                  // 3 : mot rare
+            "signal et bien d'autres choses encore à ajouter", // 4 : plus long
+        ]);
+        let ranked_signal = ranked(&index, "signal");
+        assert_eq!(ranked_signal[0], 1, "le tf le plus élevé passe devant");
+        // Document court devant document long, à tf égal.
+        let pos = |d| ranked_signal.iter().position(|&x| x == d).unwrap();
+        assert!(pos(0) < pos(4));
+        // « laplace » est rare : le document 3 passe en tête de « signal OR laplace ».
+        assert_eq!(ranked(&index, "signal OR laplace")[0], 3);
+        // Les scores sont décroissants.
+        let out = search(&index, "signal OR bruit").unwrap();
+        assert!(out.hits.windows(2).all(|w| w[0].score >= w[1].score));
+    }
+
+    #[test]
+    fn variantes_d_un_mot_comptees_une_fois() {
+        // « données » et « donnees » donnent deux termes différents (« don »,
+        // « donne ») mais un seul mot de requête : même score pour les deux
+        // documents, de même longueur.
+        let index = index_of(&["les données", "les donnees"]);
+        let out = search(&index, "données").unwrap();
+        assert_eq!(out.hits.len(), 2);
+        assert!((out.hits[0].score - out.hits[1].score).abs() < 1e-9);
+    }
+
+    #[test]
+    fn negation_seule_triee_par_chemin() {
+        let index = corpus();
+        let out = search(&index, "-fourier").unwrap();
+        assert!(out.hits.iter().all(|h| h.score == 0.0));
+        assert_eq!(ranked(&index, "-fourier"), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn mot_nie_ne_compte_pas_dans_le_score() {
+        let index = index_of(&["fourier", "fourier"]);
+        let a = search(&index, "fourier").unwrap().hits[0].score;
+        let b = search(&index, "fourier -absent").unwrap().hits[0].score;
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn phrase_exacte() {
+        let index = index_of(&[
+            "le théorème de Pythagore est connu",    // 0 : phrase
+            "Pythagore et son théorème",             // 1 : mots dans le désordre
+            "théorème de Thalès, Pythagore ensuite", // 2 : mots éloignés
+            "un théorème sur Pythagore",             // 3 : un autre mot vide à la place de « de »
+            "les théorèmes de Pythagore",            // 4 : autre flexion
+        ]);
+        assert_eq!(docs(&index, "\"théorème de Pythagore\""), vec![0, 3, 4]);
+        assert_eq!(docs(&index, "théorème Pythagore"), vec![0, 1, 2, 3, 4]);
+        // Sans le mot vide, les mots doivent être collés.
+        assert_eq!(docs(&index, "\"théorème Pythagore\""), Vec::<DocId>::new());
+        assert_eq!(docs(&index, "\"Pythagore et son théorème\""), vec![1]);
+        // Négation d'une phrase.
+        assert_eq!(docs(&index, "pythagore -\"théorème de pythagore\""), vec![1, 2]);
+        // Phrase d'un seul mot, phrase de mots vides.
+        assert_eq!(docs(&index, "\"thalès\""), vec![2]);
+        assert!(search(&index, "\"de la\"").unwrap().only_stopwords);
+    }
+
+    #[test]
+    fn phrase_localisee_et_comptee() {
+        let index = index_of(&["Pythagore seul\nencore Pythagore\nthéorème de Pythagore"]);
+        let out = search(&index, "\"théorème de Pythagore\"").unwrap();
+        assert_eq!(out.hits[0].location, Some(Location::Line(3)));
+        let twice = index_of(&["alpha beta alpha beta", "alpha beta gamma"]);
+        assert_eq!(
+            ranked(&twice, "\"alpha beta\"")[0],
+            0,
+            "deux occurrences de la phrase"
+        );
+    }
+
+    #[test]
+    fn phrase_sur_deux_lignes() {
+        let index = index_of(&["la transformée\nde Fourier"]);
+        assert_eq!(docs(&index, "\"transformée de Fourier\""), vec![0]);
+    }
+
+    #[test]
+    fn faute_de_frappe_automatique() {
+        let index = corpus();
+        // « fourrier » n'existe pas : recherche approchée, annoncée.
+        let out = search(&index, "fourrier").unwrap();
+        let mut found: Vec<DocId> = out.hits.iter().map(|h| h.doc).collect();
+        found.sort_unstable();
+        assert_eq!(found, vec![0, 2]);
+        assert_eq!(out.corrections.len(), 1);
+        assert_eq!(out.corrections[0].word, "fourrier");
+        assert!(out.corrections[0].suggestions.contains(&"fouri".to_string()));
+        // Un mot qui existe n'est pas corrigé.
+        assert!(search(&index, "fourier").unwrap().corrections.is_empty());
+        // Mot court : aucune tolérance.
+        assert!(search(&index, "fft").unwrap().corrections.is_empty());
+        assert!(search(&index, "ffx").unwrap().hits.is_empty());
+    }
+
+    #[test]
+    fn tilde_force_l_approche_et_penalise() {
+        let index = index_of(&["laplace", "laplase"]);
+        // Sans ~ : « laplace » existe, seul le document exact.
+        assert_eq!(docs(&index, "laplace"), vec![0]);
+        // Avec ~ : les deux, l'exact devant.
+        assert_eq!(ranked(&index, "laplace~"), vec![0, 1]);
+        let out = search(&index, "laplace~").unwrap();
+        assert!(out.hits[0].score > out.hits[1].score);
     }
 
     #[test]

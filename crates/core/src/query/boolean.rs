@@ -8,11 +8,12 @@
 //!
 //! Un mot qui disparaît à l'analyse (mot vide) n'impose aucune contrainte :
 //! `le AND fourier` équivaut à `fourier`.
+//!
+//! Les feuilles (mots, phrases) ont déjà été résolues par [`super::plan`] :
+//! l'évaluation ne fait plus que combiner des listes.
 
-use super::parser::Query;
-use crate::analysis::analyze_query_word;
+use super::plan::{Leaf, Node};
 use crate::index::{DocId, IndexRead};
-use crate::store::StoreError;
 
 /// Résultat de l'évaluation d'un nœud.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,13 +85,15 @@ fn all_docs(index: &impl IndexRead) -> Vec<DocId> {
     (0..index.doc_count()).collect()
 }
 
-pub fn evaluate(index: &impl IndexRead, query: &Query) -> Result<Eval, StoreError> {
-    Ok(match query {
-        Query::Word(raw) => word(index, raw)?,
-        Query::Or(items) => {
+/// Évalue l'arbre d'une requête déjà résolue ([`super::plan`]).
+pub fn evaluate(index: &impl IndexRead, node: &Node, leaves: &[Leaf]) -> Eval {
+    match node {
+        Node::Empty => Eval::Unconstrained,
+        Node::Leaf(i) => Eval::Docs(leaves[*i].docs().to_vec()),
+        Node::Or(items) => {
             let mut acc: Option<Vec<DocId>> = None;
             for item in items {
-                if let Eval::Docs(docs) = evaluate(index, item)? {
+                if let Eval::Docs(docs) = evaluate(index, item, leaves) {
                     acc = Some(match acc {
                         None => docs,
                         Some(prev) => union(&prev, &docs),
@@ -99,19 +102,19 @@ pub fn evaluate(index: &impl IndexRead, query: &Query) -> Result<Eval, StoreErro
             }
             acc.map_or(Eval::Unconstrained, Eval::Docs)
         }
-        Query::And(items) => {
+        Node::And(items) => {
             // Les négations directes deviennent des différences.
             let mut positives = Vec::new();
             let mut negatives = Vec::new();
             for item in items {
                 match item {
-                    Query::Not(inner) => {
-                        if let Eval::Docs(docs) = evaluate(index, inner)? {
+                    Node::Not(inner) => {
+                        if let Eval::Docs(docs) = evaluate(index, inner, leaves) {
                             negatives.push(docs);
                         }
                     }
                     other => {
-                        if let Eval::Docs(docs) = evaluate(index, other)? {
+                        if let Eval::Docs(docs) = evaluate(index, other, leaves) {
                             positives.push(docs);
                         }
                     }
@@ -130,28 +133,11 @@ pub fn evaluate(index: &impl IndexRead, query: &Query) -> Result<Eval, StoreErro
                 }
             }
         }
-        Query::Not(inner) => match evaluate(index, inner)? {
+        Node::Not(inner) => match evaluate(index, inner, leaves) {
             Eval::Unconstrained => Eval::Unconstrained,
             Eval::Docs(docs) => Eval::Docs(difference(&all_docs(index), &docs)),
         },
-    })
-}
-
-/// Un mot de requête : ET entre ses tokens, OU entre les termes qui
-/// correspondent à chaque token (racines candidates, forme sans accents).
-fn word(index: &impl IndexRead, raw: &str) -> Result<Eval, StoreError> {
-    let mut acc: Option<Vec<DocId>> = None;
-    for token in analyze_query_word(raw) {
-        let mut docs = Vec::new();
-        for id in index.resolve(&token)? {
-            docs = union(&docs, &index.doc_ids(id)?);
-        }
-        acc = Some(match acc {
-            None => docs,
-            Some(prev) => intersect(&prev, &docs),
-        });
     }
-    Ok(acc.map_or(Eval::Unconstrained, Eval::Docs))
 }
 
 #[cfg(test)]

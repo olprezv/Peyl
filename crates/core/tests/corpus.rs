@@ -39,6 +39,53 @@ fn one(path: &str, location: Location) -> Vec<(String, Option<Location>)> {
     vec![(path.to_string(), Some(location))]
 }
 
+/// Chemins des résultats, dans l'ordre du classement.
+fn ranked(report: &BuildReport, query: &str) -> Vec<String> {
+    let root = corpus_dir();
+    search(&report.index, query)
+        .expect("requête valide")
+        .hits
+        .into_iter()
+        .map(|h| {
+            let path = report
+                .index
+                .doc(h.doc)
+                .path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_owned();
+            path.to_string_lossy().replace('\\', "/")
+        })
+        .collect()
+}
+
+#[test]
+fn jalon3_phrase_classement_fautes() {
+    let r = build(&BuildOptions::default());
+    // Phrase exacte, localisée à la ligne de la phrase.
+    assert_eq!(
+        find(&r, "\"transformée de Fourier\""),
+        one("notes/fourier_utf16.txt", Location::Line(1))
+    );
+    assert_eq!(
+        find(&r, "\"théorème de Pythagore\""),
+        one("notes/ancien_windows1252.txt", Location::Line(2))
+    );
+    // Les mots présents mais pas dans cet ordre ne forment pas la phrase.
+    assert!(find(&r, "\"fusion tri\"").is_empty());
+    // Fautes de frappe : mot absent du vocabulaire, cherché de façon approchée.
+    assert_eq!(
+        find(&r, "echantillonage"),
+        one("cours/signal.pdf", Location::Page(3))
+    );
+    assert_eq!(
+        find(&r, "fourrier"),
+        one("notes/fourier_utf16.txt", Location::Line(1))
+    );
+    // Classement : « tri » apparaît surtout dans les notes d'algorithmes.
+    assert_eq!(ranked(&r, "tri OR fourier")[0], "notes/algorithmes.md");
+}
+
 #[test]
 fn pdf_localise_la_bonne_page() {
     let r = build(&BuildOptions::default());

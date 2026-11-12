@@ -4,12 +4,16 @@
 //! or    := and ( "OR" and )*
 //! and   := unary ( "AND"? unary )*      ET implicite entre deux termes
 //! unary := ( "NOT" | "-" ) unary | atom
-//! atom  := MOT | "(" or ")"
+//! atom  := MOT | MOT~ | "\"" PHRASE "\"" | "(" or ")"
 //! ```
 //!
 //! Précédence : `NOT` > `AND` > `OR`. Les opérateurs ne sont reconnus qu'en
-//! majuscules : « and » en minuscules reste un mot. Les guillemets sont
-//! ignorés pour l'instant (la phrase exacte arrive au jalon 3).
+//! majuscules : « and » en minuscules reste un mot.
+//!
+//! - `"théorème de Pythagore"` : phrase exacte. Un guillemet non fermé
+//!   englobe la fin de la requête.
+//! - `fourier~` : force la recherche approchée, même si le mot existe. (Un mot
+//!   absent du vocabulaire est cherché de façon approchée automatiquement.)
 
 use std::fmt;
 
@@ -17,6 +21,10 @@ use std::fmt;
 pub enum Query {
     /// Un mot tel que tapé (il sera analysé à l'évaluation).
     Word(String),
+    /// Un mot suivi de `~` : recherche approchée forcée.
+    Fuzzy(String),
+    /// Le texte d'une phrase entre guillemets, tel que tapé.
+    Phrase(String),
     And(Vec<Query>),
     Or(Vec<Query>),
     Not(Box<Query>),
@@ -48,6 +56,8 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Word(String),
+    Fuzzy(String),
+    Phrase(String),
     And,
     Or,
     Not,
@@ -72,10 +82,25 @@ fn lex(input: &str) -> Vec<Tok> {
                 chars.next();
                 toks.push(Tok::RParen);
             }
+            '"' => {
+                chars.next();
+                let mut phrase = String::new();
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    phrase.push(c);
+                }
+                toks.push(Tok::Phrase(phrase));
+            }
             '-' => {
                 chars.next();
-                // « -mot » ou « -( » : négation. Un tiret isolé est ignoré.
-                if chars.peek().is_some_and(|&n| is_word_char(n) || n == '(') {
+                // « -mot », « -( » ou « -"phrase" » : négation. Un tiret isolé
+                // est ignoré.
+                if chars
+                    .peek()
+                    .is_some_and(|&n| is_word_char(n) || n == '(' || n == '"')
+                {
                     toks.push(Tok::Not);
                 }
             }
@@ -95,7 +120,11 @@ fn lex(input: &str) -> Vec<Tok> {
                     "AND" => Tok::And,
                     "OR" => Tok::Or,
                     "NOT" => Tok::Not,
-                    _ => Tok::Word(word),
+                    _ => match word.trim_end_matches('~') {
+                        stripped if stripped.len() == word.len() => Tok::Word(word),
+                        "" => continue, // un « ~ » isolé est ignoré
+                        stripped => Tok::Fuzzy(stripped.to_string()),
+                    },
                 });
             }
         }
@@ -176,6 +205,8 @@ impl Parser {
     fn atom(&mut self) -> Result<Query, ParseError> {
         match self.bump() {
             Some(Tok::Word(w)) => Ok(Query::Word(w)),
+            Some(Tok::Fuzzy(w)) => Ok(Query::Fuzzy(w)),
+            Some(Tok::Phrase(p)) => Ok(Query::Phrase(p)),
             Some(Tok::LParen) => {
                 let inner = self.or()?;
                 match self.bump() {
@@ -246,8 +277,35 @@ mod tests {
     }
 
     #[test]
-    fn guillemets_ignores() {
-        assert_eq!(parse("\"série de Fourier\""), parse("série de Fourier"));
+    fn phrases() {
+        let phrase = |s: &str| Query::Phrase(s.into());
+        assert_eq!(parse("\"série de Fourier\""), Ok(phrase("série de Fourier")));
+        assert_eq!(
+            parse("cours \"série de Fourier\" -\"brouillon v2\""),
+            Ok(Query::And(vec![
+                w("cours"),
+                phrase("série de Fourier"),
+                not(phrase("brouillon v2"))
+            ]))
+        );
+        // Opérateurs et parenthèses n'ont pas de sens dans une phrase.
+        assert_eq!(parse("\"a OR (b)\""), Ok(phrase("a OR (b)")));
+        // Guillemet non fermé : la phrase va jusqu'au bout.
+        assert_eq!(
+            parse("x \"fin de"),
+            Ok(Query::And(vec![w("x"), phrase("fin de")]))
+        );
+        assert_eq!(parse("\"\""), Ok(phrase("")));
+    }
+
+    #[test]
+    fn tilde_force_l_approche() {
+        assert_eq!(parse("fourier~"), Ok(Query::Fuzzy("fourier".into())));
+        assert_eq!(
+            parse("laplace~~ OR x"),
+            Ok(Query::Or(vec![Query::Fuzzy("laplace".into()), w("x")]))
+        );
+        assert_eq!(parse("a ~"), Ok(w("a")));
     }
 
     #[test]
