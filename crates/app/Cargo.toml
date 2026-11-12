@@ -1,0 +1,29 @@
+[package]
+name = "indexfiles-app"
+version = "0.1.0"
+edition = "2024"
+description = "IndexFiles : fenêtre de recherche type Spotlight (jalon 6)"
+
+[[bin]]
+# Pas « indexfiles » : ce nom est celui du CLI, dans le même dossier target.
+name = "indexfiles-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+indexfiles-core = { version = "0.1.0", path = "../core" }
+# Interface : fenêtre WebView2, icône de la zone de notification.
+tauri = { version = "2", features = ["tray-icon"] }
+# Raccourci clavier global (RegisterHotKey).
+tauri-plugin-global-shortcut = "2"
+# Une seule instance : relancer l'application montre la fenêtre existante.
+tauri-plugin-single-instance = "2"
+# Boîte de dialogue native « choisir un dossier ».
+tauri-plugin-dialog = "2"
+# Lancement au démarrage de Windows (clé « Run » du registre), sur demande.
+tauri-plugin-autostart = "2"
+# Déjà utilisées par Tauri : réglages en JSON, réponses aux commandes.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

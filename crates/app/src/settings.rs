@@ -1,0 +1,194 @@
+//! Réglages de l'application, dans `<dossier de données>/settings.json`.
+//!
+//! Le dossier de données est `%LOCALAPPDATA%\IndexFiles` (celui du CLI : les
+//! deux partagent le même index), ou celui de la variable
+//! `INDEXFILES_DATA_DIR`, pour les essais : ne jamais toucher à l'index réel
+//! de l'utilisateur pendant le développement.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Variable d'environnement qui remplace le dossier de données.
+pub const DATA_DIR_VAR: &str = "INDEXFILES_DATA_DIR";
+
+/// Raccourci par défaut. Pas de Ctrl+Alt : sur un clavier français, c'est
+/// AltGr, qui sert à taper `@`, `#`, `{`…
+pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+Space";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// Le dossier indexé (un seul par index, comme le CLI).
+    pub root: Option<PathBuf>,
+    /// OCR des images et des PDF scannés (désactivé par défaut).
+    pub ocr: bool,
+    /// `tesseract.exe`, s'il n'est pas trouvé tout seul.
+    pub tesseract: Option<PathBuf>,
+    /// Motifs d'exclusion, en plus de ceux par défaut (`node_modules`…).
+    pub excludes: Vec<String>,
+    /// Raccourci global qui ouvre la fenêtre.
+    pub shortcut: String,
+    /// Lancement au démarrage de Windows.
+    pub autostart: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            root: None,
+            ocr: false,
+            tesseract: None,
+            excludes: Vec::new(),
+            shortcut: DEFAULT_SHORTCUT.to_string(),
+            autostart: false,
+        }
+    }
+}
+
+/// Où l'application range ses fichiers.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub data: PathBuf,
+}
+
+impl Paths {
+    /// `INDEXFILES_DATA_DIR`, sinon `%LOCALAPPDATA%\IndexFiles`.
+    pub fn from_env() -> Paths {
+        let data = std::env::var_os(DATA_DIR_VAR)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let index = indexfiles_core::store::default_index_dir();
+                index.parent().map_or(index.clone(), Path::to_path_buf)
+            });
+        Paths { data }
+    }
+
+    pub fn index(&self) -> PathBuf {
+        self.data.join("index")
+    }
+
+    pub fn settings(&self) -> PathBuf {
+        self.data.join("settings.json")
+    }
+}
+
+impl Settings {
+    /// Lit les réglages. Un fichier absent donne les réglages par défaut ; un
+    /// fichier abîmé aussi, avec la raison (il sera réécrit au prochain
+    /// enregistrement, après avoir été gardé sous `settings.json.bak`).
+    pub fn load(path: &Path) -> (Settings, Option<String>) {
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(settings) => (settings.normalized(), None),
+                Err(e) => {
+                    let _ = fs::copy(path, path.with_extension("json.bak"));
+                    (
+                        Settings::default(),
+                        Some(format!("réglages illisibles ({e}) : valeurs par défaut")),
+                    )
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), None),
+            Err(e) => (Settings::default(), Some(format!("réglages illisibles ({e})"))),
+        }
+    }
+
+    /// Enregistre, de façon atomique (fichier temporaire puis renommage).
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, path)
+    }
+
+    /// Valeurs vides remplacées par les valeurs par défaut.
+    fn normalized(mut self) -> Settings {
+        if self.shortcut.trim().is_empty() {
+            self.shortcut = DEFAULT_SHORTCUT.to_string();
+        }
+        self.excludes.retain(|e| !e.trim().is_empty());
+        self
+    }
+
+    /// Vrai si passer de `self` à `other` demande de rouvrir l'index (et donc,
+    /// pour un autre dossier ou une autre option OCR, de le reconstruire).
+    pub fn index_changes(&self, other: &Settings) -> bool {
+        self.root != other.root
+            || self.ocr != other.ocr
+            || self.tesseract != other.tesseract
+            || self.excludes != other.excludes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("indexfiles-app-tests").join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn absent_donne_les_valeurs_par_defaut() {
+        let dir = scratch("absent");
+        let (s, warning) = Settings::load(&dir.join("settings.json"));
+        assert_eq!(s, Settings::default());
+        assert!(warning.is_none());
+        assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
+        assert!(!s.ocr && !s.autostart);
+    }
+
+    #[test]
+    fn aller_retour_et_champs_manquants() {
+        let dir = scratch("aller-retour");
+        let path = dir.join("settings.json");
+        let s = Settings {
+            root: Some(PathBuf::from(r"D:\Cours")),
+            ocr: true,
+            excludes: vec!["*.log".into()],
+            ..Settings::default()
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).0, s);
+        // Un fichier d'une version précédente, sans certains champs.
+        fs::write(&path, r#"{"root": "D:\\Cours", "shortcut": ""}"#).unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert!(warning.is_none());
+        assert_eq!(s.root, Some(PathBuf::from(r"D:\Cours")));
+        assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn fichier_abime_garde_en_bak() {
+        let dir = scratch("abime");
+        let path = dir.join("settings.json");
+        fs::write(&path, b"{ pas du json").unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert_eq!(s, Settings::default());
+        assert!(warning.unwrap().contains("illisibles"));
+        assert_eq!(fs::read(dir.join("settings.json.bak")).unwrap(), b"{ pas du json");
+    }
+
+    #[test]
+    fn ce_qui_rouvre_l_index() {
+        let a = Settings::default();
+        let mut b = a.clone();
+        b.shortcut = "Alt+Space".into();
+        b.autostart = true;
+        assert!(
+            !a.index_changes(&b),
+            "raccourci et démarrage : pas d'effet sur l'index"
+        );
+        b.ocr = true;
+        assert!(a.index_changes(&b));
+    }
+}

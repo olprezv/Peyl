@@ -6,3 +6,4 @@ tests/fixtures/** -text
 *.pptx binary
 *.png binary
 *.jpg binary
+*.ico binary

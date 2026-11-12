@@ -1,0 +1,882 @@
+//! Le moteur de l'application : l'index, la surveillance, la recherche et les
+//! extraits. **Aucune dépendance à Tauri** : tout se teste avec `cargo test`,
+//! et une autre interface (l'explorateur de fichiers prévu) pourra s'en
+//! servir telle quelle.
+//!
+//! Trois modes :
+//! - **écrivain** : l'application tient le verrou de l'index ; un thread en
+//!   arrière-plan (`watch::run`) le tient à jour, la recherche lit les
+//!   instantanés (`Index::snapshot`) sans jamais attendre ;
+//! - **lecture seule** : un autre programme écrit déjà (un `indexfiles
+//!   watch`, `StoreError::Locked`), ou l'écriture est impossible ; on
+//!   cherche dans un `DiskIndex`, relu quand son `MANIFEST` change ;
+//! - **sans dossier** : premier lancement, rien n'est encore choisi.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+use indexfiles_core::extract::ExtractOptions;
+use indexfiles_core::extract::ocr::{self, Ocr};
+use indexfiles_core::index::FileStamp;
+use indexfiles_core::location::Location;
+use indexfiles_core::snippet::{self, Fragment, SnippetError, Tokenized};
+use indexfiles_core::store::Rebuild;
+use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
+use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, search};
+use serde::Serialize;
+
+use crate::settings::Settings;
+
+/// Au plus ce nombre de résultats envoyés à l'interface.
+pub const MAX_HITS: usize = 50;
+/// Taille totale des documents relus gardés pour les extraits.
+const CACHE_BYTES: usize = 32 << 20;
+/// Au plus ce nombre de documents relus gardés.
+const CACHE_DOCS: usize = 32;
+/// Délai laissé au thread de surveillance pour s'arrêter.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    /// Aucun dossier choisi.
+    NoFolder,
+    /// Première passe en cours (réconciliation de départ).
+    Indexing,
+    /// À jour, et surveillé.
+    Watching,
+    /// Recherche seule : un autre programme écrit l'index.
+    ReadOnly,
+    /// Quelque chose empêche de tenir l'index à jour.
+    Error,
+}
+
+/// L'état affiché par l'interface.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub phase: Phase,
+    pub root: Option<String>,
+    pub docs: u32,
+    pub generation: u64,
+    pub ocr: bool,
+    /// Dernière activité, ou la raison d'une erreur.
+    pub message: Option<String>,
+}
+
+/// Appelée à chaque changement d'état (depuis n'importe quel thread).
+pub type Notify = Arc<dyn Fn(&Status) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitView {
+    /// Identifiant du document dans l'instantané de cette recherche.
+    pub doc: u32,
+    pub path: String,
+    pub name: String,
+    /// Le dossier, relatif au dossier indexé.
+    pub folder: String,
+    /// `pdf`, `docx`, `pptx`, `md`, `txt`, `py`… (extension en minuscules).
+    pub ext: String,
+    /// « page 3 », « ligne 12 »…
+    pub location: Option<String>,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionView {
+    pub word: String,
+    pub suggestions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    /// Numéro de la requête, renvoyé tel quel : l'interface ignore les
+    /// réponses arrivées après une requête plus récente.
+    pub seq: u64,
+    pub hits: Vec<HitView>,
+    /// Nombre total de résultats (au-delà des `MAX_HITS` envoyés).
+    pub total: usize,
+    pub corrections: Vec<CorrectionView>,
+    pub only_stopwords: bool,
+    pub micros: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FragmentView {
+    pub text: String,
+    pub hl: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetView {
+    pub doc: u32,
+    pub fragments: Vec<FragmentView>,
+    pub cut_before: bool,
+    pub cut_after: bool,
+    /// Pourquoi il n'y a pas d'extrait (fichier modifié, illisible…).
+    pub note: Option<String>,
+}
+
+enum Backend {
+    None,
+    Writer {
+        index: Arc<Index>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    },
+    ReadOnly {
+        disk: Arc<DiskIndex>,
+        /// Date du `MANIFEST` lu : s'il change, on relit.
+        manifest: Option<SystemTime>,
+        /// Un autre programme tient le verrou : on réessaiera de le prendre.
+        locked: bool,
+    },
+}
+
+/// L'état partagé avec le thread de surveillance.
+struct Shared {
+    phase: Mutex<(Phase, Option<String>)>,
+    notify: Notify,
+}
+
+impl Shared {
+    fn set(
+        &self,
+        phase: Phase,
+        message: Option<String>,
+        snapshot: Option<&DiskIndex>,
+        ocr: bool,
+        root: Option<&Path>,
+    ) {
+        *lock(&self.phase) = (phase, message.clone());
+        (self.notify)(&Status {
+            phase,
+            root: root.map(|r| r.display().to_string()),
+            docs: snapshot.map_or(0, IndexRead::doc_count),
+            generation: snapshot.map_or(0, DiskIndex::generation),
+            ocr,
+            message,
+        });
+    }
+}
+
+/// La dernière recherche : ses identifiants de documents ne valent que dans
+/// son instantané.
+struct LastSearch {
+    seq: u64,
+    query: String,
+    snapshot: Arc<DiskIndex>,
+}
+
+/// Documents relus récemment, pour ne pas relire un PDF à chaque frappe.
+#[derive(Default)]
+struct DocCache {
+    entries: VecDeque<(PathBuf, FileStamp, Arc<Tokenized>)>,
+    bytes: usize,
+}
+
+impl DocCache {
+    fn get(&mut self, path: &Path, stamp: FileStamp) -> Option<Arc<Tokenized>> {
+        let i = self
+            .entries
+            .iter()
+            .position(|(p, s, _)| p == path && *s == stamp)?;
+        let entry = self.entries.remove(i)?;
+        let doc = entry.2.clone();
+        self.entries.push_back(entry);
+        Some(doc)
+    }
+
+    fn put(&mut self, path: PathBuf, stamp: FileStamp, doc: Arc<Tokenized>) {
+        if doc.text_len() > CACHE_BYTES / 2 {
+            return;
+        }
+        self.bytes += doc.text_len();
+        self.entries.push_back((path, stamp, doc));
+        while self.bytes > CACHE_BYTES || self.entries.len() > CACHE_DOCS {
+            let Some((_, _, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= old.text_len();
+        }
+    }
+}
+
+pub struct Engine {
+    index_dir: PathBuf,
+    backend: Mutex<Backend>,
+    shared: Arc<Shared>,
+    /// Réglages de l'index ouvert.
+    config: Mutex<Settings>,
+    /// Langues de l'OCR qui a indexé (clé du cache OCR), si l'index a l'OCR.
+    ocr_languages: Mutex<Option<String>>,
+    last: Mutex<Option<LastSearch>>,
+    cache: Mutex<DocCache>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Un thread qui a paniqué ne doit pas tout bloquer : l'état reste lisible.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Engine {
+    pub fn new(index_dir: PathBuf, notify: Notify) -> Engine {
+        Engine {
+            index_dir,
+            backend: Mutex::new(Backend::None),
+            shared: Arc::new(Shared {
+                phase: Mutex::new((Phase::NoFolder, None)),
+                notify,
+            }),
+            config: Mutex::new(Settings::default()),
+            ocr_languages: Mutex::new(None),
+            last: Mutex::new(None),
+            cache: Mutex::new(DocCache::default()),
+        }
+    }
+
+    /// Le dossier et l'option OCR d'un index déjà présent : au premier
+    /// lancement, l'application reprend l'index du CLI au lieu de le
+    /// reconstruire.
+    pub fn existing_index(index_dir: &Path) -> Option<(PathBuf, bool)> {
+        DiskIndex::open(index_dir)
+            .ok()
+            .map(|disk| (disk.root().to_path_buf(), disk.ocr()))
+    }
+
+    /// (Ré)ouvre l'index selon `settings`. Un changement de dossier ou
+    /// d'option OCR reconstruit l'index : l'appelant ne le fait que sur
+    /// demande explicite.
+    pub fn configure(&self, settings: &Settings) {
+        self.shutdown();
+        *lock(&self.config) = settings.clone();
+        *lock(&self.last) = None;
+        let backend = match &settings.root {
+            None => {
+                self.shared.set(Phase::NoFolder, None, None, settings.ocr, None);
+                Backend::None
+            }
+            Some(root) => self.open(root, settings),
+        };
+        *lock(&self.backend) = backend;
+    }
+
+    fn open(&self, root: &Path, settings: &Settings) -> Backend {
+        let root = match normalize_root(root) {
+            Ok(root) => root,
+            Err(why) => return self.read_only_or_error(why, settings, false),
+        };
+        // L'OCR est préparé avant d'ouvrir l'index : sans Tesseract, un index
+        // avec OCR serait réconcilié sans lui (images retirées). On reste
+        // alors en lecture seule.
+        let engine = if settings.ocr {
+            let found = ocr::locate(settings.tesseract.as_deref()).ok_or(ocr::OcrError::NotFound);
+            match found.and_then(|exe| Ocr::new(exe, Some(self.index_dir.join("ocr-cache")))) {
+                Ok(engine) => {
+                    *lock(&self.ocr_languages) = Some(engine.languages().to_string());
+                    Some(engine)
+                }
+                Err(e) => return self.read_only_or_error(format!("OCR indisponible : {e}"), settings, false),
+            }
+        } else {
+            *lock(&self.ocr_languages) = None;
+            None
+        };
+        let index = match Index::open(&self.index_dir, &root, settings.ocr) {
+            Ok(index) => Arc::new(index),
+            Err(StoreError::Locked(_)) => {
+                return self.read_only_or_error(
+                    "un autre indexeur (« indexfiles watch » ?) tient l'index : recherche seule".into(),
+                    settings,
+                    true,
+                );
+            }
+            Err(e) => return self.read_only_or_error(e.to_string(), settings, false),
+        };
+        let message = match index.rebuild_reason() {
+            Some(Rebuild::OtherRoot(previous)) => Some(format!(
+                "nouveau dossier (l'index de « {} » est remplacé) : reconstruction",
+                previous.display()
+            )),
+            Some(Rebuild::OcrChanged) => Some("option OCR changée : reconstruction".into()),
+            Some(Rebuild::Unreadable(why)) => Some(format!("index illisible ({why}) : reconstruction")),
+            Some(Rebuild::Obsolete(why)) => {
+                Some(format!("index d'une version précédente ({why}) : reconstruction"))
+            }
+            Some(Rebuild::Requested) | None => None,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut options = BuildOptions::default();
+        options.excludes.extend(settings.excludes.iter().cloned());
+        options.ocr = engine;
+        options.cancel = Some(stop.clone());
+        let thread = spawn_watch(index.clone(), options, stop.clone(), self.shared.clone(), message);
+        Backend::Writer { index, stop, thread }
+    }
+
+    /// Repli : chercher dans l'index existant, s'il y en a un.
+    fn read_only_or_error(&self, why: String, settings: &Settings, locked: bool) -> Backend {
+        match DiskIndex::open(&self.index_dir) {
+            Ok(disk) => {
+                if disk.ocr() && lock(&self.ocr_languages).is_none() {
+                    // Pour relire le cache OCR des extraits : les langues font
+                    // partie de la clé. Sans Tesseract, « fra+eng » (le cas
+                    // habituel) ; une autre valeur donnera des extraits absents.
+                    let languages = ocr::locate(settings.tesseract.as_deref())
+                        .and_then(|exe| Ocr::new(exe, None).ok())
+                        .map_or_else(|| "fra+eng".to_string(), |o| o.languages().to_string());
+                    *lock(&self.ocr_languages) = Some(languages);
+                }
+                let disk = Arc::new(disk);
+                self.shared.set(
+                    Phase::ReadOnly,
+                    Some(why),
+                    Some(&disk),
+                    disk.ocr(),
+                    Some(disk.root()),
+                );
+                Backend::ReadOnly {
+                    manifest: manifest_time(&self.index_dir),
+                    locked,
+                    disk,
+                }
+            }
+            Err(e) => {
+                let why = match e {
+                    StoreError::NotFound(_) => why,
+                    e => format!("{why} ; index illisible : {e}"),
+                };
+                self.shared.set(
+                    Phase::Error,
+                    Some(why),
+                    None,
+                    settings.ocr,
+                    settings.root.as_deref(),
+                );
+                Backend::None
+            }
+        }
+    }
+
+    /// Arrête la surveillance et libère le verrou de l'index. Une longue
+    /// passe est interrompue entre deux fichiers ; au-delà de quelques
+    /// secondes (un gros PDF, une image passée à l'OCR), on n'attend plus :
+    /// le thread finira seul, et l'index reste cohérent quoi qu'il arrive.
+    pub fn shutdown(&self) {
+        let backend = std::mem::replace(&mut *lock(&self.backend), Backend::None);
+        if let Backend::Writer { stop, thread, index } = backend {
+            stop.store(true, Ordering::SeqCst);
+            drop(index);
+            if let Some(thread) = thread {
+                let deadline = Instant::now() + STOP_TIMEOUT;
+                while !thread.is_finished() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if thread.is_finished() {
+                    let _ = thread.join();
+                }
+            }
+        }
+    }
+
+    /// L'instantané courant ; en lecture seule, relu si le `MANIFEST` a changé.
+    fn snapshot(&self) -> Option<Arc<DiskIndex>> {
+        let mut backend = lock(&self.backend);
+        match &mut *backend {
+            Backend::None => None,
+            Backend::Writer { index, .. } => Some(index.snapshot()),
+            Backend::ReadOnly { disk, manifest, .. } => {
+                let now = manifest_time(&self.index_dir);
+                if now != *manifest
+                    && let Ok(fresh) = DiskIndex::open(&self.index_dir)
+                {
+                    *disk = Arc::new(fresh);
+                    *manifest = now;
+                }
+                Some(disk.clone())
+            }
+        }
+    }
+
+    /// En lecture seule parce qu'un autre programme écrivait : réessaie de
+    /// prendre la main (appelé quand la fenêtre s'ouvre).
+    pub fn retry_writer(&self) {
+        let locked = matches!(*lock(&self.backend), Backend::ReadOnly { locked: true, .. });
+        if locked {
+            let settings = lock(&self.config).clone();
+            self.configure(&settings);
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        let (phase, message) = lock(&self.shared.phase).clone();
+        let snapshot = self.snapshot();
+        let config = lock(&self.config);
+        Status {
+            phase,
+            root: snapshot
+                .as_ref()
+                .map(|s| s.root().display().to_string())
+                .or_else(|| config.root.as_ref().map(|r| r.display().to_string())),
+            docs: snapshot.as_ref().map_or(0, |s| s.doc_count()),
+            generation: snapshot.as_ref().map_or(0, |s| s.generation()),
+            ocr: snapshot.as_ref().map_or(config.ocr, |s| s.ocr()),
+            message,
+        }
+    }
+
+    pub fn search(&self, seq: u64, query: &str) -> SearchResponse {
+        let mut response = SearchResponse {
+            seq,
+            hits: Vec::new(),
+            total: 0,
+            corrections: Vec::new(),
+            only_stopwords: false,
+            micros: 0,
+            error: None,
+        };
+        let query = query.trim();
+        if query.is_empty() {
+            return response;
+        }
+        let Some(snapshot) = self.snapshot() else {
+            response.error = Some("aucun index : choisis d'abord un dossier".into());
+            return response;
+        };
+        let start = Instant::now();
+        match search(&*snapshot, query) {
+            Ok(outcome) => {
+                response.total = outcome.hits.len();
+                response.only_stopwords = outcome.only_stopwords;
+                response.corrections = outcome
+                    .corrections
+                    .into_iter()
+                    .map(|c| CorrectionView {
+                        word: c.word,
+                        suggestions: c.suggestions,
+                    })
+                    .collect();
+                let root = snapshot.root();
+                response.hits = outcome
+                    .hits
+                    .iter()
+                    .take(MAX_HITS)
+                    .map(|hit| hit_view(&snapshot, root, hit.doc, hit.score, hit.location))
+                    .collect();
+            }
+            Err(e) => response.error = Some(e.to_string()),
+        }
+        response.micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        *lock(&self.last) = Some(LastSearch {
+            seq,
+            query: query.to_string(),
+            snapshot,
+        });
+        response
+    }
+
+    /// Les extraits des documents `docs` de la recherche `seq`. Vide si une
+    /// recherche plus récente a eu lieu entre-temps (l'interface ne les
+    /// afficherait pas).
+    pub fn snippets(&self, seq: u64, docs: &[u32]) -> Vec<SnippetView> {
+        let (query, snapshot) = match &*lock(&self.last) {
+            Some(last) if last.seq == seq => (last.query.clone(), last.snapshot.clone()),
+            _ => return Vec::new(),
+        };
+        let docs: Vec<u32> = docs
+            .iter()
+            .copied()
+            .filter(|&d| d < snapshot.doc_count())
+            .collect();
+        let ranges = match snippet::sorted_highlights(&*snapshot, &query, &docs) {
+            Ok(ranges) => ranges,
+            Err(_) => return Vec::new(),
+        };
+        let reader = lock(&self.ocr_languages)
+            .clone()
+            .filter(|_| snapshot.ocr())
+            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+        let options = ExtractOptions {
+            ocr: reader.as_ref(),
+            ..ExtractOptions::default()
+        };
+        docs.iter()
+            .zip(ranges)
+            .map(|(&doc, ranges)| {
+                let result = if ranges.is_empty() {
+                    Err(SnippetError::NoMatch)
+                } else {
+                    self.load(&snapshot, doc, &options)
+                        .and_then(|t| t.snippet(&ranges).ok_or(SnippetError::NoMatch))
+                };
+                match result {
+                    Ok(s) => SnippetView {
+                        doc,
+                        fragments: s.fragments.into_iter().map(fragment_view).collect(),
+                        cut_before: s.cut_before,
+                        cut_after: s.cut_after,
+                        note: None,
+                    },
+                    Err(e) => SnippetView {
+                        doc,
+                        fragments: Vec::new(),
+                        cut_before: false,
+                        cut_after: false,
+                        note: match e {
+                            SnippetError::NoMatch => None,
+                            e => Some(e.to_string()),
+                        },
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn load(
+        &self,
+        snapshot: &DiskIndex,
+        doc: u32,
+        options: &ExtractOptions<'_>,
+    ) -> Result<Arc<Tokenized>, SnippetError> {
+        let meta = snapshot.doc(doc);
+        let cached = lock(&self.cache).get(&meta.path, meta.stamp);
+        if let Some(cached) = cached {
+            // Le fichier a pu changer depuis (le watcher n'est pas encore passé).
+            let current = std::fs::metadata(&meta.path).map(|m| FileStamp::from_metadata(&m));
+            if current.ok() == Some(meta.stamp) {
+                return Ok(cached);
+            }
+            return Err(SnippetError::Changed);
+        }
+        let loaded = Arc::new(snippet::load(meta, options)?);
+        lock(&self.cache).put(meta.path.clone(), meta.stamp, loaded.clone());
+        Ok(loaded)
+    }
+
+    /// Vrai si `path` est un document de l'index courant (on n'ouvre rien
+    /// d'autre depuis l'interface).
+    pub fn is_indexed(&self, path: &Path) -> bool {
+        self.snapshot().is_some_and(|s| s.docs().any(|d| d.path == path))
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn fragment_view(f: Fragment) -> FragmentView {
+    FragmentView {
+        text: f.text,
+        hl: f.highlight,
+    }
+}
+
+fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: Option<Location>) -> HitView {
+    let path = &snapshot.doc(doc).path;
+    let folder = path
+        .parent()
+        .and_then(|p| p.strip_prefix(root).ok())
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    HitView {
+        doc,
+        path: path.display().to_string(),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        folder,
+        ext: path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default(),
+        location: location.map(|l| l.to_string()),
+        score,
+    }
+}
+
+/// Chemin absolu, avec la casse réelle du disque (comme le CLI : `c:\cours`
+/// et `C:\Cours` désignent le même index).
+fn normalize_root(root: &Path) -> Result<PathBuf, String> {
+    if !root.is_dir() {
+        return Err(format!("dossier introuvable : {}", root.display()));
+    }
+    let root = std::path::absolute(root).map_err(|e| e.to_string())?;
+    let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
+    Ok(indexfiles_core::walk::disk_case(&drive, &root))
+}
+
+fn manifest_time(index_dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(index_dir.join("MANIFEST"))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// Le thread de surveillance, en arrière-plan (priorité CPU et disque basses
+/// pour lui seul : l'interface garde la priorité normale).
+fn spawn_watch(
+    index: Arc<Index>,
+    options: BuildOptions,
+    stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    first_message: Option<String>,
+) -> Option<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("indexfiles-watch".into())
+        .spawn(move || {
+            let _ = watch::background_thread();
+            let ocr = options.ocr.is_some();
+            let root = index.root();
+            let message = first_message.or_else(|| Some("indexation en cours…".into()));
+            shared.set(
+                Phase::Indexing,
+                message,
+                Some(&index.snapshot()),
+                ocr,
+                Some(&root),
+            );
+            let mut on_event = |event: WatchEvent| {
+                let message = describe(&event).or_else(|| lock(&shared.phase).1.clone());
+                let phase = match event {
+                    WatchEvent::Started(report) if report.interrupted => return,
+                    WatchEvent::Error(_) => lock(&shared.phase).0,
+                    _ => Phase::Watching,
+                };
+                shared.set(phase, message, Some(&index.snapshot()), ocr, Some(&root));
+            };
+            let result = watch::run(
+                index.clone(),
+                &options,
+                &WatchOptions::default(),
+                &stop,
+                &mut on_event,
+            );
+            if let Err(e) = result
+                && !stop.load(Ordering::SeqCst)
+            {
+                shared.set(
+                    Phase::Error,
+                    Some(format!("l'index n'est plus tenu à jour : {e}")),
+                    Some(&index.snapshot()),
+                    ocr,
+                    Some(&root),
+                );
+            }
+        })
+        .ok()
+}
+
+/// Une phrase pour la barre d'état.
+fn describe(event: &WatchEvent) -> Option<String> {
+    match event {
+        WatchEvent::Started(report) => Some(format!(
+            "à jour : {} ajouté(s), {} modifié(s), {} supprimé(s)",
+            report.added, report.modified, report.removed
+        )),
+        WatchEvent::Synced { report, .. } if report.changed() => Some(format!(
+            "mis à jour : +{} ~{} -{}",
+            report.added, report.modified, report.removed
+        )),
+        WatchEvent::Synced { .. } | WatchEvent::OcrPurged(_) => None,
+        WatchEvent::Merged(report) => Some(format!("{} segments fusionnés", report.inputs)),
+        WatchEvent::Error(why) => Some(why.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corpus() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/corpus")
+    }
+
+    /// Une copie de `corpus/notes` et un dossier d'index, à part.
+    fn workspace(name: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir()
+            .join("indexfiles-app-tests")
+            .join("engine")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        let work = base.join("notes");
+        std::fs::create_dir_all(&work).unwrap();
+        for entry in std::fs::read_dir(corpus().join("notes")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), work.join(entry.file_name())).unwrap();
+        }
+        (work, base.join("index"))
+    }
+
+    fn engine(index_dir: &Path) -> (Engine, Arc<Mutex<Vec<Phase>>>) {
+        let phases = Arc::new(Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        let notify: Notify = Arc::new(move |s: &Status| lock(&seen).push(s.phase));
+        (Engine::new(index_dir.to_path_buf(), notify), phases)
+    }
+
+    fn settings(root: &Path) -> Settings {
+        Settings {
+            root: Some(root.to_path_buf()),
+            ..Settings::default()
+        }
+    }
+
+    fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !condition() {
+            assert!(Instant::now() < deadline, "délai dépassé : {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn sans_dossier() {
+        let (_, dir) = workspace("sans-dossier");
+        let (engine, phases) = engine(&dir);
+        engine.configure(&Settings::default());
+        assert_eq!(engine.status().phase, Phase::NoFolder);
+        assert_eq!(lock(&phases).last(), Some(&Phase::NoFolder));
+        let r = engine.search(1, "pythagore");
+        assert!(r.hits.is_empty() && r.error.is_some());
+        assert!(
+            engine.search(2, "   ").error.is_none(),
+            "requête vide : pas d'erreur"
+        );
+    }
+
+    #[test]
+    fn recherche_extraits_et_ouverture() {
+        let (work, dir) = workspace("recherche");
+        let (engine, phases) = engine(&dir);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        assert_eq!(lock(&phases).first(), Some(&Phase::Indexing));
+
+        let r = engine.search(7, "pythagore");
+        assert_eq!(r.seq, 7);
+        assert_eq!(r.total, 1);
+        let hit = &r.hits[0];
+        assert_eq!(
+            (hit.name.as_str(), hit.ext.as_str()),
+            ("ancien_windows1252.txt", "txt")
+        );
+        assert_eq!(hit.location.as_deref(), Some("ligne 2"));
+        assert_eq!(hit.folder, "");
+
+        let s = engine.snippets(7, &[hit.doc]);
+        assert_eq!(s.len(), 1);
+        let marked: Vec<&str> = s[0]
+            .fragments
+            .iter()
+            .filter(|f| f.hl)
+            .map(|f| f.text.as_str())
+            .collect();
+        assert_eq!(marked, vec!["Pythagore"]);
+        assert!(s[0].note.is_none());
+        // Deuxième fois : depuis le cache, même résultat.
+        assert_eq!(
+            engine.snippets(7, &[hit.doc])[0].fragments.len(),
+            s[0].fragments.len()
+        );
+        // Une recherche plus récente rend les extraits de la précédente inutiles.
+        engine.search(8, "riemann");
+        assert!(engine.snippets(7, &[hit.doc]).is_empty());
+        // Identifiant hors de l'instantané : ignoré, pas de panique.
+        assert!(engine.snippets(8, &[9999]).is_empty());
+
+        assert!(engine.is_indexed(Path::new(&hit.path)));
+        assert!(!engine.is_indexed(&work.join("inconnu.txt")));
+        assert!(!engine.is_indexed(Path::new(r"C:\Windows\notepad.exe")));
+        engine.shutdown();
+    }
+
+    #[test]
+    fn mise_a_jour_en_direct() {
+        let (work, dir) = workspace("direct");
+        let (engine, _) = engine(&dir);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        std::fs::write(work.join("nouveau.txt"), "Le zébulon apparaît").unwrap();
+        wait_for("nouveau fichier trouvé", || {
+            engine.search(1, "zebulon").total == 1
+        });
+        std::fs::remove_file(work.join("nouveau.txt")).unwrap();
+        wait_for("fichier supprimé retiré", || {
+            engine.search(2, "zebulon").total == 0
+        });
+    }
+
+    #[test]
+    fn lecture_seule_puis_reprise_de_la_main() {
+        let (work, dir) = workspace("verrou");
+        let (first, _) = engine(&dir);
+        first.configure(&settings(&work));
+        wait_for("indexation", || first.status().phase == Phase::Watching);
+
+        // Un deuxième écrivain (comme l'application pendant un `indexfiles
+        // watch`) : recherche seule, mais recherche quand même.
+        let (second, _) = engine(&dir);
+        second.configure(&settings(&work));
+        let status = second.status();
+        assert_eq!(status.phase, Phase::ReadOnly);
+        assert!(status.message.unwrap().contains("autre indexeur"));
+        assert_eq!(second.search(1, "pythagore").total, 1);
+
+        // Le premier écrit : le second relit le MANIFEST quand il change.
+        std::fs::write(work.join("ajout.txt"), "Le théorème de Thalès").unwrap();
+        wait_for("ajout vu par l'écrivain", || {
+            first.search(1, "thales").total == 1
+        });
+        wait_for("ajout vu en lecture seule", || {
+            second.search(2, "thales").total == 1
+        });
+
+        // Le premier s'arrête : le second reprend la main à l'ouverture de la
+        // fenêtre.
+        first.shutdown();
+        second.retry_writer();
+        wait_for("écrivain", || second.status().phase == Phase::Watching);
+        assert_eq!(second.search(3, "thales").total, 1);
+    }
+
+    #[test]
+    fn dossier_disparu_garde_l_index_cherchable() {
+        let (work, dir) = workspace("disparu");
+        let (engine, _) = engine(&dir);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        engine.shutdown();
+        let moved = work.with_file_name("ailleurs");
+        std::fs::rename(&work, &moved).unwrap();
+        engine.configure(&settings(&work));
+        let status = engine.status();
+        assert_eq!(status.phase, Phase::ReadOnly);
+        assert!(status.message.unwrap().contains("introuvable"));
+        assert_eq!(engine.search(1, "pythagore").total, 1);
+    }
+
+    #[test]
+    fn premier_lancement_reprend_l_index_existant() {
+        let (work, dir) = workspace("existant");
+        assert_eq!(Engine::existing_index(&dir), None);
+        let (engine, _) = engine(&dir);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        engine.shutdown();
+        let (root, ocr) = Engine::existing_index(&dir).unwrap();
+        assert_eq!(root, normalize_root(&work).unwrap());
+        assert!(!ocr);
+    }
+}

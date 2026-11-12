@@ -8,3 +8,7 @@
 .idea/
 Thumbs.db
 desktop.ini
+# Interface (jalon 6) : dépendances npm, build Vite, schémas générés par Tauri
+/ui/node_modules/
+/ui/dist/
+/crates/app/gen/
