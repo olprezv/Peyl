@@ -218,6 +218,36 @@ impl<'a> Table<'a> {
         }
         Ok(())
     }
+
+    /// Un curseur sur toutes les entrées, dans l'ordre. Contrairement à
+    /// [`Self::for_each`], on peut faire avancer plusieurs curseurs à la fois :
+    /// c'est ce qu'il faut pour fusionner les vocabulaires de plusieurs
+    /// segments (jalon 5).
+    pub fn iter(&self) -> Result<Iter<'a>, StoreError> {
+        Ok(Iter {
+            entries: if self.count == 0 {
+                None
+            } else {
+                Some(self.entries_from(0)?)
+            },
+        })
+    }
+}
+
+/// Curseur public sur les entrées d'une table (voir [`Table::iter`]).
+pub struct Iter<'a> {
+    entries: Option<Entries<'a>>,
+}
+
+impl<'a> Iter<'a> {
+    /// L'entrée suivante : (ordinal, clé, charge utile). La clé n'est valable
+    /// que jusqu'à l'appel suivant (elle est reconstruite dans un tampon).
+    pub fn next_entry(&mut self) -> Result<Option<Entry<'_, 'a>>, StoreError> {
+        match &mut self.entries {
+            None => Ok(None),
+            Some(entries) => entries.next_entry(),
+        }
+    }
 }
 
 /// Décodage séquentiel des entrées. La clé courante est reconstruite dans un
@@ -312,6 +342,13 @@ mod tests {
                 .enumerate()
                 .all(|(i, (o, k))| *o as usize == i && *k == keys[i])
         );
+        // Le curseur public voit exactement la même chose.
+        let mut iter = t.iter().unwrap();
+        let mut again = Vec::new();
+        while let Some((o, k, _)) = iter.next_entry().unwrap() {
+            again.push((o, String::from_utf8(k.to_vec()).unwrap()));
+        }
+        assert_eq!(again, seen);
     }
 
     #[test]

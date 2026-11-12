@@ -226,9 +226,9 @@ impl IndexRead for InMemoryIndex {
             .collect())
     }
 
-    fn for_each_term(&self, f: &mut dyn FnMut(TermId, &str)) -> Result<(), StoreError> {
+    fn for_each_term(&self, f: &mut dyn FnMut(&str, &[TermId])) -> Result<(), StoreError> {
         for (id, term) in self.terms.iter().enumerate() {
-            f(id as TermId, term);
+            f(term, &[id as TermId]);
         }
         Ok(())
     }

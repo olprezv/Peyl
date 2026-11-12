@@ -4,6 +4,8 @@
 //! est écrit dans cette crate, sans moteur de recherche externe. Les seules
 //! dépendances servent à lire des formats de fichiers et à parcourir le disque.
 
+#![deny(unsafe_code)]
+
 pub mod analysis;
 pub mod extract;
 pub mod index;
@@ -17,9 +19,9 @@ use std::path::{Path, PathBuf};
 use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
 pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
-pub use store::{DiskIndex, StoreError};
+pub use store::{DiskIndex, Index, StoreError};
 
-/// Options de construction de l'index.
+/// Options d'indexation (construction complète ou réconciliation).
 pub struct BuildOptions {
     /// Motifs d'exclusion (voir [`walk::is_excluded`]).
     pub excludes: Vec<String>,
@@ -27,7 +29,13 @@ pub struct BuildOptions {
     /// OCR des images et des PDF scannés. Désactivé par défaut : l'OCR coûte
     /// une à plusieurs secondes par image.
     pub ocr: Option<Ocr>,
+    /// Au-delà de cette estimation de la mémoire occupée par les documents
+    /// lus, la réconciliation écrit un segment (voir [`sync`]).
+    pub memory_budget: usize,
 }
+
+/// Budget mémoire par défaut des documents en attente d'écriture : 64 Mo.
+pub const DEFAULT_MEMORY_BUDGET: usize = 64 << 20;
 
 impl Default for BuildOptions {
     fn default() -> Self {
@@ -35,6 +43,7 @@ impl Default for BuildOptions {
             excludes: walk::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             max_file_bytes: extract::DEFAULT_MAX_FILE_BYTES,
             ocr: None,
+            memory_budget: DEFAULT_MEMORY_BUDGET,
         }
     }
 }
@@ -89,11 +98,12 @@ pub fn build_index(root: &Path, options: &BuildOptions) -> BuildReport {
             max_bytes: options.max_file_bytes,
             ocr: options.ocr.as_ref(),
         };
+        // Taille et date lues avant l'extraction (voir `sync`).
+        let stamp = std::fs::metadata(&path)
+            .map(|m| FileStamp::from_metadata(&m))
+            .unwrap_or_default();
         match extract::extract_file(&path, &extract_options) {
             Ok(extracted) => {
-                let stamp = std::fs::metadata(&path)
-                    .map(|m| FileStamp::from_metadata(&m))
-                    .unwrap_or_default();
                 report.pages_needing_ocr += extracted.pages_needing_ocr as usize;
                 report.index.add_document(path, stamp, &extracted);
             }

@@ -95,39 +95,73 @@ pub fn encode(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
         ordinal_of[id as usize] = ordinal as u32;
     }
 
-    let mut postings = Vec::new();
-    let mut terms = strtable::Writer::new();
-    let mut payload = Vec::new();
+    let mut writer = SegmentWriter::default();
     for &id in &by_term {
         let list = index.postings_by_id(id);
-        let start = postings.len();
-        encode_postings(list, &mut postings);
-        payload.clear();
-        varint::put(&mut payload, list.len() as u64);
-        varint::put(&mut payload, start as u64);
-        varint::put(&mut payload, (postings.len() - start) as u64);
-        terms.push(index.term(id).as_bytes(), &payload);
+        writer.push_term(
+            index.term(id).as_bytes(),
+            list.iter().map(|p| (p.doc, p.positions.as_slice())),
+        );
     }
 
     let mut keys: Vec<(&str, &[TermId])> = index.unaccented_entries().collect();
     keys.sort_unstable_by_key(|&(key, _)| key);
-    let mut unaccented = strtable::Writer::new();
     for (key, ids) in keys {
         let mut ordinals: Vec<u32> = ids.iter().map(|&id| ordinal_of[id as usize]).collect();
         ordinals.sort_unstable();
-        payload.clear();
-        varint::put(&mut payload, ordinals.len() as u64);
-        put_deltas(&mut payload, &ordinals);
-        unaccented.push(key.as_bytes(), &payload);
+        writer.push_unaccented(key.as_bytes(), &ordinals);
     }
 
-    let sections = [
-        postings,
-        terms.finish(),
-        unaccented.finish(),
-        encode_docs(index, root),
-    ];
+    writer.finish(encode_docs(index.docs().iter(), root))
+}
 
+/// Écriture d'un segment, terme par terme, dans l'ordre alphabétique. Sert à
+/// l'index en mémoire ([`encode`]) comme à la fusion de segments (jalon 5),
+/// qui ne passe pas par un index en mémoire.
+#[derive(Default)]
+pub(crate) struct SegmentWriter {
+    postings: Vec<u8>,
+    terms: strtable::Writer,
+    unaccented: strtable::Writer,
+    payload: Vec<u8>,
+    term_count: u32,
+}
+
+impl SegmentWriter {
+    /// Ajoute un terme et ses postings `(doc, positions)`, triés par document.
+    /// Renvoie l'ordinal du terme. Les termes doivent arriver triés.
+    pub(crate) fn push_term<'p>(
+        &mut self,
+        term: &[u8],
+        postings: impl Iterator<Item = (DocId, &'p [u32])>,
+    ) -> u32 {
+        let start = self.postings.len();
+        let count = encode_postings(postings, &mut self.postings);
+        self.payload.clear();
+        varint::put(&mut self.payload, count as u64);
+        varint::put(&mut self.payload, start as u64);
+        varint::put(&mut self.payload, (self.postings.len() - start) as u64);
+        self.terms.push(term, &self.payload);
+        self.term_count += 1;
+        self.term_count - 1
+    }
+
+    /// Ajoute une clé sans accents et les ordinaux (triés) de ses termes.
+    pub(crate) fn push_unaccented(&mut self, key: &[u8], ordinals: &[u32]) {
+        self.payload.clear();
+        varint::put(&mut self.payload, ordinals.len() as u64);
+        put_deltas(&mut self.payload, ordinals);
+        self.unaccented.push(key, &self.payload);
+    }
+
+    /// Termine le segment, avec sa section DOCS déjà encodée.
+    pub(crate) fn finish(self, docs: Vec<u8>) -> Vec<u8> {
+        assemble([self.postings, self.terms.finish(), self.unaccented.finish(), docs])
+    }
+}
+
+/// En-tête, sections, pied.
+fn assemble(sections: [Vec<u8>; SECTION_COUNT]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + sections.iter().map(Vec::len).sum::<usize>() + FOOTER_LEN);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -146,19 +180,23 @@ pub fn encode(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
     out
 }
 
-fn encode_postings(list: &[crate::index::Posting], out: &mut Vec<u8>) {
+/// Encode une liste de postings ; renvoie leur nombre.
+fn encode_postings<'p>(list: impl Iterator<Item = (DocId, &'p [u32])>, out: &mut Vec<u8>) -> usize {
     let mut docs = Vec::new();
     let mut positions = Vec::new();
     let mut previous: Option<DocId> = None;
-    for posting in list {
-        varint::put(&mut docs, u64::from(posting.doc - previous.unwrap_or(0)));
-        varint::put(&mut docs, posting.positions.len() as u64);
-        previous = Some(posting.doc);
-        put_deltas(&mut positions, &posting.positions);
+    let mut count = 0;
+    for (doc, list) in list {
+        varint::put(&mut docs, u64::from(doc - previous.unwrap_or(0)));
+        varint::put(&mut docs, list.len() as u64);
+        previous = Some(doc);
+        put_deltas(&mut positions, list);
+        count += 1;
     }
     varint::put(out, docs.len() as u64);
     out.extend_from_slice(&docs);
     out.extend_from_slice(&positions);
+    count
 }
 
 /// Une suite croissante : la première valeur, puis les écarts.
@@ -170,11 +208,12 @@ fn put_deltas(out: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
-fn encode_docs(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
+/// Encode la section DOCS.
+pub(crate) fn encode_docs<'d>(docs: impl ExactSizeIterator<Item = &'d DocMeta>, root: &Path) -> Vec<u8> {
     let mut out = Vec::new();
     put_path(&mut out, root);
-    varint::put(&mut out, index.docs().len() as u64);
-    for doc in index.docs() {
+    varint::put(&mut out, docs.len() as u64);
+    for doc in docs {
         put_path(&mut out, doc.path.strip_prefix(root).unwrap_or(&doc.path));
         out.push(match doc.language {
             Language::French => 0,
@@ -196,7 +235,7 @@ fn encode_docs(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
     out
 }
 
-fn put_path(out: &mut Vec<u8>, path: &Path) {
+pub(crate) fn put_path(out: &mut Vec<u8>, path: &Path) {
     if let Some(s) = path.to_str() {
         out.push(0);
         varint::put(out, s.len() as u64);
@@ -224,7 +263,7 @@ fn put_path(out: &mut Vec<u8>, path: &Path) {
     }
 }
 
-fn read_path(cursor: &mut Cursor<'_>) -> Result<PathBuf, StoreError> {
+pub(crate) fn read_path(cursor: &mut Cursor<'_>) -> Result<PathBuf, StoreError> {
     match cursor.u8()? {
         0 => {
             let len = cursor.varint_usize()?;
@@ -273,7 +312,11 @@ impl Layout {
         }
         let version = header.u32_le()?;
         if version != VERSION {
-            return Err(StoreError::UnsupportedVersion(version));
+            return Err(StoreError::UnsupportedVersion {
+                what: "segment",
+                found: version,
+                expected: VERSION,
+            });
         }
         // Champ réservé à une future version : doit valoir 0 aujourd'hui.
         // (Ainsi, chaque octet du fichier est vérifié par quelque chose.)
@@ -556,6 +599,119 @@ impl DocCursor<'_> {
     }
 }
 
+impl TermPostings<'_> {
+    /// Tous les postings, avec leurs positions, dans l'ordre : `f(doc, positions)`.
+    /// Sert à la fusion de segments, qui recopie tout.
+    pub fn for_each_posting(
+        &self,
+        doc_count: u32,
+        mut f: impl FnMut(DocId, &[u32]),
+    ) -> Result<(), StoreError> {
+        let mut positions = Cursor::new(self.positions);
+        let mut docs = self.docs(doc_count);
+        let mut buffer = Vec::new();
+        while let Some((doc, tf)) = docs.next()? {
+            buffer.clear();
+            let mut previous: u32 = 0;
+            for i in 0..tf {
+                let delta = positions.varint_u32()?;
+                let position = if i == 0 {
+                    delta
+                } else if delta == 0 {
+                    return Err(corrupt("positions non triées"));
+                } else {
+                    previous
+                        .checked_add(delta)
+                        .ok_or_else(|| corrupt("position hors limites"))?
+                };
+                buffer.push(position);
+                previous = position;
+            }
+            f(doc, &buffer);
+        }
+        Ok(())
+    }
+}
+
+/// Un segment ouvert : ses octets, lus en entier, et sa table des documents,
+/// décodée à l'ouverture. Le reste (postings, vocabulaire) est décodé à la
+/// demande. Immuable : plusieurs instantanés de l'index peuvent le partager
+/// (`Arc<Segment>`).
+#[derive(Debug)]
+pub struct Segment {
+    bytes: Vec<u8>,
+    layout: Layout,
+    root: PathBuf,
+    docs: Vec<DocMeta>,
+    term_count: usize,
+    unaccented_count: usize,
+}
+
+impl Segment {
+    /// Vérifie et ouvre un segment (signatures, CRC, tables, documents).
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Segment, StoreError> {
+        let layout = Layout::parse(&bytes)?;
+        let term_count = Table::parse(layout.terms(&bytes))?.len();
+        let unaccented_count = Table::parse(layout.unaccented(&bytes))?.len();
+        let (root, docs) = decode_docs(layout.docs(&bytes))?;
+        if u32::try_from(docs.len()).is_err() || u32::try_from(term_count).is_err() {
+            return Err(corrupt("segment trop grand"));
+        }
+        Ok(Segment {
+            bytes,
+            layout,
+            root,
+            docs,
+            term_count,
+            unaccented_count,
+        })
+    }
+
+    /// Le dossier indexé, tel qu'enregistré dans le segment.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn docs(&self) -> &[DocMeta] {
+        &self.docs
+    }
+
+    pub fn doc_count(&self) -> u32 {
+        self.docs.len() as u32
+    }
+
+    pub fn term_count(&self) -> usize {
+        self.term_count
+    }
+
+    pub fn unaccented_count(&self) -> usize {
+        self.unaccented_count
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn terms(&self) -> Result<Table<'_>, StoreError> {
+        Table::parse(self.layout.terms(&self.bytes))
+    }
+
+    pub fn unaccented(&self) -> Result<Table<'_>, StoreError> {
+        Table::parse(self.layout.unaccented(&self.bytes))
+    }
+
+    /// Les postings d'un terme, d'après sa charge utile dans le vocabulaire.
+    pub fn postings_of(&self, payload: &[u8]) -> Result<TermPostings<'_>, StoreError> {
+        TermPostings::locate(payload, self.layout.postings(&self.bytes))
+    }
+
+    /// Les postings du terme d'ordinal `ordinal`.
+    pub fn term_postings(&self, ordinal: u32) -> Result<TermPostings<'_>, StoreError> {
+        let (_, payload) = self.terms()?.nth(ordinal)?;
+        self.postings_of(payload)
+    }
+}
+
 /// Décode la liste d'ordinaux d'une clé sans accents.
 pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>, StoreError> {
     let mut cursor = Cursor::new(payload);
@@ -572,11 +728,4 @@ pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>,
         out.push(previous);
     }
     Ok(out)
-}
-
-/// Vérifie la structure des deux tables (en O(1)).
-pub fn check_tables(bytes: &[u8], layout: &Layout) -> Result<(), StoreError> {
-    Table::parse(layout.terms(bytes))?;
-    Table::parse(layout.unaccented(bytes))?;
-    Ok(())
 }

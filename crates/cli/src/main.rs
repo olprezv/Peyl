@@ -206,7 +206,7 @@ fn run_index(
     println!("dossier indexé      : {}", root.display());
     println!("documents           : {}", index.doc_count());
     println!("termes distincts    : {}", index.term_count());
-    println!("occurrences         : {}", index.position_count());
+    println!("occurrences        : {}", index.position_count());
     println!("indexation          : {build_time:.0?}");
     println!(
         "enregistrement      : {save_time:.0?} ({}, génération {})",
@@ -299,22 +299,19 @@ fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) ->
 
 fn run_stats(index_dir: &Path) -> Result<(), String> {
     let (index, load_time) = open(index_dir)?;
-    let french = index
-        .docs()
-        .iter()
-        .filter(|d| d.language == Language::French)
-        .count();
+    let french = index.docs().filter(|d| d.language == Language::French).count();
+    let terms = index.term_count().map_err(|e| e.to_string())?;
     let unaccented = index.unaccented_count().map_err(|e| e.to_string())?;
     println!("dossier indexé      : {}", index.root().display());
     println!("documents           : {}", index.doc_count());
     println!("  dont français     : {french}");
     println!("  dont anglais      : {}", index.doc_count() as usize - french);
-    println!("termes distincts    : {}", index.term_count());
+    println!("termes distincts    : {terms}");
     println!("clés sans accents   : {unaccented}");
     println!(
-        "fichier             : {} ({})",
-        index.segment_path().display(),
-        human_bytes(index.segment_bytes() as u64)
+        "segments            : {} ({})",
+        index.segments().len(),
+        human_bytes(index.segment_bytes())
     );
     println!("génération          : {}", index.generation());
     println!("chargement          : {load_time:.0?}");

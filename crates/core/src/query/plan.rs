@@ -207,16 +207,24 @@ fn group(
     };
     if wanted {
         let forced = approx == Approx::Forced;
-        let near: Vec<(GroupTerm, String)> = near_terms(index, token, forced)?
-            .into_iter()
-            .filter(|(t, _)| !exact.contains(&t.id))
-            .collect();
+        let mut suggestions = Vec::new();
+        for near in near_terms(index, token, forced)? {
+            let new: Vec<TermId> = near.ids.into_iter().filter(|id| !exact.contains(id)).collect();
+            if new.is_empty() {
+                continue;
+            }
+            suggestions.push(near.text);
+            terms.extend(new.into_iter().map(|id| GroupTerm {
+                id,
+                distance: near.distance,
+            }));
+        }
+        suggestions.truncate(5);
         corrections.push(Correction {
             word: token.word.clone(),
-            suggestions: near.iter().map(|(_, text)| text.clone()).take(5).collect(),
+            suggestions,
             forced,
         });
-        terms.extend(near.into_iter().map(|(t, _)| t));
     }
     let mut docs = Vec::new();
     for t in &terms {
@@ -235,14 +243,11 @@ fn group(
 /// - **Seuls les plus proches** : s'il existe des termes à distance 1, ceux à
 ///   distance 2 sont écartés. Les termes à distance 0 d'une forme (déjà
 ///   trouvés, ou non) ne comptent pas pour ce choix.
-/// - Au plus [`MAX_EXPANSIONS`], triés par distance puis par ordre
-///   alphabétique : le résultat est identique en mémoire et sur disque, alors
-///   que les identifiants de termes y diffèrent.
-fn near_terms(
-    index: &impl IndexRead,
-    token: &QueryToken,
-    forced: bool,
-) -> Result<Vec<(GroupTerm, String)>, StoreError> {
+/// - Au plus [`MAX_EXPANSIONS`] termes distincts, triés par distance puis par
+///   ordre alphabétique : le résultat est identique en mémoire et sur disque,
+///   alors que les identifiants de termes y diffèrent (et qu'un terme a un
+///   identifiant par segment sur disque).
+fn near_terms(index: &impl IndexRead, token: &QueryToken, forced: bool) -> Result<Vec<NearTerm>, StoreError> {
     let mut forms: Vec<&str> = vec![token.word.as_str()];
     for form in token.stems.iter().chain(&token.unaccented) {
         if !forms.contains(&form.as_str()) {
@@ -260,18 +265,29 @@ fn near_terms(
     if matchers.is_empty() {
         return Ok(Vec::new());
     }
-    let mut found: Vec<(GroupTerm, String)> = Vec::new();
-    index.for_each_term(&mut |id, term| {
+    let mut found: Vec<NearTerm> = Vec::new();
+    index.for_each_term(&mut |term, ids| {
         let best = matchers.iter_mut().filter_map(|m| m.distance(term)).min();
         if let Some(distance) = best {
-            found.push((GroupTerm { id, distance }, term.to_string()));
+            found.push(NearTerm {
+                text: term.to_string(),
+                distance,
+                ids: ids.to_vec(),
+            });
         }
     })?;
-    let closest = found.iter().map(|(t, _)| t.distance).filter(|&d| d > 0).min();
-    found.retain(|(t, _)| t.distance == 0 || Some(t.distance) == closest);
-    found.sort_by(|a, b| (a.0.distance, &a.1).cmp(&(b.0.distance, &b.1)));
+    let closest = found.iter().map(|t| t.distance).filter(|&d| d > 0).min();
+    found.retain(|t| t.distance == 0 || Some(t.distance) == closest);
+    found.sort_by(|a, b| (a.distance, &a.text).cmp(&(b.distance, &b.text)));
     found.truncate(MAX_EXPANSIONS);
     Ok(found)
+}
+
+/// Un terme proche : son texte, sa distance, ses identifiants.
+struct NearTerm {
+    text: String,
+    distance: u32,
+    ids: Vec<TermId>,
 }
 
 /// Une phrase : les tokens doivent se suivre avec les mêmes écarts que dans

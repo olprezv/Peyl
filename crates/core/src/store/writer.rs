@@ -1,0 +1,672 @@
+//! Écriture incrémentale de l'index (jalon 5).
+//!
+//! [`Index`] est le seul point d'écriture d'un dossier d'index. Il garde :
+//! - l'**instantané courant**, un `Arc<DiskIndex>` : une recherche le clone
+//!   (une incrémentation de compteur) et travaille ensuite sans aucun verrou,
+//!   même si une écriture valide un nouvel instantané pendant ce temps ;
+//! - l'**état de l'écrivain** (sous un `Mutex`) : le dernier manifeste validé
+//!   et, pour chaque fichier indexé, le segment et le numéro local de sa
+//!   version vivante.
+//!
+//! # Cycle d'une écriture
+//!
+//! ```text
+//! stage(lot)   : encode le lot en segment → seg_N.ixf.tmp → fsync → seg_N.ixf
+//!                (nom réservé : le ménage n'y touche pas ; personne ne le lit)
+//! commit(...)  : suppressions (fichiers disparus, anciennes versions)
+//!                → MANIFEST.tmp → fsync → renommé sur MANIFEST   ◄── validation
+//!                → nouvel instantané échangé → ménage
+//! ```
+//!
+//! Un crash avant la validation laisse des segments orphelins, que l'ouverture
+//! suivante supprime : l'index reste celui de la validation précédente. Après
+//! la validation, tout est là. Il n'y a jamais d'état intermédiaire.
+//!
+//! # Un seul écrivain
+//!
+//! Le fichier `LOCK` du dossier d'index est verrouillé tant que l'[`Index`]
+//! existe (`File::try_lock`). Un deuxième indexeur (un `index` lancé pendant
+//! un `watch`) est refusé au lieu d'écrire en même temps. Le verrou disparaît
+//! avec le processus, même s'il plante. Les lecteurs (`search`) ne prennent
+//! aucun verrou.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
+
+use super::manifest::{Failure, Manifest, SegmentRef};
+use super::merge::{self, GONE, SegmentSize};
+use super::reader::{DiskIndex, Part};
+use super::segment::{self, Segment};
+use super::{
+    MANIFEST, MANIFEST_TMP, StoreError, cleanup, segment_generation, segment_name, with_retry, write_durably,
+};
+use crate::index::{FileStamp, InMemoryIndex};
+
+const LOCK: &str = "LOCK";
+
+/// Où se trouve la version vivante d'un fichier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocLoc {
+    segment: Arc<str>,
+    local: u32,
+}
+
+#[derive(Debug)]
+struct State {
+    manifest: Manifest,
+    /// Dans l'ordre du manifeste.
+    parts: Vec<Arc<Part>>,
+    by_path: HashMap<PathBuf, DocLoc>,
+    /// Prochain numéro libre (segments et générations).
+    next_number: u64,
+    /// Segments écrits mais pas encore validés : le ménage les épargne.
+    reserved: HashSet<String>,
+    root: PathBuf,
+    ocr: bool,
+    /// La prochaine validation remplace tout l'index.
+    rebuild: bool,
+}
+
+/// Pourquoi l'index existant sera remplacé en entier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rebuild {
+    /// Demandé (`index --full`).
+    Requested,
+    /// L'index existant porte sur un autre dossier.
+    OtherRoot(PathBuf),
+    /// L'OCR a été activé ou désactivé depuis.
+    OcrChanged,
+    /// L'index existant est illisible (abîmé, ancien format).
+    Unreadable(String),
+}
+
+/// Un segment écrit, pas encore validé.
+pub struct Staged {
+    name: String,
+    segment: Arc<Segment>,
+}
+
+impl Staged {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn doc_count(&self) -> u32 {
+        self.segment.doc_count()
+    }
+}
+
+/// Ce qu'une validation change.
+#[derive(Default)]
+pub struct Commit {
+    /// Nouveaux segments. Un fichier déjà indexé qui y figure voit son
+    /// ancienne version supprimée, dans la même validation.
+    pub staged: Vec<Staged>,
+    /// Fichiers à retirer de l'index.
+    pub removed: Vec<PathBuf>,
+    /// Fichiers illisibles à noter (remplace une note précédente).
+    pub failures: Vec<Failure>,
+    /// Notes d'échec à oublier (fichier redevenu lisible, ou disparu).
+    pub forget_failures: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitReport {
+    pub generation: u64,
+    /// Faux si la validation ne changeait rien (aucun manifeste écrit).
+    pub changed: bool,
+    pub removed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeReport {
+    pub generation: u64,
+    /// Nombre de segments fusionnés.
+    pub inputs: usize,
+    pub docs: u32,
+    /// Documents supprimés effacés pour de bon.
+    pub purged: u32,
+    pub bytes: u64,
+}
+
+/// Ce que l'index sait des fichiers d'un dossier (voir [`Index::known`]).
+#[derive(Debug, Default)]
+pub struct Known {
+    pub files: HashMap<PathBuf, FileStamp>,
+    pub failures: HashMap<PathBuf, Failure>,
+}
+
+/// Le point d'écriture d'un dossier d'index. Partageable entre threads
+/// (`Arc<Index>`) : une fusion peut tourner en tâche de fond pendant que
+/// d'autres modifications sont validées.
+#[derive(Debug)]
+pub struct Index {
+    dir: PathBuf,
+    _lock: File,
+    state: Mutex<State>,
+    current: RwLock<Arc<DiskIndex>>,
+    /// Une seule fusion à la fois.
+    merging: Mutex<()>,
+    rebuild_reason: Option<Rebuild>,
+}
+
+impl Index {
+    /// Ouvre (ou crée) l'index de `root` dans `dir`.
+    ///
+    /// Si l'index existant porte sur un autre dossier, a été construit avec
+    /// une autre option d'OCR, ou est illisible, il sera **remplacé en
+    /// entier** à la première validation (voir [`Index::rebuild_reason`]).
+    /// D'ici là, il reste lisible tel quel.
+    pub fn open(dir: &Path, root: &Path, ocr: bool) -> Result<Index, StoreError> {
+        fs::create_dir_all(dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(LOCK))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(StoreError::Locked(dir.to_path_buf())),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+
+        let empty = || {
+            let manifest = Manifest {
+                generation: 0,
+                root: Some(root.to_path_buf()),
+                ocr,
+                segments: Vec::new(),
+                failures: Vec::new(),
+            };
+            DiskIndex::assemble(dir, &manifest, Vec::new()).expect("index vide")
+        };
+        let (snapshot, reason) = match DiskIndex::open(dir) {
+            Ok(snap) if snap.root() != root => {
+                let other = snap.root().to_path_buf();
+                (snap, Some(Rebuild::OtherRoot(other)))
+            }
+            Ok(snap) if snap.ocr() != ocr => (snap, Some(Rebuild::OcrChanged)),
+            Ok(snap) => (snap, None),
+            Err(StoreError::NotFound(_)) => (empty(), None),
+            Err(e) => (empty(), Some(Rebuild::Unreadable(e.to_string()))),
+        };
+
+        let manifest = snapshot.manifest();
+        // Plus grand numéro déjà employé : celui du manifeste ou d'un segment
+        // présent, même orphelin, pour ne jamais réutiliser un nom.
+        let mut last = manifest.generation;
+        for entry in fs::read_dir(dir)?.flatten() {
+            if let Some(n) = entry.file_name().to_str().and_then(segment_generation) {
+                last = last.max(n);
+            }
+        }
+        let parts = snapshot.parts().to_vec();
+        let state = State {
+            by_path: if reason.is_some() {
+                HashMap::new()
+            } else {
+                paths_of(&parts)
+            },
+            parts,
+            next_number: last + 1,
+            reserved: HashSet::new(),
+            root: root.to_path_buf(),
+            ocr,
+            rebuild: reason.is_some(),
+            manifest,
+        };
+        // Nous tenons le verrou : les fichiers temporaires et les segments
+        // non référencés viennent d'un écrivain précédent, interrompu.
+        cleanup(dir, &state.keep());
+        Ok(Index {
+            dir: dir.to_path_buf(),
+            _lock: lock,
+            state: Mutex::new(state),
+            current: RwLock::new(Arc::new(snapshot)),
+            merging: Mutex::new(()),
+            rebuild_reason: reason,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.lock().root.clone()
+    }
+
+    /// Pourquoi l'index sera reconstruit en entier, le cas échéant.
+    pub fn rebuild_reason(&self) -> Option<&Rebuild> {
+        self.rebuild_reason.as_ref()
+    }
+
+    /// Demande la reconstruction complète : la prochaine validation
+    /// remplacera tout l'index.
+    pub fn rebuild(&self) {
+        let mut state = self.lock();
+        state.rebuild = true;
+        state.by_path.clear();
+    }
+
+    pub fn is_rebuilding(&self) -> bool {
+        self.lock().rebuild
+    }
+
+    /// L'instantané courant. Il ne changera jamais : on peut chercher dedans
+    /// aussi longtemps qu'on veut, sans bloquer les écritures.
+    pub fn snapshot(&self) -> Arc<DiskIndex> {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Les fichiers indexés (et les échecs notés) sous `scope`. Vide si
+    /// l'index va être reconstruit.
+    pub fn known(&self, scope: &Path) -> Known {
+        let state = self.lock();
+        let mut known = Known::default();
+        if state.rebuild {
+            return known;
+        }
+        for part in &state.parts {
+            for &local in part.live() {
+                let doc = &part.segment.docs()[local as usize];
+                if doc.path.starts_with(scope) {
+                    known.files.insert(doc.path.clone(), doc.stamp);
+                }
+            }
+        }
+        for failure in &state.manifest.failures {
+            if failure.path.starts_with(scope) {
+                known.failures.insert(failure.path.clone(), failure.clone());
+            }
+        }
+        known
+    }
+
+    /// Écrit un lot de documents en segment, sans le valider.
+    pub fn stage(&self, batch: &InMemoryIndex) -> Result<Staged, StoreError> {
+        let (name, root) = {
+            let mut state = self.lock();
+            let name = state.allocate();
+            (name, state.root.clone())
+        };
+        let bytes = segment::encode(batch, &root);
+        let staged = self.write_segment(&name, bytes);
+        if staged.is_err() {
+            self.lock().reserved.remove(&name);
+        }
+        staged
+    }
+
+    fn write_segment(&self, name: &str, bytes: Vec<u8>) -> Result<Staged, StoreError> {
+        let tmp = self.dir.join(format!("{name}.tmp"));
+        write_durably(&tmp, &bytes)?;
+        let path = self.dir.join(name);
+        with_retry(|| fs::rename(&tmp, &path))?;
+        Ok(Staged {
+            name: name.to_string(),
+            segment: Arc::new(Segment::from_bytes(bytes)?),
+        })
+    }
+
+    /// Valide des changements, d'un seul coup.
+    pub fn commit(&self, commit: Commit) -> Result<CommitReport, StoreError> {
+        let mut state = self.lock();
+        let rebuild = state.rebuild;
+        let mut by_path = std::mem::take(&mut state.by_path);
+        let result = self.commit_locked(&mut state, &mut by_path, commit);
+        match result {
+            Ok(report) => {
+                state.by_path = by_path;
+                Ok(report)
+            }
+            Err(e) => {
+                // Rien n'a été validé : on repart du dernier état validé.
+                state.by_path = if rebuild {
+                    HashMap::new()
+                } else {
+                    paths_of(&state.parts)
+                };
+                Err(e)
+            }
+        }
+    }
+
+    fn commit_locked(
+        &self,
+        state: &mut State,
+        by_path: &mut HashMap<PathBuf, DocLoc>,
+        commit: Commit,
+    ) -> Result<CommitReport, StoreError> {
+        let rebuild = state.rebuild;
+        let mut changed = rebuild;
+        let mut segments: Vec<Pending> = if rebuild {
+            Vec::new()
+        } else {
+            state.parts.iter().map(Pending::from_part).collect()
+        };
+        let find = |segments: &[Pending], name: &str| segments.iter().position(|s| &*s.name == name);
+
+        let mut removed = 0;
+        for path in &commit.removed {
+            if let Some(old) = by_path.remove(path) {
+                let i = find(&segments, &old.segment).expect("segment connu");
+                segments[i].deleted.push(old.local);
+                removed += 1;
+                changed = true;
+            }
+        }
+        let staged_names: Vec<String> = commit.staged.iter().map(|s| s.name.clone()).collect();
+        for staged in commit.staged {
+            let name: Arc<str> = staged.name.into();
+            for (local, doc) in staged.segment.docs().iter().enumerate() {
+                let loc = DocLoc {
+                    segment: name.clone(),
+                    local: local as u32,
+                };
+                // Un fichier modifié : son ancienne version est supprimée
+                // dans cette même validation.
+                if let Some(old) = by_path.insert(doc.path.clone(), loc) {
+                    let i = find(&segments, &old.segment).expect("segment connu");
+                    segments[i].deleted.push(old.local);
+                }
+            }
+            changed |= staged.segment.doc_count() > 0;
+            segments.push(Pending {
+                name,
+                segment: staged.segment,
+                deleted: Vec::new(),
+                old: None,
+            });
+        }
+
+        // Notes d'échec.
+        let mut failures: Vec<Failure> = if rebuild {
+            Vec::new()
+        } else {
+            state.manifest.failures.clone()
+        };
+        let before = failures.len();
+        let forget: HashSet<&Path> = commit
+            .forget_failures
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(commit.failures.iter().map(|f| f.path.as_path()))
+            .collect();
+        failures.retain(|f| !forget.contains(f.path.as_path()));
+        changed |= failures.len() != before || !commit.failures.is_empty();
+        failures.extend(commit.failures);
+        failures.sort_by(|a, b| a.path.cmp(&b.path));
+
+        if !changed {
+            for name in &staged_names {
+                state.reserved.remove(name);
+            }
+            return Ok(CommitReport {
+                generation: state.manifest.generation,
+                changed: false,
+                removed: 0,
+            });
+        }
+        let report = self.publish(state, segments, failures)?;
+        for name in &staged_names {
+            state.reserved.remove(name);
+        }
+        state.rebuild = false;
+        cleanup(&self.dir, &state.keep());
+        Ok(CommitReport {
+            generation: report,
+            changed: true,
+            removed,
+        })
+    }
+
+    /// Écrit le manifeste de `segments`, puis échange l'instantané.
+    fn publish(
+        &self,
+        state: &mut State,
+        segments: Vec<Pending>,
+        failures: Vec<Failure>,
+    ) -> Result<u64, StoreError> {
+        let mut parts = Vec::with_capacity(segments.len());
+        for mut pending in segments {
+            pending.deleted.sort_unstable();
+            pending.deleted.dedup();
+            // Un segment dont tout est supprimé disparaît.
+            if pending.deleted.len() as u32 >= pending.segment.doc_count() {
+                continue;
+            }
+            parts.push(match pending.old {
+                Some(old) if old.deleted == pending.deleted => old,
+                _ => Arc::new(Part::new(
+                    pending.name.to_string(),
+                    pending.segment,
+                    pending.deleted,
+                )?),
+            });
+        }
+        let generation = (state.manifest.generation + 1).max(state.next_number - 1);
+        let manifest = Manifest {
+            generation,
+            root: Some(state.root.clone()),
+            ocr: state.ocr,
+            segments: parts
+                .iter()
+                .map(|p| SegmentRef {
+                    name: p.name.clone(),
+                    deleted: p.deleted.clone(),
+                })
+                .collect(),
+            failures,
+        };
+        let snapshot = DiskIndex::assemble(&self.dir, &manifest, parts.clone())?;
+        write_durably(&self.dir.join(MANIFEST_TMP), &manifest.encode())?;
+        with_retry(|| fs::rename(self.dir.join(MANIFEST_TMP), self.dir.join(MANIFEST)))?;
+        // Validé.
+        state.next_number = generation + 1;
+        state.manifest = manifest;
+        state.parts = parts;
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snapshot);
+        Ok(generation)
+    }
+
+    /// Une fusion, si la politique de fusion en demande une
+    /// ([`merge::plan`]). Renvoie `None` s'il n'y a rien à faire, ou si une
+    /// autre fusion est en cours.
+    ///
+    /// Les segments sont fusionnés **sans verrou** : pendant ce temps,
+    /// d'autres changements peuvent être validés, et les recherches
+    /// continuent sur l'instantané courant.
+    pub fn maybe_merge(&self) -> Result<Option<MergeReport>, StoreError> {
+        self.merge_with(merge::plan)
+    }
+
+    /// Fusionne tout en un seul segment sans suppression (s'il y a quelque
+    /// chose à gagner).
+    pub fn compact(&self) -> Result<Option<MergeReport>, StoreError> {
+        self.merge_with(|sizes| {
+            (sizes.len() > 1 || sizes.iter().any(|s| s.deleted > 0)).then(|| (0..sizes.len()).collect())
+        })
+    }
+
+    fn merge_with(
+        &self,
+        choose: impl Fn(&[SegmentSize]) -> Option<Vec<usize>>,
+    ) -> Result<Option<MergeReport>, StoreError> {
+        let _merging = match self.merging.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let (inputs, name, root) = {
+            let mut state = self.lock();
+            if state.rebuild {
+                return Ok(None);
+            }
+            let sizes: Vec<SegmentSize> = state
+                .parts
+                .iter()
+                .map(|p| SegmentSize {
+                    bytes: p.segment.byte_len() as u64,
+                    docs: p.segment.doc_count(),
+                    deleted: p.deleted.len() as u32,
+                })
+                .collect();
+            let Some(chosen) = choose(&sizes) else {
+                return Ok(None);
+            };
+            let inputs: Vec<Arc<Part>> = chosen.iter().map(|&i| state.parts[i].clone()).collect();
+            (inputs, state.allocate(), state.root.clone())
+        };
+        let result = (|| {
+            let refs: Vec<&Part> = inputs.iter().map(Arc::as_ref).collect();
+            let merged = merge::merge(&refs, &root)?;
+            let staged = self.write_segment(&name, merged.bytes)?;
+            self.commit_merge(&inputs, staged, &merged.remap)
+        })();
+        let mut state = self.lock();
+        state.reserved.remove(&name);
+        if !matches!(result, Ok(Some(_))) {
+            // Fusion abandonnée : le segment écrit n'est référencé nulle part.
+            cleanup(&self.dir, &state.keep());
+        }
+        result
+    }
+
+    /// Remplace les segments fusionnés par le résultat, en reportant les
+    /// suppressions survenues pendant la fusion.
+    fn commit_merge(
+        &self,
+        inputs: &[Arc<Part>],
+        staged: Staged,
+        remap: &[Vec<u32>],
+    ) -> Result<Option<MergeReport>, StoreError> {
+        let mut state = self.lock();
+        if state.rebuild {
+            return Ok(None);
+        }
+        let mut positions = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            match state.parts.iter().position(|p| p.name == input.name) {
+                Some(i) => positions.push(i),
+                // Le segment a disparu entre-temps (tout supprimé) : on
+                // abandonne, la politique recommencera avec l'état actuel.
+                None => return Ok(None),
+            }
+        }
+        let name: Arc<str> = staged.name.as_str().into();
+        let mut deleted = Vec::new();
+        for ((input, &i), map) in inputs.iter().zip(&positions).zip(remap) {
+            for &d in &state.parts[i].deleted {
+                if input.deleted.binary_search(&d).is_err() {
+                    deleted.push(map[d as usize]);
+                }
+            }
+        }
+        debug_assert!(!deleted.contains(&GONE));
+        let purged: u32 = inputs.iter().map(|p| p.deleted.len() as u32).sum();
+
+        let mut segments: Vec<Pending> = Vec::with_capacity(state.parts.len());
+        for (i, part) in state.parts.iter().enumerate() {
+            if i == positions[0] {
+                segments.push(Pending {
+                    name: name.clone(),
+                    segment: staged.segment.clone(),
+                    deleted: deleted.clone(),
+                    old: None,
+                });
+            } else if !positions.contains(&i) {
+                segments.push(Pending::from_part(part));
+            }
+        }
+        let failures = state.manifest.failures.clone();
+        let generation = self.publish(&mut state, segments, failures)?;
+        for (input, map) in inputs.iter().zip(remap) {
+            for &local in input.live() {
+                let path = &input.segment.docs()[local as usize].path;
+                if let Some(loc) = state.by_path.get_mut(path)
+                    && *loc.segment == *input.name
+                    && loc.local == local
+                {
+                    *loc = DocLoc {
+                        segment: name.clone(),
+                        local: map[local as usize],
+                    };
+                }
+            }
+        }
+        state.reserved.remove(&staged.name);
+        cleanup(&self.dir, &state.keep());
+        Ok(Some(MergeReport {
+            generation,
+            inputs: inputs.len(),
+            docs: staged.segment.doc_count(),
+            purged,
+            bytes: staged.segment.byte_len() as u64,
+        }))
+    }
+}
+
+impl State {
+    /// Réserve un nouveau nom de segment.
+    fn allocate(&mut self) -> String {
+        let name = segment_name(self.next_number);
+        self.next_number += 1;
+        self.reserved.insert(name.clone());
+        name
+    }
+
+    /// Les fichiers que le ménage doit garder.
+    fn keep(&self) -> HashSet<String> {
+        self.manifest
+            .segments
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(self.reserved.iter().cloned())
+            .collect()
+    }
+}
+
+/// Un segment de la prochaine validation.
+struct Pending {
+    name: Arc<str>,
+    segment: Arc<Segment>,
+    deleted: Vec<u32>,
+    /// La version actuelle, réutilisée si ses suppressions ne changent pas.
+    old: Option<Arc<Part>>,
+}
+
+impl Pending {
+    fn from_part(part: &Arc<Part>) -> Pending {
+        Pending {
+            name: part.name.as_str().into(),
+            segment: part.segment.clone(),
+            deleted: part.deleted.clone(),
+            old: Some(part.clone()),
+        }
+    }
+}
+
+fn paths_of(parts: &[Arc<Part>]) -> HashMap<PathBuf, DocLoc> {
+    let mut map = HashMap::new();
+    for part in parts {
+        let name: Arc<str> = part.name.as_str().into();
+        for &local in part.live() {
+            map.insert(
+                part.segment.docs()[local as usize].path.clone(),
+                DocLoc {
+                    segment: name.clone(),
+                    local,
+                },
+            );
+        }
+    }
+    map
+}

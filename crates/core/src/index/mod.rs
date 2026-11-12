@@ -106,9 +106,11 @@ pub trait IndexRead {
     /// vide s'il n'y apparaît pas. Un seul passage sur les postings.
     fn positions_in(&self, term: TermId, docs: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError>;
 
-    /// Appelle `f(identifiant, terme)` pour chaque terme du vocabulaire. Sur
-    /// disque, l'ordre est alphabétique ; en mémoire, il est quelconque.
-    fn for_each_term(&self, f: &mut dyn FnMut(TermId, &str)) -> Result<(), StoreError>;
+    /// Appelle `f(terme, identifiants)` une fois pour chaque terme distinct
+    /// du vocabulaire. Un terme a un seul identifiant en mémoire, mais un par
+    /// segment sur disque (jalon 5). Sur disque, l'ordre est alphabétique ; en
+    /// mémoire, il est quelconque.
+    fn for_each_term(&self, f: &mut dyn FnMut(&str, &[TermId])) -> Result<(), StoreError>;
 
     /// Longueur moyenne des documents, en tokens (0 si l'index est vide).
     fn avg_doc_len(&self) -> f64 {

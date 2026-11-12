@@ -93,10 +93,10 @@ fn aller_retour_identique_a_la_memoire() {
     let disk = DiskIndex::open(&dir).unwrap();
     assert_eq!(disk.root(), corpus_dir());
     assert_eq!(disk.doc_count(), memory.doc_count());
-    assert_eq!(disk.term_count(), memory.term_count());
+    assert_eq!(disk.term_count().unwrap(), memory.term_count());
     assert_eq!(disk.unaccented_count().unwrap(), memory.unaccented_count());
     // Métadonnées des documents : chemins, langue, longueur, pages/lignes, date.
-    assert_eq!(disk.docs(), memory.docs());
+    assert_eq!(disk.docs().cloned().collect::<Vec<_>>(), memory.docs());
     // Les chemins sont stockés relativement à la racine : le nom du dossier
     // racine n'apparaît qu'une fois dans le fichier.
     let bytes = fs::read(segment_file(&dir)).unwrap();
@@ -159,11 +159,11 @@ fn postings_identiques_terme_par_terme() {
 
     // Le vocabulaire est parcouru dans l'ordre alphabétique sur disque.
     let mut on_disk = Vec::new();
-    disk.for_each_term(&mut |id, term| on_disk.push((id, term.to_string())))
+    disk.for_each_term(&mut |term, ids| on_disk.push((ids.to_vec(), term.to_string())))
         .unwrap();
     assert_eq!(on_disk.len(), memory.term_count());
     assert!(on_disk.windows(2).all(|w| w[0].1 < w[1].1));
-    assert!(on_disk.iter().enumerate().all(|(i, (id, _))| *id as usize == i));
+    assert!(on_disk.iter().enumerate().all(|(i, (ids, _))| *ids == [i as u32]));
 }
 
 #[test]
@@ -208,7 +208,8 @@ fn crash_pendant_l_ecriture() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["MANIFEST", "seg_00000008.ixf"]);
+    // LOCK : le verrou de l'écrivain (jalon 5), gardé d'une fois sur l'autre.
+    assert_eq!(names, ["LOCK", "MANIFEST", "seg_00000008.ixf"]);
 }
 
 #[test]
@@ -339,7 +340,7 @@ fn index_vide() {
     store::save(&InMemoryIndex::new(), Path::new("C:\\rien"), &dir).unwrap();
     let disk = DiskIndex::open(&dir).unwrap();
     assert_eq!(disk.doc_count(), 0);
-    assert_eq!(disk.term_count(), 0);
+    assert_eq!(disk.term_count().unwrap(), 0);
     assert!(search(&disk, "fourier").unwrap().hits.is_empty());
     assert!(search(&disk, "-fourier").unwrap().hits.is_empty());
 }
