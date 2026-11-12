@@ -1,6 +1,7 @@
 # Architecture
 
-Statut : **jalons 1 à 5 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 6 réalisés**. L'application (jalon 6) est expliquée dans
+[`jalon6.md`](jalon6.md). Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
 segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
@@ -40,7 +41,8 @@ IndexFiles/
 │   │       │   ├── boolean.rs     évaluation par fusion de listes triées
 │   │       │   ├── rank.rs        classement BM25 et localisation (jalon 3)
 │   │       │   ├── fuzzy.rs       automate de Levenshtein sur le vocabulaire (jalon 3)
-│   │       │   └── mod.rs         search() : plan → booléen → classement
+│   │       │   └── mod.rs         search(), highlights() : positions à surligner (jalon 6)
+│   │       ├── snippet.rs      extraits : relire, redécouper, surligner (jalon 6)
 │   │       ├── store/          ÉCRIT DE ZÉRO (jalon 2)
 │   │       │   ├── varint.rs      entiers à longueur variable, lecture bornée
 │   │       │   ├── crc32.rs       somme de contrôle
@@ -51,19 +53,26 @@ IndexFiles/
 │   │       │   ├── writer.rs      Index : écrivain unique, validations, instantanés (jalon 5)
 │   │       │   ├── merge.rs       fusion de segments, politique par niveaux (jalon 5)
 │   │       │   └── mod.rs         erreurs, enregistrement complet, ménage
-│   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale (jalon 5)
+│   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale, interruptible
 │   │       ├── watch/          surveillance des dossiers (jalon 5)
 │   │       │   ├── mod.rs      watcher, regroupement des rafales, boucle watch::run
 │   │       │   └── win32.rs    FFI kernel32 écrite à la main (seul code unsafe)
 │   │       └── walk.rs         parcours des dossiers, exclusions, casse réelle
 │   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage,
 │   │                           incrémental et watcher (jalon 5)
-│   └── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
+│   ├── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
+│   └── app/   (indexfiles-app, application Tauri, jalon 6)
+│       ├── src/engine.rs       moteur sans Tauri : écrivain, lecture seule, extraits
+│       ├── src/settings.rs     réglages JSON
+│       ├── src/shell.rs        ouvrir, montrer dans l'Explorateur
+│       ├── src/main.rs         fenêtre, raccourci, zone de notification, commandes
+│       └── tauri.conf.json     fenêtre, CSP, arguments de WebView2
+├── ui/                         interface Vue 3 + TypeScript (Vite, sans serveur)
 ├── tests/fixtures/             corpus versionné + listes de référence Snowball
 └── docs/
 ```
 
-**Pourquoi un workspace avec une bibliothèque et un CLI ?** Au jalon 6, Tauri appellera
+**Pourquoi un workspace avec une bibliothèque et un CLI ?** Au jalon 6, Tauri appelle
 `indexfiles-core` directement, sans passer par un sous-processus. Le CLI ne contient que
 le parsing des arguments et l'affichage, donc tout ce qui est testable vit dans `core`.
 
@@ -401,9 +410,12 @@ La surface d'attaque est donc surtout la lecture des formats.
   sous-processus (priorité basse, un thread, 120 s au plus) pour qu'un plantage reste
   isolé. L'image est recopiée sous un nom ASCII dans un dossier temporaire propre à
   chaque instance.
-- **Interface** (jalon 6) : les extraits sont échappés avant le surlignage, contre le
-  XSS dans la WebView. On n'ouvre que des chemins présents dans l'index. Les
-  permissions (capabilities) Tauri sont réduites au strict nécessaire.
+- **Interface** (jalon 6, réalisé) : les extraits arrivent en morceaux `{ texte,
+  surligné }`, affichés comme du texte par Vue (jamais `v-html`) : un fichier contenant
+  du HTML ne peut rien exécuter. CSP stricte (`script-src 'self'`, rien vers
+  l'extérieur). On n'ouvre que des chemins présents dans l'index. Aucun plugin n'est
+  exposé au JavaScript ; il ne peut qu'écouter deux événements et appeler les commandes
+  de l'application. Voir [`jalon6.md`](jalon6.md), section 9.
 - **Index** : il contient le texte des documents privés. Il est stocké dans le profil
   utilisateur et n'est jamais versionné.
 - **Supply chain** : le minimum de dépendances, et aucune pour l'indexation elle-même
@@ -474,6 +486,17 @@ La surface d'attaque est donc surtout la lecture des formats.
 23. **Identifiants globaux denses** (sans les supprimés) : le module `query` est inchangé.
 24. **Manifeste version 2**, segments inchangés (version 2) ; manifeste v1 encore lu.
 25. **OCR toujours désactivé par défaut** (confirmé) ; changer l'option reconstruit l'index.
+
+**Décisions du jalon 6 :**
+
+26. **Extraits par relecture du fichier** et retour aux positions de l'index, plutôt que
+    stocker le texte : format inchangé, surlignage exact (fautes, accents, phrases).
+27. **Moteur de l'application sans Tauri** (`engine.rs`), testé avec `cargo test`.
+28. **Aucun serveur, même en développement** : pas de `devUrl`, l'interface est servie
+    par le protocole interne ; CSP stricte, aucun plugin exposé au JavaScript.
+29. **Tesseract non embarqué** ; lancement au démarrage en option, désactivé par défaut.
+30. **Priorité basse par thread** (`THREAD_MODE_BACKGROUND_BEGIN`) : CPU et disque du
+    seul thread d'indexation, l'interface garde la priorité normale.
 
 ## 10. Environnement de développement
 

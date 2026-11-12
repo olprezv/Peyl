@@ -23,11 +23,13 @@ est écrit de zéro.
 - **Cœur** : Rust, en workspace Cargo. La crate `indexfiles-core` est une bibliothèque
   (extraction, analyse, index, requêtes). La crate `indexfiles-cli` est un binaire mince.
 - **Interface** (jalon 6) : Tauri 2 et Vue 3, fenêtre type Spotlight ouverte par raccourci
-  global. Elle réutilise `indexfiles-core` directement.
+  global. Crate `indexfiles-app` (`crates/app`) ; sa logique vit dans `engine.rs`, sans
+  Tauri, et réutilise `indexfiles-core` directement. Interface dans `ui/` (Vite, sans
+  serveur : pas de `devUrl`, `ui/dist` embarqué).
 - **OCR** (jalon 4) : Tesseract en local, pour les images et les PDF scannés, lancé en
   sous-processus (`tesseract.exe`). Installé dans `D:\Programs\Tesseract-OCR` (modèles
-  `eng`, `fra`, `osd`). OCR désactivé par défaut, activé par `index --ocr`. Le packaging
-  avec l'application se décidera au jalon 6.
+  `eng`, `fra`, `osd`). OCR désactivé par défaut, activé par `index --ocr` ou dans les réglages de l'application.
+  Tesseract n'est pas embarqué dans l'application (décision du jalon 6).
 
 ## Jalons
 
@@ -40,8 +42,9 @@ est écrit de zéro.
 4. DOCX, PPTX, OCR. **✔ terminé** (explication : `docs/jalon4.md`)
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
    **✔ terminé** (explication : `docs/jalon5.md`)
-   - Prochain : jalon 6, à démarrer seulement sur demande explicite.
-6. Interface Tauri type Spotlight.
+6. Interface Tauri type Spotlight. **✔ terminé** (explication : `docs/jalon6.md`)
+   - Prochain : jalon 7, à démarrer seulement sur demande explicite.
+   - Question ouverte : WebView2 contacte Microsoft (voir `docs/jalon6.md`, section 9.3).
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
@@ -83,9 +86,22 @@ cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
 
+Application (depuis `ui/`, après `npm install`) :
+
+```
+npm run build                        # vue-tsc + vite build → ui/dist
+npm run app                          # build puis `tauri dev` (aucun serveur local)
+npm run tauri -- build --no-bundle   # target/release/indexfiles-app.exe
+npm run bundle                       # installeur NSIS (pas encore essayé)
+```
+
 L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour les
 essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
-écraser l'index réel de l'utilisateur.
+écraser l'index réel de l'utilisateur. Pour l'application, définir
+`INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer ;
+`INDEXFILES_TRACE=1` journalise les commandes sur stderr. Ne pas faire de captures
+d'écran ni simuler de frappes : l'écran est celui de l'auteur, souvent en cours
+d'utilisation. Lancer l'application avec `--hidden` pour les essais sans fenêtre.
 
 `index` est incrémental (seuls les fichiers changés sont relus) ; `watch` tient l'index à
 jour au fil de l'eau. Un seul écrivain par dossier d'index (fichier `LOCK`) : un `index`
@@ -95,7 +111,13 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `store/segment.rs` (format des segments) ou dans `store/manifest.rs` (format du
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
 
-Code `unsafe` : interdit dans toute la crate (`#![deny(unsafe_code)]`), sauf dans
-`watch/win32.rs` (FFI du watcher), où chaque bloc porte un commentaire `SAFETY`.
+Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
+(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités),
+où chaque bloc porte un commentaire `SAFETY`.
 
-Le binaire compilé s'appelle `indexfiles` (`target/debug/indexfiles.exe`).
+Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de
+`crates/app/tauri.conf.json` reste stricte. Les arguments `additionalBrowserArgs` coupent
+le réseau de WebView2 : les garder si on les modifie (ils remplacent ceux de Tauri).
+
+Les binaires compilés s'appellent `indexfiles` (CLI, `target/debug/indexfiles.exe`) et
+`indexfiles-app` (application).
