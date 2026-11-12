@@ -9,6 +9,10 @@ Jalon 4 terminé et commité. Les 147 tests passent. L'explication est dans
   création des fixtures, tourne peut-être encore (Gestionnaire des tâches). Il ne contient
   aucun document à garder.
 
+## Questions en attente d'une réponse de l'auteur
+- **OCR désactivé par défaut** (`--ocr` pour l'activer) : choix de Claude, pas encore
+  validé. Le garder, ou l'activer par défaut ?
+
 ## Ensuite : jalon 5 (sur demande explicite)
 - Watcher (`ReadDirectoryChangesW`), réindexation des seuls fichiers modifiés (taille +
   date déjà enregistrées).
