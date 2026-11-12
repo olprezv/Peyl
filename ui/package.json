@@ -8,7 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "watch": "vite build --watch",
     "tauri": "cd .. && tauri",
-    "app": "npm run build && cd .. && tauri dev",
+    "app": "npm run build && cd .. && tauri dev --no-dev-server",
     "bundle": "npm run build && cd .. && tauri build"
   },
   "dependencies": {
