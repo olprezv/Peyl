@@ -1,6 +1,6 @@
 # Architecture
 
-Statut : **jalons 1 et 2 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1, 2 et 3 réalisés**. Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md).
 
@@ -30,9 +30,12 @@ IndexFiles/
 │   │       │   ├── mod.rs         Posting, DocMeta, FileStamp, trait IndexRead
 │   │       │   └── memory.rs      InMemoryIndex (analyse au fil de l'eau + cache)
 │   │       ├── query/          ÉCRIT DE ZÉRO
-│   │       │   ├── parser.rs      requête texte → AST
+│   │       │   ├── parser.rs      requête texte → AST (mots, mot~, "phrases")
+│   │       │   ├── plan.rs        résolution des feuilles : termes, phrases, mots approchés
 │   │       │   ├── boolean.rs     évaluation par fusion de listes triées
-│   │       │   └── mod.rs         search() : évaluation + localisation des résultats
+│   │       │   ├── rank.rs        classement BM25 et localisation (jalon 3)
+│   │       │   ├── fuzzy.rs       automate de Levenshtein sur le vocabulaire (jalon 3)
+│   │       │   └── mod.rs         search() : plan → booléen → classement
 │   │       ├── store/          ÉCRIT DE ZÉRO (jalon 2)
 │   │       │   ├── varint.rs      entiers à longueur variable, lecture bornée
 │   │       │   ├── crc32.rs       somme de contrôle
@@ -163,7 +166,7 @@ struct PostingList(Vec<Posting>);   // triée par DocId croissant, sans doublon
 struct DocMeta {
     path: PathBuf,
     language: Language,        // langue détectée (choix du raciniseur)
-    token_count: u32,          // longueur du document, nécessaire à BM25 au jalon 3
+    token_count: u32,          // longueur du document, mots vides compris (BM25)
     locations: LocationMap,
 }
 
@@ -231,11 +234,31 @@ atom  := MOT | "(" or ")"
   c'est un stop word, il disparaît : `le AND fourier` équivaut à `fourier`. Si toute la
   requête se vide, le résultat est vide, avec un message.
 - Dans un ET, les listes les plus courtes sont intersectées en premier.
-- Les guillemets sont ignorés pour l'instant : la phrase exacte arrive au jalon 3.
+- Depuis le jalon 3 : `"phrase exacte"`, `mot~` (recherche approchée forcée), et
+  recherche approchée automatique pour un mot absent du vocabulaire.
 
 **Sortie du CLI** : on liste les fichiers trouvés avec la localisation de la première
-occurrence, par exemple `cours/signal.pdf  (page 3)`, triés par chemin. Il n'y a pas
-encore de classement ; BM25 arrive au jalon 3.
+occurrence, par exemple `cours/signal.pdf  (page 3)`. Depuis le jalon 3, ils sont
+**classés par pertinence (BM25)**, et `--scores` affiche le score.
+
+### Jalon 3 : classement, phrases, fautes de frappe
+
+Détail complet, avec exemples chiffrés, dans [`jalon3.md`](jalon3.md).
+
+- **Plan de requête** (`plan.rs`) : chaque feuille est résolue une fois. Un token devient
+  un `Group` (racines fr/en, clé sans accents, termes proches, union de leurs
+  documents) ; une phrase devient `PhraseHits` (documents, nombre d'occurrences,
+  première position). L'évaluation booléenne et le classement réutilisent ce travail.
+- **BM25** (`rank.rs`) : `k1 = 1.2`, `b = 0.75`, idf `ln(1 + (N − df + 0.5)/(df + 0.5))`.
+  Un groupe compte comme un seul terme (tf additionnés, df = taille de l'union). Les
+  mots niés ne comptent pas. Tri par score décroissant, puis par chemin.
+- **Phrase** : intersection des documents, puis vérification des écarts de position
+  (les mots vides consomment une position) sur les seuls candidats.
+- **Fautes** (`fuzzy.rs`) : distance OSA (inversion = 1), 0/1/2 selon la longueur du
+  mot ; automate simulé ligne par ligne sur le vocabulaire trié, avec réutilisation des
+  préfixes et élagage des branches mortes ; au plus 50 termes, poids `1/(1 + d)`.
+- **Trait `IndexRead`** : `tfs`, `positions_in`, `for_each_term`, `avg_doc_len`. Format
+  disque inchangé.
 
 ```
 indexfiles index  <dossier> [--exclude <motif>]... [-v] [--index-dir D]   # construit + enregistre
@@ -263,9 +286,14 @@ fichier ou d'un dossier, sans tenir compte de la casse : `build` (nom exact) ou 
   maximale.
 - Robustesse : octets et requêtes aléatoires, sans plantage.
 
-**Tests du jalon 2** (91 tests au total) : aller-retour disque identique à la mémoire,
+**Tests du jalon 2** (92 tests au total) : aller-retour disque identique à la mémoire,
 crash simulé, chaque octet abîmé détecté, corruption masquée sans panique, recherche
 pendant une réindexation. Détail dans [`jalon2.md`](jalon2.md), section 7.
+
+**Tests du jalon 3** (110 tests au total) : automate de Levenshtein identique au calcul
+naïf sur des mots aléatoires, classement BM25, phrases, fautes de frappe, scores
+identiques au bit près en mémoire et sur disque. Détail dans [`jalon3.md`](jalon3.md),
+section 7.
 
 ---
 
@@ -390,6 +418,16 @@ La surface d'attaque est donc surtout la lecture des formats.
     l'index disque.
 12. **Commandes** : `index`, `search` et `stats` travaillent sur l'index enregistré, au
     lieu de reconstruire l'index à chaque recherche.
+
+**Décisions du jalon 3 :**
+
+13. **Recherche approchée automatique** pour un mot absent du vocabulaire, et forcée par
+    `mot~` (choix A). Un mot qui existe n'est jamais corrigé d'office.
+14. **Automate de Levenshtein simulé** (lignes de programmation dynamique) plutôt que
+    construit d'avance (Schulz-Mihov) : même résultat, beaucoup moins de code.
+15. **Phrase exacte au niveau des racines**, et place d'un mot vide = n'importe quel mot :
+    ce sont les limites de ce que l'index stocke, assumées plutôt que de stocker le texte.
+16. **Tri dans `core`** et non dans la CLI, pour l'interface du jalon 6.
 
 ## 10. Environnement de développement
 

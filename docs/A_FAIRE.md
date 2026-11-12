@@ -1,16 +1,19 @@
 # À faire à la reprise (état au 2026-11-12)
 
-Jalon 2 terminé et commité. Les 92 tests passent. L'explication est dans `docs/jalon2.md`.
+Jalon 3 terminé et commité. Les 110 tests passent. L'explication est dans
+`docs/jalon3.md`.
 
-## Restes du jalon 2 : faits (2026-11-12)
-Avertissement sur une ligne, `docs/jalon2.md` complété, appels de `std::fs::rename`
-vérifiés dans le source de `std`, suite de tests verte dans un clone neuf (92 tests).
+## Ensuite : jalon 4 (sur demande explicite)
+- **DOCX, PPTX** : archives ZIP + XML. Crates de lecture à faire valider avant de les
+  ajouter (ZIP avec limite de taille décompressée, XML sans entités externes). Une
+  diapositive = une unité de localisation (`UnitKind::Slide`) : changement de `VERSION`
+  et mise à jour de `docs/jalon2.md`.
+- **OCR** : trancher entre `tesseract.exe` en sous-processus (préférence), l'OCR de
+  Windows, ou Tesseract lié en C. PDF scannés : rendu des pages (pdfium).
 
-## Ensuite : jalon 3
-- **BM25** : les tf sont dans la partie « documents » des postings, la longueur des
-  documents dans `DocMeta.token_count`.
-- **Phrase exacte** : décoder les positions, puis vérifier les écarts (les mots vides
-  consomment une position).
-- **Tolérance aux fautes** : automate de Levenshtein sur le vocabulaire trié
-  (`Table::for_each`).
-- **Trier les résultats par score** au lieu de les trier par chemin.
+## Pistes notées au jalon 3 (pour le jalon 7)
+- Fautes dans le suffixe non retrouvées (`convolutoin`, `convergance`) : un vocabulaire de
+  mots entiers en plus ? Mesurer le surcoût.
+- Recherche approchée : ~25 ms sur 297 000 termes (une allocation par ligne de
+  l'automate, décodage complet du vocabulaire).
+- Top-k avec un tas, et WAND, au lieu de classer tous les résultats.

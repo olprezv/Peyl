@@ -33,8 +33,9 @@ est écrit de zéro.
    booléenne en CLI. **✔ terminé**
 2. Index persistant sur disque, compressé (delta + varint), rechargeable au démarrage.
    **✔ terminé** (explication : `docs/jalon2.md`)
-   - Prochain : jalon 3, à démarrer seulement sur demande explicite.
 3. BM25, phrase exacte (via les positions), tolérance aux fautes (Levenshtein ou automate).
+   **✔ terminé** (explication : `docs/jalon3.md`)
+   - Prochain : jalon 4, à démarrer seulement sur demande explicite.
 4. DOCX, PPTX, OCR.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
 6. Interface Tauri type Spotlight.
@@ -45,8 +46,12 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 
 ## Façon de travailler
 
-- Expliquer les choix d'architecture **avant** de coder. L'auteur veut comprendre chaque
-  structure de données. Référence : `docs/architecture.md`.
+- Faire le jalon **d'un seul tenant**, sans proposer les choix un par un (ne demander que
+  ce qui bloque vraiment), puis écrire `docs/jalonN.md`, qui explique chaque structure de
+  données et chaque choix. Référence : `docs/architecture.md`.
+- Objectif à long terme de l'auteur : faire de l'outil un **explorateur de fichiers**,
+  pas seulement un moteur de recherche. Garder les API de `indexfiles-core`
+  indépendantes de l'interface.
 - Tests unitaires dès le jalon 1 (tokenisation, index, recherche), plus des tests
   d'intégration sur le jeu de fichiers `tests/fixtures/`, qui est versionné.
 - Un commit Git par étape cohérente, avec un message clair.
@@ -70,7 +75,7 @@ cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo run -q -p indexfiles-cli -- index <dossier> [--index-dir D]
-cargo run -q -p indexfiles-cli -- search "<requête>" [--index-dir D]
+cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
 
