@@ -452,6 +452,27 @@ fn lecteur_d_un_autre_processus_pendant_les_validations() {
     assert!(opens > 0);
 }
 
+#[test]
+fn segment_vraiment_absent_signale_abime() {
+    // Sans écrivain, la génération ne bouge pas : on ne réessaie pas en
+    // boucle, l'index est déclaré abîmé dès le deuxième essai.
+    let (work, dir) = workspace("segment-absent");
+    {
+        let index = Index::open(&dir, &work, false).unwrap();
+        sync(&index, &work, &BuildOptions::default()).unwrap();
+    }
+    let segment = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "ixf"))
+        .unwrap();
+    fs::remove_file(segment).unwrap();
+    match DiskIndex::open(&dir) {
+        Err(StoreError::Corrupt(why)) => assert!(why.contains("absent"), "{why}"),
+        other => panic!("attendu Corrupt, obtenu {:?}", other.map(|d| d.doc_count())),
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn fichier_ouvert_par_un_autre_programme() {
@@ -640,6 +661,75 @@ fn fusion_pendant_les_modifications() {
     index.compact().unwrap();
     assert_same_as_fresh(&*index.snapshot(), &work, "fin");
     assert_same_as_fresh(&DiskIndex::open(&dir).unwrap(), &work, "fin, relu");
+}
+
+/// Un index des jalons précédents : MANIFEST version 1, segment au format
+/// `segment_version`.
+fn old_index(dir: &Path, root: &Path, segment_version: u32) {
+    use indexfiles_core::store::{crc32, segment, varint};
+    fs::create_dir_all(dir).unwrap();
+    let memory = build_index(root, &BuildOptions::default()).index;
+    let mut bytes = segment::encode(&memory, root);
+    bytes[8..12].copy_from_slice(&segment_version.to_le_bytes());
+    fs::write(dir.join("seg_00000004.ixf"), &bytes).unwrap();
+    let mut manifest = Vec::new();
+    manifest.extend_from_slice(b"IXFMAN\r\n");
+    manifest.extend_from_slice(&1u32.to_le_bytes());
+    manifest.extend_from_slice(&4u64.to_le_bytes());
+    varint::put(&mut manifest, 16);
+    manifest.extend_from_slice(b"seg_00000004.ixf");
+    let crc = crc32(&manifest);
+    manifest.extend_from_slice(&crc.to_le_bytes());
+    fs::write(dir.join("MANIFEST"), manifest).unwrap();
+}
+
+#[test]
+fn ancien_format_reconstruit_au_fil_de_l_eau() {
+    // Le cas de l'index réel de l'auteur : segment au format 1 (jalon 3).
+    let (work, dir) = workspace("ancien-format");
+    old_index(&dir, &work, 1);
+    assert!(matches!(
+        DiskIndex::open(&dir),
+        Err(StoreError::UnsupportedVersion { found: 1, .. })
+    ));
+    let options = BuildOptions {
+        memory_budget: 1,
+        ..BuildOptions::default()
+    };
+    let index = Index::open(&dir, &work, false).unwrap();
+    assert!(matches!(
+        index.rebuild_reason(),
+        Some(indexfiles_core::store::Rebuild::Obsolete(_))
+    ));
+    // Rien à protéger : pas de reconstruction « d'un seul coup ».
+    assert!(!index.is_rebuilding());
+    assert!(
+        !dir.join("seg_00000004.ixf").exists(),
+        "segment obsolète supprimé"
+    );
+    // Une première passe interrompue (ici : seulement `notes`)…
+    let partial = sync(&index, &work.join("notes"), &options).unwrap();
+    assert!(partial.commits >= partial.added && partial.added > 0);
+    drop(index);
+    // … reprend où elle en était.
+    let index = Index::open(&dir, &work, false).unwrap();
+    assert_eq!(index.rebuild_reason(), None);
+    let rest = sync(&index, &work, &options).unwrap();
+    assert_eq!(rest.unchanged, partial.added);
+    assert!(index.snapshot().generation() > 4);
+    assert_same_as_fresh(&*index.snapshot(), &work, "ancien format");
+}
+
+#[test]
+fn index_plus_recent_jamais_touche() {
+    // Une ancienne version du programme lancée sur un index plus récent.
+    let (work, dir) = workspace("plus-recent");
+    old_index(&dir, &work, 9);
+    assert!(matches!(
+        Index::open(&dir, &work, false),
+        Err(StoreError::UnsupportedVersion { found: 9, .. })
+    ));
+    assert!(dir.join("seg_00000004.ixf").exists());
 }
 
 #[test]

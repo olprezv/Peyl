@@ -213,8 +213,11 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String
             if source.ocr { "activé" } else { "désactivé" }
         ),
         Some(Rebuild::Unreadable(why)) => {
-            eprintln!("index existant inutilisable ({why}) : reconstruction complète")
+            eprintln!("index existant illisible ({why}) : reconstruction complète")
         }
+        Some(Rebuild::Obsolete(why)) => eprintln!(
+            "index existant inutilisable ({why}) : il est reconstruit ; une interruption reprendra où elle en était"
+        ),
         Some(Rebuild::Requested) | None => {}
     }
     Ok((index, options, root))

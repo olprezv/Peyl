@@ -178,8 +178,14 @@ impl DiskIndex {
     /// Une indexation peut remplacer l'index entre la lecture du manifeste et
     /// celle des segments, et supprimer d'anciens segments au passage. Dans
     /// ce cas, on relit le manifeste, qui désigne alors les nouveaux.
+    ///
+    /// On recommence tant que la génération avance : l'écrivain progresse,
+    /// et chaque essai perdu veut seulement dire qu'il a validé pendant notre
+    /// lecture. Un écrivain qui valide en boucle serrée peut nous faire
+    /// perdre plusieurs courses de suite ; d'où une borne large, qui ne sert
+    /// qu'à ne jamais tourner indéfiniment.
     pub fn open(dir: &Path) -> Result<DiskIndex, StoreError> {
-        const ATTEMPTS: usize = 3;
+        const ATTEMPTS: usize = 64;
         let mut previous_generation = None;
         for _ in 0..ATTEMPTS {
             let manifest = read_manifest(dir)?;
@@ -197,14 +203,14 @@ impl DiskIndex {
                     // Même génération qu'à l'essai précédent : un segment a
                     // vraiment disparu, ce n'est pas une indexation en cours.
                     if previous_generation == Some(manifest.generation) {
-                        break;
+                        return Err(corrupt("un segment désigné par le manifeste est absent"));
                     }
                     previous_generation = Some(manifest.generation);
                 }
                 Err(LoadError::Store(e)) => return Err(e),
             }
         }
-        Err(corrupt("un segment désigné par le manifeste est absent"))
+        Err(StoreError::Busy(ATTEMPTS))
     }
 
     /// Ouvre un segment déjà chargé en mémoire (sans manifeste). Sert aux

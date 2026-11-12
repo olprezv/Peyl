@@ -76,6 +76,9 @@ pub enum StoreError {
     },
     /// Un autre écrivain (un `indexfiles watch` ?) tient le verrou du dossier.
     Locked(PathBuf),
+    /// L'index a changé pendant chacune de ces lectures (un écrivain valide
+    /// sans arrêt) : rien n'est abîmé, il suffit de réessayer plus tard.
+    Busy(usize),
 }
 
 impl fmt::Display for StoreError {
@@ -99,6 +102,10 @@ impl fmt::Display for StoreError {
                 f,
                 "un autre indexeur écrit déjà dans « {} » (un « indexfiles watch » est-il lancé ?)",
                 dir.display()
+            ),
+            StoreError::Busy(attempts) => write!(
+                f,
+                "l'index a changé pendant chacune des {attempts} lectures (indexation en cours) : réessaie dans un instant"
             ),
         }
     }

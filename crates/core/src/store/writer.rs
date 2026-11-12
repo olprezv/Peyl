@@ -78,8 +78,14 @@ pub enum Rebuild {
     OtherRoot(PathBuf),
     /// L'OCR a été activé ou désactivé depuis.
     OcrChanged,
-    /// L'index existant est illisible (abîmé, ancien format).
+    /// L'index existant n'a pas pu être lu (erreur d'entrée-sortie, peut-être
+    /// passagère) : il est remplacé d'un seul coup, à la fin, et rien n'est
+    /// supprimé d'ici là.
     Unreadable(String),
+    /// L'index existant est d'un format précédent, ou abîmé : il n'y a rien à
+    /// protéger. Il est reconstruit **au fil de l'eau**, comme une première
+    /// indexation : une interruption reprend où elle en était.
+    Obsolete(String),
 }
 
 /// Un segment écrit, pas encore validé.
@@ -191,8 +197,26 @@ impl Index {
             Ok(snap) if snap.ocr() != ocr => (snap, Some(Rebuild::OcrChanged)),
             Ok(snap) => (snap, None),
             Err(StoreError::NotFound(_)) => (empty(), None),
+            // Écrit par une version plus récente du programme : on n'y touche pas.
+            Err(e @ StoreError::UnsupportedVersion { found, expected, .. }) if found > expected => {
+                return Err(e);
+            }
+            Err(StoreError::UnsupportedVersion {
+                what,
+                found,
+                expected,
+                ..
+            }) => (
+                empty(),
+                Some(Rebuild::Obsolete(format!(
+                    "{what} au format {found}, le format actuel est {expected}"
+                ))),
+            ),
+            Err(StoreError::Corrupt(why)) => (empty(), Some(Rebuild::Obsolete(format!("abîmé : {why}")))),
             Err(e) => (empty(), Some(Rebuild::Unreadable(e.to_string()))),
         };
+        // Reconstruction d'un seul coup à la fin, sauf pour un index obsolète.
+        let atomic = reason.is_some() && !matches!(reason, Some(Rebuild::Obsolete(_)));
 
         let manifest = snapshot.manifest();
         // Plus grand numéro déjà employé : celui du manifeste ou d'un segment
@@ -205,25 +229,21 @@ impl Index {
         }
         let parts = snapshot.parts().to_vec();
         let state = State {
-            by_path: if reason.is_some() {
-                HashMap::new()
-            } else {
-                paths_of(&parts)
-            },
+            by_path: if atomic { HashMap::new() } else { paths_of(&parts) },
             parts,
             next_number: last + 1,
             reserved: HashSet::new(),
             root: root.to_path_buf(),
             ocr,
-            rebuild: reason.is_some(),
+            rebuild: atomic,
             manifest,
         };
         // Nous tenons le verrou : les fichiers temporaires et les segments
         // non référencés viennent d'un écrivain précédent, interrompu.
-        // Sauf si l'index est illisible : ses segments ne sont alors pas
+        // Sauf si l'index n'a pas pu être lu : ses segments ne sont alors pas
         // dans `keep`, et une erreur passagère, suivie d'une reconstruction
         // interrompue, détruirait un index valable. La première validation
-        // fera le ménage.
+        // fera le ménage. (Un index obsolète, lui, ne sert plus à rien.)
         if !matches!(reason, Some(Rebuild::Unreadable(_))) {
             cleanup(dir, &state.keep());
         }
