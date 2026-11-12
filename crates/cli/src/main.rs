@@ -44,10 +44,12 @@ enum Command {
         #[command(flatten)]
         store: StoreArgs,
     },
-    /// Cherche dans l'index enregistré (requête booléenne).
+    /// Cherche dans l'index enregistré. Résultats classés par pertinence (BM25).
     ///
     /// Syntaxe : `a b` (ET implicite), `a AND b`, `a OR b`, `NOT a` ou `-a`,
-    /// parenthèses. Opérateurs en MAJUSCULES.
+    /// parenthèses, `"phrase exacte"`, `mot~` (recherche approchée forcée).
+    /// Opérateurs en MAJUSCULES. Un mot absent de l'index est cherché de façon
+    /// approchée automatiquement.
     Search {
         /// La requête, entre guillemets. Peut commencer par un tiret (`"-brouillon"`).
         #[arg(allow_hyphen_values = true)]
@@ -55,6 +57,9 @@ enum Command {
         /// Nombre maximal de résultats affichés.
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Affiche le score BM25 de chaque résultat.
+        #[arg(long)]
+        scores: bool,
         #[command(flatten)]
         store: StoreArgs,
     },
@@ -87,7 +92,12 @@ fn main() -> ExitCode {
             verbose,
             store,
         } => run_index(&dir, excludes, verbose, &store.dir()),
-        Command::Search { query, limit, store } => run_search(&query, limit, &store.dir()),
+        Command::Search {
+            query,
+            limit,
+            scores,
+            store,
+        } => run_search(&query, limit, scores, &store.dir()),
         Command::Stats { store } => run_stats(&store.dir()),
     };
     match result {
@@ -181,7 +191,7 @@ fn run_index(dir: &Path, excludes: Vec<String>, verbose: bool, index_dir: &Path)
     Ok(())
 }
 
-fn run_search(query: &str, limit: usize, index_dir: &Path) -> Result<(), String> {
+fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) -> Result<(), String> {
     let (index, load_time) = open(index_dir)?;
     let start = Instant::now();
     let outcome = search(&index, query).map_err(|e| e.to_string())?;
@@ -190,25 +200,34 @@ fn run_search(query: &str, limit: usize, index_dir: &Path) -> Result<(), String>
     if outcome.only_stopwords {
         eprintln!("la requête ne contient que des mots vides (le, de, the…) : rien à chercher");
     }
-    let root = index.root();
-    let mut hits: Vec<_> = outcome
-        .hits
-        .iter()
-        .map(|h| (relative(&index.doc(h.doc).path, root), h.location))
-        .collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, location) in hits.iter().take(limit) {
-        match location {
-            Some(loc) => println!("{path}  ({loc})"),
-            None => println!("{path}"),
+    for correction in &outcome.corrections {
+        if correction.suggestions.is_empty() {
+            eprintln!("« {} » : aucun autre terme proche dans l'index", correction.word);
+        } else {
+            eprintln!(
+                "« {} » : recherche approchée (racines proches : {})",
+                correction.word,
+                correction.suggestions.join(", ")
+            );
         }
     }
-    if hits.len() > limit {
-        println!("… et {} autre(s) (--limit pour en voir plus)", hits.len() - limit);
+    // Les résultats arrivent déjà classés, du plus pertinent au moins pertinent.
+    let root = index.root();
+    for hit in outcome.hits.iter().take(limit) {
+        let path = relative(&index.doc(hit.doc).path, root);
+        let location = hit.location.map(|l| format!("  ({l})")).unwrap_or_default();
+        if show_scores {
+            println!("{:>7.3}  {path}{location}", hit.score);
+        } else {
+            println!("{path}{location}");
+        }
+    }
+    let total = outcome.hits.len();
+    if total > limit {
+        println!("… et {} autre(s) (--limit pour en voir plus)", total - limit);
     }
     eprintln!(
-        "{} résultat(s) — index de {} document(s) chargé en {load_time:.0?}, recherche en {search_time:.0?}",
-        hits.len(),
+        "{total} résultat(s) — index de {} document(s) chargé en {load_time:.0?}, recherche en {search_time:.0?}",
         index.doc_count(),
     );
     Ok(())
