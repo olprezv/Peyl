@@ -40,9 +40,10 @@
 //! 2. **Branches mortes.** Si toutes les valeurs d'une ligne dépassent la
 //!    distance maximale, aucune suite ne peut redescendre sous ce seuil :
 //!    tous les termes qui commencent par ce préfixe sont rejetés sans calcul.
-//!    (C'est vrai aussi avec les inversions : une inversion depuis la ligne
-//!    `i − 2` coûte 1, mais une substitution depuis cette même ligne, qui coûte
-//!    au plus 1, aurait déjà laissé une petite valeur dans la ligne `i`.)
+//!    (C'est vrai aussi avec les inversions : une inversion depuis la case
+//!    `D[i − 2][j − 2]` coûte 1, mais une substitution depuis cette même case,
+//!    qui coûte au plus 1, aurait déjà laissé une valeur aussi petite dans la
+//!    ligne `i − 1`, qui serait alors vivante.)
 //!
 //! Le résultat ne dépend pas de l'ordre des termes : l'ordre alphabétique ne
 //! fait que réutiliser plus de lignes. L'index en mémoire, dont le vocabulaire
@@ -118,6 +119,11 @@ impl Matcher {
             dead: false,
             scratch: Vec::new(),
         }
+    }
+
+    /// La distance maximale tolérée.
+    pub fn max(&self) -> u32 {
+        self.max
     }
 
     /// La distance entre la requête et `term` si elle est au plus `max`.

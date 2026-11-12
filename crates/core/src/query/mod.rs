@@ -292,6 +292,14 @@ mod tests {
         assert!(search(&index, "\"de la\"").unwrap().only_stopwords);
     }
 
+    /// Limite assumée : l'index ne sait pas quel mot occupait la place d'un
+    /// mot vide, donc n'importe quel mot (même indexé) y convient.
+    #[test]
+    fn place_du_mot_vide_accepte_n_importe_quel_mot() {
+        let index = index_of(&["théorème remarquable Pythagore"]);
+        assert_eq!(docs(&index, "\"théorème de Pythagore\""), vec![0]);
+    }
+
     #[test]
     fn phrase_localisee_et_comptee() {
         let index = index_of(&["Pythagore seul\nencore Pythagore\nthéorème de Pythagore"]);
@@ -327,6 +335,47 @@ mod tests {
         // Mot court : aucune tolérance.
         assert!(search(&index, "fft").unwrap().corrections.is_empty());
         assert!(search(&index, "ffx").unwrap().hits.is_empty());
+    }
+
+    #[test]
+    fn mot_nie_jamais_elargi_d_office() {
+        // « laplase » est absent ; sans précaution, la recherche approchée
+        // le changerait en « laplace » et exclurait le document 0 en silence.
+        let index = index_of(&["signal et laplace", "signal seul"]);
+        let out = search(&index, "signal -laplase").unwrap();
+        let mut found: Vec<DocId> = out.hits.iter().map(|h| h.doc).collect();
+        found.sort_unstable();
+        assert_eq!(found, vec![0, 1]);
+        assert!(out.corrections.is_empty());
+        // Demandé explicitement avec ~ : là, oui.
+        assert_eq!(docs(&index, "signal -laplase~"), vec![1]);
+    }
+
+    #[test]
+    fn phrase_jamais_approchee() {
+        let index = index_of(&["le tri fusion"]);
+        assert_eq!(docs(&index, "\"tri fusion\""), vec![0]);
+        assert!(search(&index, "\"tri fussion\"").unwrap().hits.is_empty());
+    }
+
+    #[test]
+    fn seuls_les_termes_les_plus_proches() {
+        // « matrcie » : « matric » est à distance 1 ; « matricul » (distance
+        // 2 de la forme tapée) est écarté.
+        let index = index_of(&["une matrice", "un matricule"]);
+        let out = search(&index, "matrcie").unwrap();
+        assert_eq!(out.hits.iter().map(|h| h.doc).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(out.corrections[0].suggestions, vec!["matric".to_string()]);
+        assert!(!out.corrections[0].forced);
+    }
+
+    #[test]
+    fn seuil_par_forme() {
+        // « fourrier » (8 lettres) tolère 2 erreurs, mais sa racine « fourri »
+        // (6 lettres) une seule : « four » (distance 2 de la racine) n'est
+        // pas ramené.
+        let index = index_of(&["un four", "Fourier"]);
+        assert_eq!(docs(&index, "fourrier"), vec![1]);
     }
 
     #[test]

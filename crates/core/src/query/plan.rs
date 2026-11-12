@@ -80,6 +80,17 @@ pub enum Node {
     Empty,
 }
 
+/// Quand chercher les termes proches d'un token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approx {
+    /// Jamais : mots d'une phrase exacte.
+    Off,
+    /// Seulement si le token ne correspond à aucun terme (mot hors négation).
+    Auto,
+    /// Toujours : `mot~`.
+    Forced,
+}
+
 /// Un mot cherché de façon approchée, pour l'annoncer à l'utilisateur.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Correction {
@@ -87,6 +98,9 @@ pub struct Correction {
     pub word: String,
     /// Les termes proches retenus (des racines), du plus proche au plus loin.
     pub suggestions: Vec<String>,
+    /// Vrai pour `mot~` (le mot peut exister), faux pour un mot absent de
+    /// l'index.
+    pub forced: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -157,9 +171,16 @@ fn word(
     negated: bool,
     plan: &mut Plan,
 ) -> Result<Node, StoreError> {
+    // Un mot nié n'est jamais élargi d'office : `-brouillon` ne doit pas
+    // exclure en silence des documents qui contiennent un mot voisin.
+    let approx = match (forced, negated) {
+        (true, _) => Approx::Forced,
+        (false, false) => Approx::Auto,
+        (false, true) => Approx::Off,
+    };
     let mut nodes = Vec::new();
     for token in analyze_query_word(raw) {
-        let group = group(index, &token, forced, &mut plan.corrections)?;
+        let group = group(index, &token, approx, &mut plan.corrections)?;
         nodes.push(push_leaf(plan, Leaf::Group(group), negated));
     }
     Ok(match nodes.len() {
@@ -169,37 +190,33 @@ fn word(
     })
 }
 
-/// Les termes d'un token. Recherche approchée si elle est forcée (`mot~`) ou
-/// si le token ne correspond à aucun terme du vocabulaire.
+/// Les termes d'un token : correspondances exactes, plus les termes proches
+/// selon `approx`.
 fn group(
     index: &impl IndexRead,
     token: &QueryToken,
-    forced: bool,
+    approx: Approx,
     corrections: &mut Vec<Correction>,
 ) -> Result<Group, StoreError> {
     let exact = index.resolve(token)?;
-    let mut max = max_distance(&token.word);
-    if forced {
-        max = max.max(1);
-    }
     let mut terms: Vec<GroupTerm> = exact.iter().map(|&id| GroupTerm { id, distance: 0 }).collect();
-    if (forced || exact.is_empty()) && max > 0 {
-        let near = near_terms(index, token, max)?;
-        let suggestions: Vec<String> = near
-            .iter()
-            .filter(|(t, _)| t.distance > 0 && !exact.contains(&t.id))
-            .map(|(_, text)| text.clone())
-            .take(5)
+    let wanted = match approx {
+        Approx::Off => false,
+        Approx::Auto => exact.is_empty(),
+        Approx::Forced => true,
+    };
+    if wanted {
+        let forced = approx == Approx::Forced;
+        let near: Vec<(GroupTerm, String)> = near_terms(index, token, forced)?
+            .into_iter()
+            .filter(|(t, _)| !exact.contains(&t.id))
             .collect();
-        for (t, _) in near {
-            if !exact.contains(&t.id) {
-                terms.push(t);
-            }
-        }
         corrections.push(Correction {
             word: token.word.clone(),
-            suggestions,
+            suggestions: near.iter().map(|(_, text)| text.clone()).take(5).collect(),
+            forced,
         });
+        terms.extend(near.into_iter().map(|(t, _)| t));
     }
     let mut docs = Vec::new();
     for t in &terms {
@@ -208,16 +225,23 @@ fn group(
     Ok(Group { terms, docs })
 }
 
-/// Les termes du vocabulaire à distance au plus `max` de l'une des formes du
-/// token (mot tapé, racines, clés sans accents), triés du plus proche au plus
-/// loin puis par ordre alphabétique, au plus [`MAX_EXPANSIONS`].
+/// Les termes du vocabulaire proches de l'une des formes du token (mot tapé,
+/// racines, clés sans accents).
 ///
-/// Le tri par texte rend le résultat identique en mémoire et sur disque,
-/// alors que les identifiants de termes y diffèrent.
+/// - **Seuil par forme** : chaque forme a droit à [`max_distance`] de *sa*
+///   longueur. `fourrier` (8 lettres) tolère 2 erreurs, mais sa racine
+///   `fourri` (6 lettres) n'en tolère qu'une : sinon elle ramènerait `four`,
+///   `pourri`, `nourri`…
+/// - **Seuls les plus proches** : s'il existe des termes à distance 1, ceux à
+///   distance 2 sont écartés. Les termes à distance 0 d'une forme (déjà
+///   trouvés, ou non) ne comptent pas pour ce choix.
+/// - Au plus [`MAX_EXPANSIONS`], triés par distance puis par ordre
+///   alphabétique : le résultat est identique en mémoire et sur disque, alors
+///   que les identifiants de termes y diffèrent.
 fn near_terms(
     index: &impl IndexRead,
     token: &QueryToken,
-    max: u32,
+    forced: bool,
 ) -> Result<Vec<(GroupTerm, String)>, StoreError> {
     let mut forms: Vec<&str> = vec![token.word.as_str()];
     for form in token.stems.iter().chain(&token.unaccented) {
@@ -225,7 +249,17 @@ fn near_terms(
             forms.push(form);
         }
     }
-    let mut matchers: Vec<Matcher> = forms.iter().map(|f| Matcher::new(f, max)).collect();
+    let mut matchers: Vec<Matcher> = forms
+        .iter()
+        .map(|f| {
+            let max = max_distance(f);
+            Matcher::new(f, if forced { max.max(1) } else { max })
+        })
+        .filter(|m| m.max() > 0)
+        .collect();
+    if matchers.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut found: Vec<(GroupTerm, String)> = Vec::new();
     index.for_each_term(&mut |id, term| {
         let best = matchers.iter_mut().filter_map(|m| m.distance(term)).min();
@@ -233,6 +267,8 @@ fn near_terms(
             found.push((GroupTerm { id, distance }, term.to_string()));
         }
     })?;
+    let closest = found.iter().map(|(t, _)| t.distance).filter(|&d| d > 0).min();
+    found.retain(|(t, _)| t.distance == 0 || Some(t.distance) == closest);
     found.sort_by(|a, b| (a.0.distance, &a.1).cmp(&(b.0.distance, &b.1)));
     found.truncate(MAX_EXPANSIONS);
     Ok(found)
@@ -247,7 +283,8 @@ fn phrase(index: &impl IndexRead, raw: &str, negated: bool, plan: &mut Plan) -> 
     }
     let mut groups = Vec::with_capacity(slots.len());
     for (_, token) in &slots {
-        groups.push(group(index, token, false, &mut plan.corrections)?);
+        // Une phrase exacte n'est jamais élargie aux termes proches.
+        groups.push(group(index, token, Approx::Off, &mut plan.corrections)?);
     }
     if groups.len() == 1 {
         // Un seul mot : pas besoin des positions.
