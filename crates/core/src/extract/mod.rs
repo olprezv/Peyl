@@ -58,11 +58,16 @@ impl Extracted {
 
     /// Les unités, dans l'ordre.
     pub fn units(&self) -> Vec<&str> {
+        self.unit_ranges().into_iter().map(|r| &self.text[r]).collect()
+    }
+
+    /// Les unités, comme intervalles d'octets de `text`.
+    pub fn unit_ranges(&self) -> Vec<std::ops::Range<usize>> {
         let ends = self.unit_starts.iter().skip(1).copied().chain([self.text.len()]);
         self.unit_starts
             .iter()
             .zip(ends)
-            .map(|(&start, end)| &self.text[start..end])
+            .map(|(&start, end)| start..end)
             .collect()
     }
 }

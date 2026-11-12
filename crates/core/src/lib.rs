@@ -11,6 +11,7 @@ pub mod extract;
 pub mod index;
 pub mod location;
 pub mod query;
+pub mod snippet;
 pub mod store;
 pub mod sync;
 pub mod walk;

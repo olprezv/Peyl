@@ -56,6 +56,8 @@ pub enum OcrError {
     Io(std::io::Error),
     Failed(String),
     Timeout,
+    /// Lecture du cache seule ([`Ocr::cache_reader`]) : ce texte n'y est pas.
+    NotCached,
 }
 
 impl fmt::Display for OcrError {
@@ -69,6 +71,7 @@ impl fmt::Display for OcrError {
             OcrError::Io(e) => write!(f, "OCR : {e}"),
             OcrError::Failed(why) => write!(f, "OCR en échec : {why}"),
             OcrError::Timeout => write!(f, "OCR interrompu après {} s", TIMEOUT.as_secs()),
+            OcrError::NotCached => write!(f, "texte reconnu absent du cache OCR"),
         }
     }
 }
@@ -129,6 +132,8 @@ pub struct Ocr {
     cache_dir: Option<PathBuf>,
     temp_dir: PathBuf,
     stats: Cell<OcrStats>,
+    /// Ne jamais lancer Tesseract : seulement lire le cache.
+    cache_only: bool,
 }
 
 /// Numérote les fichiers temporaires et les instances d'`Ocr` du processus.
@@ -162,7 +167,25 @@ impl Ocr {
             cache_dir,
             temp_dir,
             stats: Cell::new(OcrStats::default()),
+            cache_only: false,
         })
+    }
+
+    /// Un OCR qui ne lance **jamais** Tesseract : il ne fait que relire le
+    /// cache. Sert à réextraire un document pour en montrer un extrait (voir
+    /// [`crate::snippet`]) : relancer l'OCR à chaque recherche coûterait des
+    /// secondes, et un texte reconnu différemment décalerait les positions.
+    /// `languages` doit être celui de l'OCR qui a indexé
+    /// ([`Ocr::languages`]) : il fait partie de la clé du cache.
+    pub fn cache_reader(cache_dir: PathBuf, languages: String) -> Self {
+        Ocr {
+            exe: PathBuf::new(),
+            languages,
+            cache_dir: Some(cache_dir),
+            temp_dir: PathBuf::new(),
+            stats: Cell::new(OcrStats::default()),
+            cache_only: true,
+        }
     }
 
     pub fn languages(&self) -> &str {
@@ -190,6 +213,9 @@ impl Ocr {
         if let Some(text) = self.cache_read(&key) {
             self.update(|s| s.cached += 1);
             return Ok(text);
+        }
+        if self.cache_only {
+            return Err(OcrError::NotCached);
         }
         let result = self.run(image, extension);
         match &result {
@@ -272,6 +298,9 @@ impl Ocr {
 
 impl Drop for Ocr {
     fn drop(&mut self) {
+        if self.cache_only {
+            return;
+        }
         let _ = fs::remove_dir_all(&self.temp_dir);
     }
 }

@@ -5,7 +5,7 @@
 //! exempté. Chaque bloc `unsafe` porte un commentaire `SAFETY` qui dit
 //! pourquoi l'appel est correct.
 //!
-//! Cinq fonctions de `kernel32.dll` suffisent, déclarées ci-dessous avec les
+//! Sept fonctions de `kernel32.dll` suffisent, déclarées ci-dessous avec les
 //! types exacts de la documentation Microsoft (`HANDLE` = pointeur,
 //! `DWORD` = `u32`, `BOOL` = `i32`) :
 //!
@@ -16,6 +16,8 @@
 //! | `CancelSynchronousIo`    | débloquer cette attente depuis un autre thread        |
 //! | `GetCurrentProcess`      | le processus courant (pseudo-handle)                  |
 //! | `SetPriorityClass`       | passer en priorité basse                              |
+//! | `GetCurrentThread`       | le thread courant (pseudo-handle, jalon 6)            |
+//! | `SetThreadPriority`      | un seul thread en arrière-plan : CPU et disque (jalon 6) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -55,6 +57,9 @@ const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
     | FILE_NOTIFY_CHANGE_CREATION;
 
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+/// Mode « arrière-plan » d'un thread : priorité CPU, disque et mémoire
+/// abaissées, pour ce thread seulement.
+const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x0001_0000;
 
 /// Trop de changements d'un coup : le système a perdu le fil, il faut tout
 /// reparcourir.
@@ -90,6 +95,10 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
 
     fn SetPriorityClass(process: Handle, priority_class: u32) -> i32;
+
+    fn GetCurrentThread() -> Handle;
+
+    fn SetThreadPriority(thread: Handle, priority: i32) -> i32;
 }
 
 /// Un dossier ouvert pour la surveillance.
@@ -167,6 +176,21 @@ pub fn lower_priority() -> io::Result<()> {
     // SAFETY: `GetCurrentProcess` renvoie un pseudo-handle toujours valide,
     // qu'il ne faut pas fermer ; `SetPriorityClass` ne prend que des valeurs.
     let ok = unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Passe le **thread courant** en mode arrière-plan : Windows abaisse sa
+/// priorité CPU, mais aussi ses priorités d'accès au disque et à la mémoire.
+/// Le reste du processus (l'interface du jalon 6) garde la priorité normale.
+pub fn background_thread() -> io::Result<()> {
+    // SAFETY: `GetCurrentThread` renvoie un pseudo-handle toujours valide,
+    // qu'il ne faut pas fermer ; `SetThreadPriority` ne prend que des valeurs.
+    // Le mode arrière-plan ne s'applique qu'au thread courant, comme l'exige
+    // la documentation de `THREAD_MODE_BACKGROUND_BEGIN`.
+    let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }

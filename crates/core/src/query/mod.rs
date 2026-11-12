@@ -112,6 +112,65 @@ pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, Sear
     })
 }
 
+/// Les positions à surligner dans chacun des documents `docs` (triés) :
+/// intervalles `(début, fin)` inclus, triés et fusionnés.
+///
+/// Ce sont les occurrences de tous les termes des feuilles positives : mots
+/// exacts, autres flexions, formes sans accents, termes proches d'une faute
+/// de frappe. Pour une phrase, la première occurrence en entier, mots vides
+/// compris. Les mots sous une négation ne sont jamais surlignés.
+///
+/// Positions et non mots : l'appelant retrouve le texte en relisant le
+/// document avec le même découpage qu'à l'indexation (voir
+/// [`crate::snippet`]). Le surlignage est donc exactement celui de la
+/// recherche, sans réanalyser le texte.
+pub fn highlights(
+    index: &impl IndexRead,
+    input: &str,
+    docs: &[DocId],
+) -> Result<Vec<Vec<(u32, u32)>>, SearchError> {
+    let query = parse(input)?;
+    let plan = plan::build(index, &query)?;
+    let mut out: Vec<Vec<(u32, u32)>> = vec![Vec::new(); docs.len()];
+    for leaf in plan.positive_leaves() {
+        match leaf {
+            plan::Leaf::Group(group) => {
+                for t in &group.terms {
+                    for (slot, positions) in out.iter_mut().zip(index.positions_in(t.id, docs)?) {
+                        slot.extend(positions.into_iter().map(|p| (p, p)));
+                    }
+                }
+            }
+            plan::Leaf::Phrase(phrase) => {
+                for (slot, doc) in out.iter_mut().zip(docs) {
+                    if let Ok(i) = phrase.docs.binary_search(doc) {
+                        let first = phrase.first[i];
+                        slot.push((first, first.saturating_add(phrase.span)));
+                    }
+                }
+            }
+        }
+    }
+    for ranges in &mut out {
+        *ranges = merge_ranges(std::mem::take(ranges));
+    }
+    Ok(out)
+}
+
+/// Trie des intervalles inclus et fusionne ceux qui se chevauchent ou se
+/// touchent.
+fn merge_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

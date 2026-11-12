@@ -370,6 +370,21 @@ pub fn lower_priority() -> io::Result<()> {
     }
 }
 
+/// Passe le **thread courant** en arrière-plan : priorité CPU et disque
+/// abaissées pour lui seul (sans effet hors Windows). À appeler au début d'un
+/// thread d'indexation, quand le reste du processus (une interface) doit
+/// garder la priorité normale.
+pub fn background_thread() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win32::background_thread()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 /// Surveille le dossier de `index` et le tient à jour, jusqu'à ce que `stop`
 /// passe à vrai.
 ///
@@ -535,6 +550,8 @@ impl Merger {
         self.thread = std::thread::Builder::new()
             .name("indexfiles-merge".into())
             .spawn(move || {
+                // Une fusion n'est jamais urgente : elle laisse la main.
+                let _ = background_thread();
                 loop {
                     match index.maybe_merge() {
                         Ok(Some(report)) => {

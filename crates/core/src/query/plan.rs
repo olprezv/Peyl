@@ -51,6 +51,10 @@ pub struct PhraseHits {
     pub counts: Vec<u32>,
     /// Position du premier mot de la première occurrence.
     pub first: Vec<u32>,
+    /// Écart entre le premier et le dernier mot retenu de la phrase : une
+    /// occurrence couvre les positions `first ..= first + span` (mots vides
+    /// intermédiaires compris).
+    pub span: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -363,5 +367,6 @@ fn find_phrase(index: &impl IndexRead, groups: &[Group], offsets: &[u32]) -> Res
             hits.first.push(first);
         }
     }
+    hits.span = offsets.last().copied().unwrap_or(0);
     Ok(hits)
 }
