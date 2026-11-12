@@ -742,3 +742,74 @@ fn validation_vide_sans_effet() {
     assert!(!report.changed);
     assert_eq!(index.snapshot().generation(), generation);
 }
+
+/// Options dont l'interruption est déjà demandée.
+fn cancelled_options() -> BuildOptions {
+    BuildOptions {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..BuildOptions::default()
+    }
+}
+
+#[test]
+fn interruption_ne_supprime_rien() {
+    let (work, dir) = workspace("interruption");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let before = index.snapshot().doc_count();
+    let generation = index.snapshot().generation();
+    // Des fichiers ont disparu, mais la passe est interrompue avant de les
+    // avoir constatés : rien n'est supprimé, rien n'est validé pour rien.
+    fs::remove_dir_all(work.join("notes")).unwrap();
+    let report = sync(&index, &work, &cancelled_options()).unwrap();
+    assert!(report.interrupted);
+    assert_eq!((report.added, report.removed), (0, 0));
+    assert_eq!(index.snapshot().doc_count(), before);
+    assert_eq!(index.snapshot().generation(), generation);
+    // La passe suivante, complète, fait le travail.
+    let report = sync(&index, &work, &BuildOptions::default()).unwrap();
+    assert!(!report.interrupted && report.removed > 0);
+    assert_same_as_fresh(&*index.snapshot(), &work, "après interruption");
+}
+
+#[test]
+fn interruption_pendant_une_reconstruction_garde_l_ancien_index() {
+    let (work, dir) = workspace("interruption-reconstruction");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let before = index.snapshot().doc_count();
+    index.rebuild();
+    let report = sync(&index, &work, &cancelled_options()).unwrap();
+    assert!(report.interrupted);
+    assert_eq!(index.snapshot().doc_count(), before, "ancien index entier");
+    drop(index);
+    assert_eq!(DiskIndex::open(&dir).unwrap().doc_count(), before);
+}
+
+#[test]
+fn watcher_arrete_pendant_la_premiere_indexation() {
+    // `watch::run` reçoit le même drapeau que `cancel` : il rend la main
+    // sans attendre la fin de la première passe.
+    let (work, dir) = workspace("arret-watch");
+    let index = Arc::new(Index::open(&dir, &work, false).unwrap());
+    let stop = Arc::new(AtomicBool::new(true));
+    let options = BuildOptions {
+        cancel: Some(stop.clone()),
+        ..BuildOptions::default()
+    };
+    let mut started = None;
+    watch::run(
+        index.clone(),
+        &options,
+        &WatchOptions::default(),
+        &stop,
+        &mut |event| {
+            if let watch::WatchEvent::Started(report) = event {
+                started = Some(report.interrupted);
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(started, Some(true));
+    assert_eq!(index.snapshot().doc_count(), 0);
+}

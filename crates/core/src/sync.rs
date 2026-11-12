@@ -35,6 +35,13 @@
 //! En reconstruction complète ([`Index::rebuild`]), les segments sont écrits
 //! au fil de l'eau mais validés **ensemble, à la fin** : jusque-là, les
 //! recherches voient l'ancien index, entier.
+//!
+//! # Interruption
+//!
+//! [`BuildOptions::cancel`] arrête la passe entre deux fichiers. Ce qui n'a
+//! pas été parcouru n'a pas été vu : rien n'est supprimé, et ce qui a été lu
+//! est validé ([`SyncReport::interrupted`]). En reconstruction complète, rien
+//! n'est validé : l'ancien index reste entier.
 
 use std::collections::HashSet;
 use std::fs;
@@ -68,6 +75,8 @@ pub struct SyncReport {
     /// Génération de l'index après la passe.
     pub generation: u64,
     pub ocr: Option<OcrStats>,
+    /// La passe a été interrompue ([`BuildOptions::cancel`]) avant la fin.
+    pub interrupted: bool,
 }
 
 impl SyncReport {
@@ -89,6 +98,7 @@ impl SyncReport {
         self.pages_needing_ocr += other.pages_needing_ocr;
         self.commits += other.commits;
         self.generation = self.generation.max(other.generation);
+        self.interrupted |= other.interrupted;
         if other.ocr.is_some() {
             self.ocr = other.ocr;
         }
@@ -152,7 +162,13 @@ pub fn sync_paths(
         commit: Commit::default(),
         report: &mut report,
     };
-    for scope in &scopes {
+    let cancelled = || {
+        options
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    'scopes: for scope in &scopes {
         // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce
         // que l'index y aurait est retiré.
         if scope_excluded(&root, scope, &options.excludes) {
@@ -166,6 +182,10 @@ pub fn sync_paths(
             }
             Ok(_) => {
                 for entry in walk::files(scope, &options.excludes) {
+                    if cancelled() {
+                        pass.report.interrupted = true;
+                        break 'scopes;
+                    }
                     match entry {
                         Ok(path) if path.starts_with(&index_dir) => {}
                         Ok(path) => pass.file(path)?,
@@ -178,6 +198,19 @@ pub fn sync_paths(
                 }
             }
         }
+    }
+    if pass.report.interrupted {
+        if pass.rebuilding {
+            // Une reconstruction ne se valide qu'en entier : on abandonne, l'ancien
+            // index reste tel quel (les segments écrits deviennent des orphelins,
+            // supprimés à la prochaine ouverture).
+            drop(pass);
+            report.ocr = options.ocr.as_ref().map(Ocr::stats);
+            return Ok(report);
+        }
+        // Ce qui n'a pas été parcouru n'a pas été vu : on ne supprime rien, on
+        // valide ce qui a été lu.
+        pass.incomplete.extend(scopes.iter().cloned());
     }
     pass.finish()?;
     report.ocr = options.ocr.as_ref().map(Ocr::stats);

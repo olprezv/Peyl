@@ -36,6 +36,10 @@ pub struct BuildOptions {
     /// Au-delà de cette estimation de la mémoire occupée par les documents
     /// lus, la réconciliation écrit un segment (voir [`sync`]).
     pub memory_budget: usize,
+    /// Passé à vrai par un autre thread, interrompt la réconciliation entre
+    /// deux fichiers (voir [`sync`]). Sert à arrêter vite une longue
+    /// première indexation (fermeture de l'interface, changement de dossier).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Budget mémoire par défaut des documents en attente d'écriture : 64 Mo.
@@ -48,6 +52,7 @@ impl Default for BuildOptions {
             max_file_bytes: extract::DEFAULT_MAX_FILE_BYTES,
             ocr: None,
             memory_budget: DEFAULT_MEMORY_BUDGET,
+            cancel: None,
         }
     }
 }
