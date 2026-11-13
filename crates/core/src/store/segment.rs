@@ -694,14 +694,13 @@ impl<'a> TermPostings<'a> {
                 t += 1;
             }
             let wanted = t < targets.len() && targets[t] == doc;
-            for i in 0..tf {
-                let position = positions.varint_u32()?;
-                if wanted && i == 0 {
-                    out[t] = Some(position);
-                }
-            }
             if wanted {
+                // Seule la première position sert ; les autres sont sautées.
+                out[t] = Some(positions.varint_u32()?);
+                positions.skip_varints(tf - 1)?;
                 t += 1;
+            } else {
+                positions.skip_varints(tf)?;
             }
         }
         Ok(out)
@@ -742,27 +741,29 @@ impl TermPostings<'_> {
                 t += 1;
             }
             let wanted = t < targets.len() && targets[t] == doc;
+            if !wanted {
+                // Un document qui ne sert pas : ses positions sont sautées sans
+                // être décodées (jalon 9).
+                positions.skip_varints(tf)?;
+                continue;
+            }
             let mut previous: u32 = 0;
             for i in 0..tf {
                 let delta = positions.varint_u32()?;
-                if wanted {
-                    // 1re position, puis écarts strictement positifs.
-                    let position = if i == 0 {
-                        delta
-                    } else if delta == 0 {
-                        return Err(corrupt("positions non triées"));
-                    } else {
-                        previous
-                            .checked_add(delta)
-                            .ok_or_else(|| corrupt("position hors limites"))?
-                    };
-                    out[t].push(position);
-                    previous = position;
-                }
+                // 1re position, puis écarts strictement positifs.
+                let position = if i == 0 {
+                    delta
+                } else if delta == 0 {
+                    return Err(corrupt("positions non triées"));
+                } else {
+                    previous
+                        .checked_add(delta)
+                        .ok_or_else(|| corrupt("position hors limites"))?
+                };
+                out[t].push(position);
+                previous = position;
             }
-            if wanted {
-                t += 1;
-            }
+            t += 1;
         }
         Ok(out)
     }

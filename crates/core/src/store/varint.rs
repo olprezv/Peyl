@@ -72,6 +72,34 @@ impl<'a> Cursor<'a> {
         Err(corrupt("varint trop long"))
     }
 
+    /// Saute `n` varints sans les décoder (jalon 9) : il suffit de compter les
+    /// octets qui en terminent un (bit de poids fort à 0), 8 octets à la fois.
+    /// Les valeurs sautées ne sont pas vérifiées (le CRC de la section l'a été à
+    /// l'ouverture) ; un tampon trop court donne toujours une erreur.
+    pub fn skip_varints(&mut self, n: u32) -> Result<(), StoreError> {
+        let rest = self.rest();
+        let mut left = n;
+        let mut i = 0;
+        while left > 8 && i + 8 <= rest.len() {
+            let word = u64::from_le_bytes(rest[i..i + 8].try_into().unwrap());
+            let ends = (!word & 0x8080_8080_8080_8080).count_ones();
+            if ends >= left {
+                break;
+            }
+            left -= ends;
+            i += 8;
+        }
+        while left > 0 {
+            let byte = *rest.get(i).ok_or_else(|| corrupt("varint tronqué"))?;
+            i += 1;
+            if byte & 0x80 == 0 {
+                left -= 1;
+            }
+        }
+        self.pos += i;
+        Ok(())
+    }
+
     pub fn varint_u32(&mut self) -> Result<u32, StoreError> {
         u32::try_from(self.varint()?).map_err(|_| corrupt("valeur hors limites (u32)"))
     }
@@ -108,6 +136,46 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sauter n varints laisse le curseur exactement où l'aurait laissé le
+    /// décodage de ces n valeurs (petites, grandes, mêlées, par blocs de 8 ou
+    /// non) ; un tampon trop court donne une erreur.
+    #[test]
+    fn sauter_sans_decoder() {
+        let mut state = 0x2545_F491u64;
+        let values: Vec<u64> = (0..2000)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                match i % 4 {
+                    0 => state % 100,
+                    1 => state % 20_000,
+                    2 => state >> (state % 60),
+                    _ => 1,
+                }
+            })
+            .collect();
+        let mut buf = Vec::new();
+        for &v in &values {
+            put(&mut buf, v);
+        }
+        for n in [0usize, 1, 7, 8, 9, 15, 16, 17, 100, 1999] {
+            let mut decoded = Cursor::new(&buf);
+            for _ in 0..n {
+                decoded.varint().unwrap();
+            }
+            let mut skipped = Cursor::new(&buf);
+            skipped.skip_varints(n as u32).unwrap();
+            assert_eq!(skipped.pos(), decoded.pos(), "n = {n}");
+            assert_eq!(skipped.varint().unwrap(), values[n]);
+        }
+        let mut all = Cursor::new(&buf);
+        all.skip_varints(2000).unwrap();
+        assert!(all.is_empty());
+        assert!(Cursor::new(&buf).skip_varints(2001).is_err());
+        assert!(Cursor::new(&[0x80, 0x80]).skip_varints(1).is_err());
+    }
 
     fn encode(v: u64) -> Vec<u8> {
         let mut out = Vec::new();
