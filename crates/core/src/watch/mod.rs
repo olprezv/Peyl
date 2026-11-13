@@ -370,6 +370,16 @@ pub fn lower_priority() -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+pub use win32::ProcessMemory;
+
+/// Mémoire du processus courant (Windows seulement ; `None` ailleurs ou en
+/// cas d'échec). Sert au banc d'essai (jalon 7).
+#[cfg(windows)]
+pub fn process_memory() -> Option<ProcessMemory> {
+    win32::process_memory().ok()
+}
+
 /// Passe le **thread courant** en arrière-plan : priorité CPU et disque
 /// abaissées pour lui seul (sans effet hors Windows). À appeler au début d'un
 /// thread d'indexation, quand le reste du processus (une interface) doit

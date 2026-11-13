@@ -18,6 +18,7 @@
 //! | `SetPriorityClass`       | passer en priorité basse                              |
 //! | `GetCurrentThread`       | le thread courant (pseudo-handle, jalon 6)            |
 //! | `SetThreadPriority`      | un seul thread en arrière-plan : CPU et disque (jalon 6) |
+//! | `K32GetProcessMemoryInfo`| mémoire du processus, pour le banc d'essai (jalon 7)  |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -99,6 +100,81 @@ unsafe extern "system" {
     fn GetCurrentThread() -> Handle;
 
     fn SetThreadPriority(thread: Handle, priority: i32) -> i32;
+
+    fn K32GetProcessMemoryInfo(process: Handle, counters: *mut ProcessMemoryCounters, size: u32) -> i32;
+}
+
+/// `PROCESS_MEMORY_COUNTERS_EX` de la documentation Microsoft (`SIZE_T` =
+/// `usize`), champ pour champ et dans le même ordre (`repr(C)`).
+#[repr(C)]
+#[derive(Default)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+}
+
+/// Mémoire du processus courant, en octets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessMemory {
+    /// Mémoire physique occupée en ce moment (« working set »).
+    pub working_set: usize,
+    /// Le plus haut « working set » depuis le lancement.
+    pub peak_working_set: usize,
+    /// Mémoire privée réservée (ce que le Gestionnaire des tâches affiche).
+    pub private: usize,
+}
+
+/// Mémoire du processus courant.
+pub fn process_memory() -> io::Result<ProcessMemory> {
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        ..ProcessMemoryCounters::default()
+    };
+    // SAFETY: `counters` est une structure `repr(C)` conforme à
+    // `PROCESS_MEMORY_COUNTERS_EX`, vivante pendant l'appel, dont la taille
+    // exacte est passée (et rappelée dans `cb`) : la fonction n'écrit pas
+    // au-delà. Le pseudo-handle du processus courant est toujours valide.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ProcessMemory {
+        working_set: counters.working_set_size,
+        peak_working_set: counters.peak_working_set_size,
+        private: counters.private_usage,
+    })
+}
+
+/// Le chemin sous sa forme « verbatim » (`\\?\C:\…`, `\\?\UNC\serveur\…`),
+/// la seule que `CreateFileW` accepte au-delà de 260 caractères (jalon 7).
+/// La bibliothèque standard fait la même chose pour ses propres appels, mais
+/// pas pour les nôtres. Un chemin verbatim n'est plus normalisé par Windows :
+/// on le rend d'abord absolu (`std::path::absolute` retire `.`, `..` et les
+/// `/`).
+/// Renvoie le chemin en UTF-16, sans le zéro final.
+fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    Ok(match path.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => [utf16(r"\\?\"), wide].concat(),
+        // `\\serveur\partage\…` → `\\?\UNC\serveur\partage\…`
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::UNC(..)) => {
+            [utf16(r"\\?\UNC\"), wide[2..].to_vec()].concat()
+        }
+        // Déjà verbatim, forme d'appareil (`\\.\`) ou chemin sans lecteur.
+        _ => wide,
+    })
 }
 
 /// Un dossier ouvert pour la surveillance.
@@ -107,7 +183,8 @@ pub struct Directory(OwnedHandle);
 
 impl Directory {
     pub fn open(path: &Path) -> io::Result<Directory> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut wide = verbatim(path)?;
+        wide.push(0);
         // SAFETY: `wide` est un chemin UTF-16 terminé par un zéro, qui vit
         // jusqu'à la fin de l'appel. Les attributs de sécurité et le modèle
         // sont nuls, ce que la documentation autorise.
