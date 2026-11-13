@@ -41,9 +41,9 @@ pub struct BuildOptions {
     /// deux fichiers (voir [`sync`]). Sert à arrêter vite une longue
     /// première indexation (fermeture de l'interface, changement de dossier).
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Nombre de threads qui lisent et extraient les fichiers en parallèle
-    /// (jalon 7). L'analyse et l'écriture restent sur le thread appelant,
-    /// dans l'ordre du parcours. 1 : tout sur le thread appelant. Ignoré
+    /// Nombre de threads qui lisent, extraient et analysent les fichiers en
+    /// parallèle (jalons 7 et 8). L'ajout au lot et l'écriture restent sur le
+    /// thread appelant, dans l'ordre du parcours. 1 : tout sur le thread appelant. Ignoré
     /// (1) quand l'OCR est activé : Tesseract occupe déjà tout un cœur.
     pub threads: usize,
     /// Passe les threads d'extraction en mode arrière-plan (CPU, disque et

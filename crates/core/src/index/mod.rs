@@ -13,8 +13,10 @@
 //! Les requêtes ne connaissent que le trait [`IndexRead`], et fonctionnent donc
 //! sur l'une comme sur l'autre.
 
+mod analyzed;
 mod memory;
 
+pub use analyzed::{AnalyzedDoc, Analyzer};
 pub use memory::InMemoryIndex;
 
 use std::path::PathBuf;

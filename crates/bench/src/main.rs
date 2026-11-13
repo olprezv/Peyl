@@ -77,6 +77,12 @@ enum Command {
         #[arg(long)]
         stat_first: bool,
     },
+    /// Fusionne tout l'index en un seul segment (jalon 8 : comparer deux
+    /// index octet pour octet, quel que soit leur découpage en segments).
+    Compact {
+        #[arg(long)]
+        index_dir: PathBuf,
+    },
     /// Mesure l'ouverture de l'index, les requêtes et les extraits.
     Search {
         #[arg(long)]
@@ -110,11 +116,30 @@ fn main() {
             every,
             stat_first,
         } => run_extract(&corpus, every, stat_first),
+        Command::Compact { index_dir } => run_compact(&index_dir),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");
         std::process::exit(1);
     }
+}
+
+fn run_compact(index_dir: &Path) -> Result<(), String> {
+    let snapshot = DiskIndex::open(index_dir).map_err(|e| e.to_string())?;
+    let index = Index::open(index_dir, snapshot.root(), snapshot.ocr()).map_err(|e| e.to_string())?;
+    drop(snapshot);
+    let start = Instant::now();
+    match index.compact().map_err(|e| e.to_string())? {
+        Some(report) => println!(
+            "{} segment(s) fusionnés : {} documents, {}, en {:.1?}",
+            report.inputs,
+            report.docs,
+            mb(report.bytes),
+            start.elapsed()
+        ),
+        None => println!("déjà compact"),
+    }
+    Ok(())
 }
 
 fn run_corpus(out: &Path, files: usize, seed: u64) -> Result<(), String> {
@@ -247,9 +272,9 @@ fn run_index(
     }
     println!();
     println!(
-        "| passe | total | parcours | taille/date | lecture+extraction | analyse | attente | écriture | fusions | lus | débit | ajoutés | inchangés | illisibles |"
+        "| passe | total | parcours | taille/date | lecture+extraction | analyse | ajout au lot | attente | écriture | fusions | lus | débit | ajoutés | inchangés | illisibles |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for p in &passes {
         let t: &Timings = &p.report.timings;
         let rate = if p.total.as_secs_f64() > 0.0 {
@@ -258,13 +283,14 @@ fn run_index(
             "-".into()
         };
         println!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             p.label,
             secs(p.total),
             secs(t.walk),
             secs(t.stat),
             secs(t.extract),
             secs(t.analyze),
+            secs(t.insert),
             secs(t.wait),
             secs(t.write),
             secs(p.merge),

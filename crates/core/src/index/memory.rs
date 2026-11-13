@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
+use super::analyzed::{AnalyzedDoc, Analyzer};
 use super::{DocId, DocMeta, FileStamp, IndexRead, Posting, TermId};
-use crate::analysis::{self, Language, QueryToken, WordForms, tokenizer::tokenize};
+use crate::analysis::QueryToken;
 use crate::extract::Extracted;
 use crate::hash::FxHashMap;
-use crate::location::LocationMap;
 use crate::store::StoreError;
 
 #[derive(Debug, Default)]
@@ -16,10 +16,13 @@ pub struct InMemoryIndex {
     /// pour trouver `données` (voir [`WordForms::unaccented`]). Le plus
     /// souvent un seul terme par clé.
     unaccented: FxHashMap<String, Vec<TermId>>,
-    /// Token brut → terme, une table par langue (jalon 7). Partagé par tous
-    /// les documents du lot : un mot déjà vu dans un autre document n'est pas
-    /// racinisé de nouveau. `None` : mot vide ou token trop long.
-    words: [FxHashMap<Box<str>, Option<TermId>>; 2],
+    /// L'analyseur de [`Self::add_document`] (jalon 8). L'indexation
+    /// parallèle n'en a pas besoin : chaque thread d'extraction a le sien, et
+    /// passe ses documents déjà analysés à [`Self::add_analyzed`].
+    analyzer: Analyzer,
+    /// Pour chaque analyseur qui a envoyé des documents à ce lot : ses numéros
+    /// de termes et de formes déjà rattachés (jalon 8, voir [`Link`]).
+    links: FxHashMap<u64, Link>,
     /// Indexé par `TermId`. Chaque liste est triée par `DocId` croissant.
     postings: Vec<Vec<Posting>>,
     /// Le terme de chaque `TermId` (inverse de `vocab`), pour l'écriture sur disque.
@@ -31,6 +34,22 @@ pub struct InMemoryIndex {
     approx_bytes: usize,
 }
 
+/// Ce qu'un lot sait des numéros d'un analyseur (jalon 8) : un raccourci.
+///
+/// `terms[r]` : identifiant, dans le lot, du terme `r` de l'analyseur
+/// ([`UNKNOWN`] s'il n'a pas encore été vu). `forms[f]` : la clé sans accents de
+/// la forme `f` est déjà enregistrée. Un nouveau lot ou un analyseur remis à
+/// zéro (nouveau numéro) repart d'une table vide : rien n'y est jamais faux,
+/// au pire absent. Ces tables ne comptent pas dans l'estimation de la mémoire,
+/// qui ne doit dépendre que des documents (quelques octets par terme).
+#[derive(Debug, Default)]
+struct Link {
+    terms: Vec<TermId>,
+    forms: Vec<bool>,
+}
+
+const UNKNOWN: TermId = TermId::MAX;
+
 impl InMemoryIndex {
     pub fn new() -> Self {
         Self::default()
@@ -38,82 +57,90 @@ impl InMemoryIndex {
 
     /// Analyse et ajoute un document. Renvoie son identifiant.
     ///
-    /// L'analyse se fait **au fil de l'eau** : chaque token part directement
-    /// dans l'index, sans liste intermédiaire de tous les tokens du document.
-    /// Un cache (token brut → terme), partagé par tous les documents du lot,
-    /// évite de raciniser plusieurs fois le même mot : dans un texte, la
-    /// plupart des occurrences sont des répétitions, et d'un document à
-    /// l'autre aussi (jalon 7 : l'analyse en était deux fois plus lente).
+    /// L'analyse passe par un [`Analyzer`] gardé par l'index : son cache
+    /// (token brut → terme) évite de raciniser plusieurs fois le même mot,
+    /// dans un document et d'un document à l'autre.
     pub fn add_document(&mut self, path: PathBuf, stamp: FileStamp, extracted: &Extracted) -> DocId {
+        let analyzed = self.analyzer.analyze(extracted);
+        self.add_analyzed(path, stamp, analyzed)
+    }
+
+    /// Ajoute un document déjà analysé ([`Analyzer::analyze`], peut-être sur
+    /// un autre thread). Renvoie son identifiant.
+    ///
+    /// Les positions sont déjà prêtes ; reste à trouver l'identifiant de
+    /// chaque terme distinct du document. Pour un terme que le même analyseur
+    /// a déjà envoyé dans ce lot, c'est un accès à un tableau ([`Link`]) ;
+    /// sinon, une recherche par le texte dans le vocabulaire.
+    ///
+    /// Le résultat ne dépend que de la suite des documents ajoutés, pas de
+    /// l'analyseur qui les a préparés (ni de ce que son cache contenait) :
+    /// l'estimation de la mémoire, qui décide de l'écriture des segments, non
+    /// plus.
+    pub fn add_analyzed(&mut self, path: PathBuf, stamp: FileStamp, analyzed: AnalyzedDoc) -> DocId {
         let doc = DocId::try_from(self.docs.len()).expect("plus de 4 milliards de documents");
-        let units = extracted.units();
-        let language = analysis::detect_language(&units);
-        let lang = match language {
-            Language::French => 0,
-            Language::English => 1,
-        };
-
-        // Positions de chaque terme dans ce document.
-        let mut local: FxHashMap<TermId, Vec<u32>> = FxHashMap::default();
-        let mut unit_starts = Vec::with_capacity(units.len());
-        let mut position: u32 = 0;
-
-        for unit in &units {
-            unit_starts.push(position);
-            for token in tokenize(unit) {
-                let id = match self.words[lang].get(token.text) {
-                    Some(&id) => id,
-                    None => {
-                        let id = analysis::analyze_word(language, token.text).map(|f| self.intern(f));
-                        self.approx_bytes += 48 + token.text.len();
-                        self.words[lang].insert(token.text.into(), id);
-                        id
-                    }
-                };
-                // Un mot vide occupe une position sans produire de terme.
-                if let Some(id) = id {
-                    local.entry(id).or_default().push(position);
-                }
-                position = position.saturating_add(1);
+        let link = self.links.entry(analyzed.analyzer).or_default();
+        let mut ids: Vec<TermId> = Vec::with_capacity(analyzed.term_count());
+        for (i, &r) in analyzed.term_refs.iter().enumerate() {
+            let r = r as usize;
+            if let Some(&id) = link.terms.get(r)
+                && id != UNKNOWN
+            {
+                ids.push(id);
+                continue;
             }
+            let term = analyzed.term(i);
+            let id = match self.vocab.get(term) {
+                Some(&id) => id,
+                None => {
+                    let id = TermId::try_from(self.postings.len()).expect("vocabulaire trop grand");
+                    self.approx_bytes += 96 + 2 * term.len();
+                    self.terms.push(term.to_string());
+                    self.vocab.insert(term.to_string(), id);
+                    self.postings.push(Vec::new());
+                    id
+                }
+            };
+            if link.terms.len() <= r {
+                link.terms.resize(r + 1, UNKNOWN);
+            }
+            link.terms[r] = id;
+            ids.push(id);
         }
-
+        for (i, (&slot, &form)) in analyzed.key_terms.iter().zip(&analyzed.form_refs).enumerate() {
+            let form = form as usize;
+            if link.forms.get(form) == Some(&true) {
+                continue; // forme déjà enregistrée dans ce lot
+            }
+            let (key, id) = (analyzed.key(i), ids[slot as usize]);
+            match self.unaccented.get_mut(key) {
+                Some(list) if list.contains(&id) => {}
+                Some(list) => list.push(id),
+                None => {
+                    self.approx_bytes += 64 + key.len();
+                    self.unaccented.insert(key.to_string(), vec![id]);
+                }
+            }
+            if link.forms.len() <= form {
+                link.forms.resize(form + 1, false);
+            }
+            link.forms[form] = true;
+        }
         // `doc` est plus grand que tous les DocId déjà présents : chaque liste
         // reste triée.
-        for (id, positions) in local {
+        for (positions, &id) in analyzed.positions.into_iter().zip(&ids) {
             self.approx_bytes += 32 + 4 * positions.len();
             self.postings[id as usize].push(Posting { doc, positions });
         }
-        self.approx_bytes += 128 + path.as_os_str().len() + 4 * unit_starts.len();
+        self.approx_bytes += 128 + path.as_os_str().len() + 4 * analyzed.locations.unit_count();
         self.docs.push(DocMeta {
             path,
-            language,
-            token_count: position,
-            locations: LocationMap::new(extracted.kind, unit_starts),
+            language: analyzed.language,
+            token_count: analyzed.token_count,
+            locations: analyzed.locations,
             stamp,
         });
         doc
-    }
-
-    /// L'identifiant du terme, créé s'il est nouveau ; enregistre aussi sa clé
-    /// sans accents.
-    fn intern(&mut self, forms: WordForms) -> TermId {
-        let id = match self.vocab.get(&forms.term) {
-            Some(&id) => id,
-            None => {
-                let id = TermId::try_from(self.postings.len()).expect("vocabulaire trop grand");
-                self.approx_bytes += 96 + 2 * forms.term.len() + forms.unaccented.len();
-                self.terms.push(forms.term.clone());
-                self.vocab.insert(forms.term, id);
-                self.postings.push(Vec::new());
-                id
-            }
-        };
-        let ids = self.unaccented.entry(forms.unaccented).or_default();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-        id
     }
 
     /// Estimation de la mémoire occupée par l'index, en octets.
@@ -290,7 +317,7 @@ mod tests {
 
     #[test]
     fn token_trop_long_consomme_une_position() {
-        let long = "a".repeat(analysis::MAX_TOKEN_CHARS + 1);
+        let long = "a".repeat(crate::analysis::MAX_TOKEN_CHARS + 1);
         let index = index_of(&[&format!("{long} fin")]);
         assert_eq!(index.positions("fin", 0), Some(&[1u32][..]));
     }

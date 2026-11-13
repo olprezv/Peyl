@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 
 use crate::BuildOptions;
 use crate::extract::{self, ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
-use crate::index::{FileStamp, InMemoryIndex};
+use crate::index::{AnalyzedDoc, Analyzer, FileStamp, InMemoryIndex};
 use crate::store::{Commit, Failure, Index, Staged, StoreError};
 use crate::walk;
 
@@ -96,12 +96,18 @@ pub struct Timings {
     /// Avec plusieurs threads d'extraction, c'est la somme de leurs temps :
     /// elle peut dépasser la durée totale.
     pub extract: Duration,
-    /// Analyse et index en mémoire : tokenisation, racinisation, postings.
+    /// Analyse : tokenisation, racinisation, positions de chaque terme.
+    /// Faite par les threads d'extraction (jalon 8) : comme `extract`, c'est
+    /// la somme de leurs temps.
     pub analyze: Duration,
+    /// Ajout des documents analysés au lot en mémoire (vocabulaire,
+    /// postings), sur le thread appelant, dans l'ordre du parcours.
+    pub insert: Duration,
     /// Encodage, écriture et validation des segments.
     pub write: Duration,
-    /// Attente des threads d'extraction par le thread qui analyse : le temps
-    /// où l'extraction, et non l'analyse, était le facteur limitant.
+    /// Attente des threads d'extraction par le thread appelant : le temps où
+    /// l'extraction et l'analyse, et non l'ajout au lot ou l'écriture, étaient
+    /// le facteur limitant.
     pub wait: Duration,
     /// Octets des fichiers extraits.
     pub bytes: u64,
@@ -113,6 +119,7 @@ impl Timings {
         self.stat += other.stat;
         self.extract += other.extract;
         self.analyze += other.analyze;
+        self.insert += other.insert;
         self.write += other.write;
         self.wait += other.wait;
         self.bytes += other.bytes;
@@ -199,6 +206,7 @@ pub fn sync_paths(
         seen: HashSet::new(),
         incomplete: Vec::new(),
         batch: InMemoryIndex::new(),
+        analyzer: Analyzer::new(),
         staged: Vec::new(),
         commit: Commit::default(),
         report: &mut report,
@@ -307,57 +315,88 @@ struct Job {
     had_failed: bool,
 }
 
-/// Un fichier lu.
+/// Un fichier lu et analysé.
 struct Done {
     job: Job,
-    result: Result<extract::Extracted, ExtractError>,
-    /// Durée de l'extraction (dans le thread qui l'a faite).
+    result: Result<Read, ExtractError>,
+    /// Durées de l'extraction et de l'analyse (dans le thread qui les a faites).
     took: Duration,
+    analyzed_in: Duration,
 }
 
-/// Extrait le fichier d'un `Job`. Une panique dans un extracteur (bibliothèque
-/// de lecture d'un format, fichier piégé) devient un échec ordinaire : le
-/// fichier est noté illisible puis ignoré. Sans cela, dans un thread
-/// d'extraction, la panique tuerait le thread sans rendre de résultat, et la
-/// passe attendrait ce résultat pour toujours.
-fn extract_job(job: Job, extract_options: &ExtractOptions<'_>) -> Done {
+/// Ce qu'un fichier lisible a donné.
+struct Read {
+    doc: AnalyzedDoc,
+    pages_needing_ocr: u32,
+}
+
+/// Extrait puis analyse le fichier d'un `Job` (jalon 8 : l'analyse se fait
+/// dans le thread d'extraction, avec son propre `analyzer`).
+///
+/// Une panique dans un extracteur (bibliothèque de lecture d'un format,
+/// fichier piégé) ou dans l'analyse devient un échec ordinaire : le fichier
+/// est noté illisible puis ignoré. Sans cela, dans un thread d'extraction, la
+/// panique tuerait le thread sans rendre de résultat, et la passe attendrait
+/// ce résultat pour toujours.
+fn extract_job(job: Job, extract_options: &ExtractOptions<'_>, analyzer: &mut Analyzer) -> Done {
     let start = Instant::now();
-    let result = without_panic(|| extract::extract_file(&job.path, extract_options));
+    let extracted = without_panic(|| extract::extract_file(&job.path, extract_options));
+    let took = start.elapsed();
+    let start = Instant::now();
+    let result = extracted.and_then(|extracted| {
+        let read = without_panic(|| {
+            Ok(Read {
+                doc: analyzer.analyze(&extracted),
+                pages_needing_ocr: extracted.pages_needing_ocr,
+            })
+        });
+        if read.is_err() {
+            // Interrompu au milieu d'un document : le cache n'est plus sûr.
+            *analyzer = Analyzer::new();
+        }
+        read
+    });
     Done {
         job,
         result,
-        took: start.elapsed(),
+        took,
+        analyzed_in: start.elapsed(),
     }
 }
 
-fn without_panic(
-    extract: impl FnOnce() -> Result<extract::Extracted, ExtractError>,
-) -> Result<extract::Extracted, ExtractError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract)).unwrap_or_else(|_| {
+fn without_panic<T>(work: impl FnOnce() -> Result<T, ExtractError>) -> Result<T, ExtractError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
         Err(ExtractError::Io(std::io::Error::other(
             "erreur interne pendant la lecture du fichier",
         )))
     })
 }
 
-/// L'extraction des fichiers, sur le thread appelant ou en parallèle
-/// (jalon 7).
+/// Fichiers en cours (lus, pas encore ajoutés au lot) par thread d'extraction.
+/// Les résultats sont traités dans l'ordre : un gros fichier en tête de file
+/// retient tous ceux qui le suivent. Avec une file courte (2 par thread au
+/// jalon 7), les threads attendaient derrière lui (jalon 8).
+const IN_FLIGHT_PER_THREAD: usize = 8;
+
+/// L'extraction et l'analyse des fichiers, sur le thread appelant ou en
+/// parallèle (jalon 7 pour l'extraction, jalon 8 pour l'analyse).
 ///
 /// ```text
 ///  thread appelant                        threads d'extraction (N)
-///  parcours ─► taille/date ─► Job ──────► lecture + extraction
+///  parcours ─► taille/date ─► Job ──────► lecture + extraction + analyse
 ///                                              │
-///  analyse + lot ◄─ remis dans l'ordre ◄─ Done ┘
+///  ajout au lot ◄─ remis dans l'ordre ◄─ Done ┘
 /// ```
 ///
-/// Seule l'extraction (lecture du disque, décodage PDF/DOCX/PPTX) est
-/// parallèle : l'analyse remplit l'index en mémoire, qui n'a qu'un
-/// propriétaire. Les résultats sont remis **dans l'ordre du parcours** : les
-/// identifiants de documents, donc les segments écrits, sont exactement ceux
-/// d'une extraction séquentielle.
+/// Chaque thread lit, extrait (PDF/DOCX/PPTX) et analyse (tokens, racines,
+/// positions) ses fichiers avec son propre [`Analyzer`] ; le thread appelant
+/// ne fait plus qu'ajouter les documents analysés au lot en mémoire, qui n'a
+/// qu'un propriétaire. Les résultats sont remis **dans l'ordre du parcours** :
+/// les identifiants de documents, donc les segments écrits, sont exactement
+/// ceux d'une passe sur un seul thread.
 ///
-/// La mémoire reste bornée : au plus `2 × N` fichiers sont en cours (lus,
-/// pas encore analysés), et leur taille cumulée ne dépasse pas la moitié du
+/// La mémoire reste bornée : au plus `IN_FLIGHT_PER_THREAD × N` fichiers sont en cours (lus,
+/// pas encore ajoutés au lot), et leur taille cumulée ne dépasse pas la moitié du
 /// budget mémoire (sauf s'il n'y en a qu'un, pour qu'un gros fichier passe).
 enum Pipeline<'scope> {
     Inline,
@@ -402,6 +441,7 @@ impl<'scope> Pipeline<'scope> {
                     if background {
                         let _ = crate::watch::background_thread();
                     }
+                    let mut analyzer = Analyzer::new();
                     loop {
                         // Le verrou n'est tenu que le temps de prendre un fichier.
                         let job = match jobs.lock() {
@@ -410,7 +450,11 @@ impl<'scope> Pipeline<'scope> {
                         };
                         let Ok(job) = job else { return };
                         if done
-                            .send(extract_job(job, &ExtractOptions { max_bytes, ocr: None }))
+                            .send(extract_job(
+                                job,
+                                &ExtractOptions { max_bytes, ocr: None },
+                                &mut analyzer,
+                            ))
                             .is_err()
                         {
                             return;
@@ -428,7 +472,7 @@ impl<'scope> Pipeline<'scope> {
             in_flight: 0,
             in_flight_bytes: 0,
             sizes: Default::default(),
-            max_in_flight: 2 * threads,
+            max_in_flight: IN_FLIGHT_PER_THREAD * threads,
             max_bytes: (options.memory_budget / 2) as u64,
             _workers: workers,
         })
@@ -442,7 +486,8 @@ impl<'scope> Pipeline<'scope> {
                     max_bytes: pass.options.max_file_bytes,
                     ocr: pass.options.ocr.as_ref(),
                 };
-                return pass.complete(extract_job(job, &options));
+                let done = extract_job(job, &options, &mut pass.analyzer);
+                return pass.complete(done);
             }
             Pipeline::Pool(pool) => pool,
         };
@@ -508,6 +553,8 @@ struct Pass<'a> {
     /// Chemins qu'on n'a pas pu parcourir : on n'y supprime rien.
     incomplete: Vec<PathBuf>,
     batch: InMemoryIndex,
+    /// L'analyseur de l'extraction sur le thread appelant (un seul thread).
+    analyzer: Analyzer,
     /// Segments écrits, pas encore validés (reconstruction complète).
     staged: Vec<Staged>,
     /// Ce que la validation finale changera.
@@ -581,7 +628,12 @@ impl Pass<'_> {
     /// Le résultat de l'extraction d'un fichier, traité dans l'ordre du
     /// parcours : ajout au lot, échec noté, ou suppression.
     fn complete(&mut self, done: Done) -> Result<(), StoreError> {
-        let Done { job, result, took } = done;
+        let Done {
+            job,
+            result,
+            took,
+            analyzed_in,
+        } = done;
         let Job {
             path,
             stamp,
@@ -590,16 +642,17 @@ impl Pass<'_> {
             ..
         } = job;
         self.report.timings.extract += took;
+        self.report.timings.analyze += analyzed_in;
         match result {
-            Ok(extracted) => {
-                self.report.pages_needing_ocr += extracted.pages_needing_ocr as usize;
+            Ok(read) => {
+                self.report.pages_needing_ocr += read.pages_needing_ocr as usize;
                 self.report.timings.bytes += stamp.size;
                 if had_failed {
                     self.commit.forget_failures.push(path.clone());
                 }
                 let start = Instant::now();
-                self.batch.add_document(path, stamp, &extracted);
-                self.report.timings.analyze += start.elapsed();
+                self.batch.add_analyzed(path, stamp, read.doc);
+                self.report.timings.insert += start.elapsed();
                 if was_indexed {
                     self.report.modified += 1;
                 } else {
@@ -710,7 +763,7 @@ mod tests {
     /// la passe qui attend son résultat.
     #[test]
     fn panique_d_un_extracteur_devient_un_echec() {
-        let result = without_panic(|| panic!("extracteur piégé"));
+        let result: Result<(), _> = without_panic(|| panic!("extracteur piégé"));
         assert!(matches!(result, Err(ExtractError::Io(_))));
         let ok = without_panic(|| Ok(extract::text::from_string("ok".into())));
         assert!(ok.is_ok());
