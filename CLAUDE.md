@@ -43,9 +43,11 @@ est écrit de zéro.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
    **✔ terminé** (explication : `docs/jalon5.md`)
 6. Interface Tauri type Spotlight. **✔ terminé** (explication : `docs/jalon6.md`)
-   - Prochain : jalon 7, à démarrer seulement sur demande explicite.
    - Question ouverte : WebView2 contacte Microsoft (voir `docs/jalon6.md`, section 9.3).
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
+   **✔ terminé** (explication et mesures : `docs/jalon7.md`)
+   - Tous les jalons prévus sont faits. La suite (explorateur de fichiers, pistes de
+     `docs/jalon7.md` section 12) ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -65,8 +67,8 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
   (CRLF, BOM et encodages non UTF-8 y sont testés volontairement).
 - Robustesse Windows : gérer le BOM UTF-8, les fins de ligne CRLF, les fichiers non UTF-8
   (repli en Windows-1252), sans jamais paniquer sur un fichier invalide. Un fichier
-  illisible est noté puis ignoré. Les chemins de plus de 260 caractères ne sont pas
-  encore testés (à vérifier au jalon 7).
+  illisible est noté puis ignoré. Les chemins de plus de 260 caractères sont testés
+  depuis le jalon 7 (`core/tests/long_paths.rs`).
 
 - Avant chaque commit : `cargo fmt --all`, `cargo clippy --workspace --all-targets` sans
   avertissement, `cargo test --workspace` vert.
@@ -80,10 +82,23 @@ fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -q -p indexfiles-cli -- index <dossier> [--full] [--ocr [--tesseract EXE]] [-v] [--index-dir D]
+cargo run -q -p indexfiles-cli -- index <dossier> [--full] [--ocr [--tesseract EXE]] [--threads N] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- watch <dossier> [--ocr [--tesseract EXE]] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
+```
+
+Banc d'essai (jalon 7, voir `docs/jalon7.md` section 14) : corpus et index de mesure
+dans `target/bench/` (ignoré par git). Les mesures de temps se font sur un binaire déjà
+lancé une fois : la première lecture d'un fichier, et souvent le premier lancement d'un
+binaire fraîchement compilé, sont freinés par l'antivirus.
+
+```
+cargo build --release -p indexfiles-bench
+target\release\indexfiles-bench corpus target\bench\synth --files 20000
+target\release\indexfiles-bench index target\bench\synth --index-dir target\bench\idx-synth [--threads N]
+target\release\indexfiles-bench extract target\bench\synth [--every N]
+target\release\indexfiles-bench search --index-dir target\bench\idx-synth --suite synth|rust
 ```
 
 Application (depuis `ui/`, après `npm install`) :

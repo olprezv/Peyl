@@ -1,7 +1,7 @@
 # Architecture
 
-Statut : **jalons 1 à 6 réalisés**. L'application (jalon 6) est expliquée dans
-[`jalon6.md`](jalon6.md). Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 7 réalisés**. L'application (jalon 6) est expliquée dans
+[`jalon6.md`](jalon6.md), les mesures et optimisations (jalon 7) dans [`jalon7.md`](jalon7.md). Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
 segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
@@ -18,6 +18,7 @@ IndexFiles/
 │   │   └── src/
 │   │       ├── lib.rs          build_index : parcours + extraction + indexation
 │   │       ├── location.rs     Location, LocationMap (position → page/ligne)
+│   │       ├── hash.rs         FxHash écrit de zéro, pour les tables de l'analyse (jalon 7)
 │   │       ├── extract/        lecture des formats → texte + localisation
 │   │       │   ├── mod.rs      Extracted, choix selon l'extension, taille max
 │   │       │   ├── text.rs     TXT, Markdown, code (BOM, CRLF, UTF-16, Windows-1252)
@@ -47,13 +48,14 @@ IndexFiles/
 │   │       │   ├── varint.rs      entiers à longueur variable, lecture bornée
 │   │       │   ├── crc32.rs       somme de contrôle
 │   │       │   ├── strtable.rs    table de chaînes triées, préfixes partagés, blocs
-│   │       │   ├── segment.rs     format du fichier segment (écriture, lecture)
+│   │       │   ├── segment.rs     format du segment ; postings lus à la demande (jalon 7)
 │   │       │   ├── manifest.rs    MANIFEST v2 : segments, suppressions, échecs (jalon 5)
 │   │       │   ├── reader.rs      DiskIndex : plusieurs segments lus comme un seul (jalon 5)
 │   │       │   ├── writer.rs      Index : écrivain unique, validations, instantanés (jalon 5)
 │   │       │   ├── merge.rs       fusion de segments, politique par niveaux (jalon 5)
 │   │       │   └── mod.rs         erreurs, enregistrement complet, ménage
-│   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale, interruptible
+│   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale, interruptible,
+│   │       │                   extraction en parallèle (jalon 7)
 │   │       ├── watch/          surveillance des dossiers (jalon 5)
 │   │       │   ├── mod.rs      watcher, regroupement des rafales, boucle watch::run
 │   │       │   └── win32.rs    FFI kernel32 écrite à la main (seul code unsafe)
@@ -61,6 +63,7 @@ IndexFiles/
 │   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage,
 │   │                           incrémental et watcher (jalon 5)
 │   ├── cli/   (indexfiles-cli, binaire `indexfiles` : arguments, affichage)
+│   ├── bench/ (indexfiles-bench : corpus synthétique, mesures, jalon 7)
 │   └── app/   (indexfiles-app, application Tauri, jalon 6)
 │       ├── src/engine.rs       moteur sans Tauri : écrivain, lecture seule, extraits
 │       ├── src/settings.rs     réglages JSON
@@ -497,6 +500,14 @@ La surface d'attaque est donc surtout la lecture des formats.
 29. **Tesseract non embarqué** ; lancement au démarrage en option, désactivé par défaut.
 30. **Priorité basse par thread** (`THREAD_MODE_BACKGROUND_BEGIN`) : CPU et disque du
     seul thread d'indexation, l'interface garde la priorité normale.
+31. **Jalon 7** ([`jalon7.md`](jalon7.md)) : mesurer avant d'optimiser, avec un banc
+    d'essai sans dépendance nouvelle. Extraction en parallèle (un quart des cœurs, 1 à 4
+    threads ; 1 avec l'OCR), analyse sur le thread appelant, résultats remis dans l'ordre
+    du parcours (segments identiques). Cache de mots partagé par le lot et FxHash. Date
+    prise dans la liste du dossier pour conclure « inchangé ». Postings lus à la demande
+    (fichiers ouverts en partage avec suppression). `search_top` : seuls les meilleurs
+    sont triés et localisés. Vocabulaire mis à plat par instantané pour la recherche
+    approchée. Format sur disque inchangé.
 
 ## 10. Environnement de développement
 

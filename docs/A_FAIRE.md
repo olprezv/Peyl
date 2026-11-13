@@ -1,7 +1,9 @@
-# À faire à la reprise (état au 2026-11-12)
+# À faire à la reprise (état au 2026-11-13)
 
-Jalon 6 **terminé et commité** : l'application Tauri (`crates/app`, `ui/`). Les 208 tests
-passent. L'explication est dans `docs/jalon6.md`. Rien n'est en cours.
+Jalon 7 **terminé et commité** : banc d'essai (`crates/bench`), optimisations de
+l'indexation, de la mémoire et de la recherche, chemins de plus de 260 caractères. Les
+217 tests passent. L'explication et toutes les mesures sont dans `docs/jalon7.md`. Rien
+n'est en cours. Les sept jalons prévus sont faits.
 
 ## À faire par l'auteur
 - **Essayer la fenêtre** (rien de visuel n'a pu être vérifié, l'écran était utilisé) :
@@ -9,38 +11,35 @@ passent. L'explication est dans `docs/jalon6.md`. Rien n'est en cours.
   temporaire, puis sur tes vrais cours.
 - **Décider pour WebView2** (`docs/jalon6.md`, sections 9.3 et 13) : le runtime de
   Microsoft ouvre une connexion vers `52.96.x.x:443` que les arguments de Chromium ne
-  coupent pas. L'application et la page n'en font aucune (journal réseau à l'appui).
-  Options :
-  - l'accepter et le documenter ;
-  - une stratégie de groupe ou un pare-feu, hors de l'application ;
-  - une autre interface que WebView2.
+  coupent pas. Il occupe aussi 329 Mo de mémoire (jalon 7, section 8.3).
+- **Antivirus** (jalon 7, section 3) : la première lecture de chaque fichier est freinée
+  par l'antivirus installé (24 min pour 66 000 fichiers HTML). Rien n'a été changé dans
+  ses réglages ; une exclusion du dossier indexé serait un choix de sécurité à faire
+  soi-même.
+- Ouvrir depuis l'application un fichier au chemin de plus de 260 caractères (non vérifié :
+  `explorer.exe` a ses propres limites).
 - Dire quels lecteurs PDF et éditeurs tu utilises, si tu veux l'ouverture « à la bonne
   page ou ligne ».
-- Le raccourci par défaut est `Alt+Shift+Space` (modifiable dans les réglages).
 
 ## Questions réglées
 - OCR désactivé par défaut : gardé. Watcher : FFI `kernel32` à la main.
-- Jalon 6 :
-  - extraits par relecture du fichier ;
-  - Tesseract non embarqué ;
-  - lancement au démarrage en option, désactivé par défaut.
+- Jalon 6 : extraits par relecture du fichier ; Tesseract non embarqué ; lancement au
+  démarrage en option, désactivé par défaut.
+- Jalon 7 : pas de profileur ni de dépendance nouvelle ; threads d'extraction = un quart
+  des cœurs (1 à 4), 1 avec l'OCR ; format sur disque inchangé.
 
-## Ensuite : jalon 7 (sur demande explicite)
-- Benchmark sur plus de 20 000 fichiers : indexation, recherche par type de requête,
-  latence des extraits (gros PDF), mémoire de l'application.
-- Profilage avant toute optimisation.
+## Suite possible (sur demande)
+- Objectif long terme : un **explorateur de fichiers**, pas seulement un moteur.
+- Pistes de performance restantes : `docs/jalon7.md`, section 12 (analyse en parallèle,
+  négation seule, ouverture sans relire tout le fichier, fusion au fil de l'eau).
 
-## Pistes notées (jalon 7 ou plus tard)
-- Jalon 3 : fautes dans le suffixe (`convolutoin`) ; recherche approchée ~25 ms sur
-  297 000 termes ; top-k avec un tas, WAND.
-- Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?), à
-  mesurer ; OCR des images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ;
-  images à l'envers (180°).
+## Pistes notées (plus tard)
+- Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
+- Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?) ; OCR des
+  images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ; images à
+  l'envers (180°).
 - Jalon 5 :
-  - segments lus en entier en RAM (lecture par blocs ?) ;
   - clés sans accents « périmées » après suppression (voir `jalon5.md`, section 14) ;
-  - première indexation ralentie par l'antivirus (lecture à froid) ;
-  - chemins de plus de 260 caractères ;
   - `fusion_pendant_les_modifications` n'est qu'un test de fumée ;
   - mise à niveau d'un vrai index au format 1 jamais essayée.
 - Jalon 6 :
