@@ -51,8 +51,12 @@ est écrit de zéro.
 9. Performance, troisième passe : profil de l'analyse, détection de langue, découpage
    ASCII, cache de mots compact, file plus longue, positions sautées sans décodage.
    **✔ terminé** (explication et mesures : `docs/jalon9.md`)
-   - La suite (explorateur de fichiers, pistes de `docs/jalon9.md` section 8) ne démarre
-     que sur demande explicite.
+10. Explorateur de fichiers : deuxième fenêtre, tous les lecteurs, état d'index de chaque
+    fichier, recherche dans le dossier affiché (nom et contenu), opérations sûres
+    (renommer sans écraser, nouveau dossier, Corbeille, jamais de suppression définitive).
+    **✔ terminé** (explication et mesures : `docs/jalon10.md`)
+   - La suite (pistes de `docs/jalon10.md` section 16) ne démarre que sur demande
+     explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -106,6 +110,7 @@ target\release\indexfiles-bench extract target\bench\synth [--every N]
 target\release\indexfiles-bench search --index-dir target\bench\idx-synth --suite synth|rust
 target\release\indexfiles-bench compact --index-dir target\bench\idx-synth   # un seul segment (jalon 8)
 target\release\indexfiles-bench analyze target\bench\synth [--every 8]   # profil de l'analyse (jalon 9)
+target\release\indexfiles-bench browse C:\Windows\WinSxS [--index-dir D --name mots]   # listing, tri, recherche par nom (jalon 10)
 ```
 
 Application (depuis `ui/`, après `npm install`) :
@@ -123,7 +128,11 @@ essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
 `INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer ;
 `INDEXFILES_TRACE=1` journalise les commandes sur stderr. Ne pas faire de captures
 d'écran ni simuler de frappes : l'écran est celui de l'auteur, souvent en cours
-d'utilisation. Lancer l'application avec `--hidden` pour les essais sans fenêtre.
+d'utilisation. Lancer l'application avec `--hidden` pour les essais sans fenêtre ;
+`--hidden --explorer <dossier>` crée l'explorateur (jalon 10) sans le montrer. Après un
+lancement arrêté de force, attendre que son processus WebView2 orphelin se termine (une
+minute environ) : sinon le suivant échoue (`0x800700AA`, ressource en cours d'utilisation).
+Ne jamais créer de fenêtre avec d'autres `additionalBrowserArgs` que ceux de `main`.
 
 `index` est incrémental (seuls les fichiers changés sont relus) ; `watch` tient l'index à
 jour au fil de l'eau. Un seul écrivain par dossier d'index (fichier `LOCK`) : un `index`
@@ -134,7 +143,8 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
-(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités, mémoire du processus),
+(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités, mémoire du processus ;
+lecteurs, dossiers connus, Corbeille au jalon 10),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de

@@ -1,12 +1,20 @@
-# À faire à la reprise (état au 2026-11-13)
+# À faire à la reprise (état au 2026-11-13, fin de journée)
 
-Jalon 9 **terminé et commité** : profil de l'analyse, détection de langue deux fois plus
-rapide, découpage ASCII, cache de mots compact (presque deux fois moins de mémoire), file de
-64 fichiers par thread, positions sautées sans être décodées, interruption rapide. Les 229
-tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7 et 8 :
-`docs/jalon7.md`, `docs/jalon8.md`). Rien n'est en cours.
+Jalon 10 **terminé et commité** : l'explorateur de fichiers. Une deuxième fenêtre parcourt
+tous les lecteurs, montre l'état d'index de chaque fichier, cherche dans le dossier affiché
+(par le nom et par le contenu), renomme sans écraser, crée des dossiers et envoie à la
+Corbeille (jamais de suppression définitive). Les 249 tests passent (un de plus, lancé à la
+main, utilise la vraie Corbeille). Explication et mesures : `docs/jalon10.md`. Rien n'est en
+cours.
 
 ## À faire par l'auteur
+- **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon10.md`, sections 13
+  et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
+  `indexfiles-app --explorer <dossier>`. À regarder : liste virtuelle, menu contextuel,
+  renommage (F2), confirmation de la Corbeille (Suppr), « Copier le chemin » (Ctrl+Maj+C,
+  non essayé dans WebView2).
+- **Deux fichiers de test sont dans ta Corbeille** (`indexfiles-test-corbeille-a.txt`,
+  `indexfiles-test-corbeille b.txt`), déposés par le test `corbeille_vraie` : à vider.
 - **Essayer la fenêtre** (rien de visuel n'a pu être vérifié, l'écran était utilisé) :
   `docs/jalon6.md`, section 15. D'abord avec `INDEXFILES_DATA_DIR` vers un dossier
   temporaire, puis sur tes vrais cours.
@@ -23,6 +31,8 @@ tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7
   page ou ligne ».
 
 ## Questions réglées
+- Jalon 10 : opérations sûres seulement (renommer, nouveau dossier, Corbeille ; pas de
+  copier/coller) ; tous les lecteurs ; deuxième fenêtre. Format sur disque inchangé.
 - OCR désactivé par défaut : gardé. Watcher : FFI `kernel32` à la main.
 - Jalon 6 : extraits par relecture du fichier ; Tesseract non embarqué ; lancement au
   démarrage en option, désactivé par défaut.
@@ -35,9 +45,9 @@ tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7
   sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
-- **Décidé le 2026-11-13 : le prochain jalon (10) sera l'explorateur de fichiers.** À
-  planifier au début de la prochaine session.
-- Objectif long terme : un **explorateur de fichiers**, pas seulement un moteur.
+- Jalon 11 possible : `docs/jalon10.md`, section 16 (copier/coller et déplacer, ouvrir à
+  la bonne page, filtres `type:` et `modifié:`, onglets, icônes de Windows, plusieurs
+  dossiers indexés).
 - Pistes de performance restantes : `docs/jalon9.md`, section 8 (analyse hors découpage,
   extraction des PDF, taille/date sur le thread appelant, phrases à mots fréquents).
 - **Refaire les mesures sur une machine au repos** : les jalons 8 et 9 ont été mesurés sur
@@ -46,6 +56,12 @@ tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7
   au jalon 9) : `docs/jalon9.md`, section 8.
 
 ## Pistes notées (plus tard)
+- Jalon 10 :
+  - renommage : petite course entre la vérification et `rename` (`MoveFileExW` sans
+    remplacement la fermerait) ;
+  - boîte « supprimer définitivement ? » de Windows sans fenêtre parente : peut s'ouvrir
+    derrière l'explorateur ;
+  - taille de la fenêtre de l'explorateur non retenue ; icônes de Windows absentes.
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
 - Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?) ; OCR des
   images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ; images à
