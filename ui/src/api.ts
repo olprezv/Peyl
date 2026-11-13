@@ -207,6 +207,9 @@ export const explorer = {
   cancelTransfer: (id: number) => invoke<boolean>("explorer_cancel_transfer", { id }),
 };
 
+/** Depuis l'explorateur : ouvrir les réglages (jalon 12). */
+export const openSettings = () => invoke<void>("open_settings");
+
 /** Depuis la fenêtre de recherche : ouvrir l'explorateur sur ce chemin. */
 export const openExplorer = (path: string | null) => invoke<void>("open_explorer", { path });
 

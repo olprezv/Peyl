@@ -12,6 +12,7 @@ import {
   onExplore,
   onStatus,
   onTransfer,
+  openSettings,
   type EntryView,
   type ExplorerSearch,
   type Hit,
@@ -920,6 +921,14 @@ const searchPlaceholder = computed(() =>
       </label>
 
       <div class="actions">
+        <button class="icon" title="Réglages" aria-label="Réglages" @click="openSettings()">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2" />
+            <path
+              d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5"
+            />
+          </svg>
+        </button>
         <button class="icon" title="Nouveau dossier (Ctrl+Maj+N)" aria-label="Nouveau dossier" @click="newFolder">
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5zM10 8.5v5M7.5 11h5" />
@@ -950,6 +959,12 @@ const searchPlaceholder = computed(() =>
         </button>
       </div>
     </header>
+
+    <p v-if="status?.phase === 'noFolder'" class="banner">
+      Aucun dossier n'est indexé : l'explorateur parcourt tes lecteurs, mais la recherche dans le
+      contenu est vide.
+      <button class="primary" @click="openSettings()">Choisir un dossier à indexer</button>
+    </p>
 
     <div class="main">
       <Sidebar
@@ -1280,6 +1295,23 @@ const searchPlaceholder = computed(() =>
 
 .search.off .lens {
   stroke: var(--muted);
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  font-size: var(--t-small);
+}
+
+.banner .primary {
+  margin-left: auto;
+  flex: none;
+  padding: 5px 12px;
 }
 
 .main {

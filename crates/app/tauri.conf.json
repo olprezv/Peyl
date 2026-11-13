@@ -46,6 +46,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "IndexFiles",
+    "category": "Productivity",
+    "shortDescription": "Explorateur de fichiers et moteur de recherche local",
+    "longDescription": "Explorateur de fichiers avec recherche plein texte dans les cours, notes, PDF, DOCX et PPTX. 100 % local : aucun accès réseau.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -55,6 +59,12 @@
     "windows": {
       "webviewInstallMode": {
         "type": "skip"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["French"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
       }
     }
   }

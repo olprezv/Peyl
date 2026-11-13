@@ -416,6 +416,13 @@ fn open_explorer(app: AppHandle, path: Option<String>) -> Result<(), String> {
     show_explorer(&app, path, true).map_err(|e| e.to_string())
 }
 
+/// Depuis l'explorateur (jalon 12) : les réglages, dans la petite fenêtre
+/// (dossier indexé, OCR, raccourci, lancement au démarrage).
+#[tauri::command]
+fn open_settings(app: AppHandle) {
+    show(&app, "settings");
+}
+
 /// Le chemin à ouvrir au démarrage de l'explorateur (une seule fois).
 #[tauri::command]
 fn explorer_target(state: State<'_, AppState>) -> Option<String> {
@@ -539,11 +546,11 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) {
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Rechercher", true, None::<&str>)?;
     let explore = MenuItem::with_id(app, "explore", "Explorateur", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Rechercher", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Réglages", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &explore, &settings, &quit])?;
+    let menu = Menu::with_items(app, &[&explore, &open, &settings, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("IndexFiles")
         .menu(&menu)
@@ -562,7 +569,8 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show(tray.app_handle(), "search");
+                // Un gestionnaire d'événement : la fenêtre est créée dans un thread.
+                spawn_explorer(tray.app_handle(), None, true);
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -597,7 +605,8 @@ fn main() {
             |app, args, _cwd| match explorer_arg(&args) {
                 // `--hidden` aussi : pour les essais, sans rien montrer.
                 Some(path) => spawn_explorer(app, path, !args.iter().any(|a| a == HIDDEN_ARG)),
-                None => show(app, "search"),
+                // Relancer l'application (double-clic, menu Démarrer) : l'explorateur.
+                None => spawn_explorer(app, None, true),
             },
         ))
         .plugin(tauri_plugin_dialog::init())
@@ -639,14 +648,12 @@ fn main() {
             tray(app.handle())?;
             engine.configure(&settings);
 
-            if let Some(path) = explore {
-                // L'explorateur parcourt tous les lecteurs : il n'a pas besoin
-                // d'un dossier indexé.
-                show_explorer(app.handle(), path, !hidden)?;
-            } else if settings.root.is_none() {
-                show(app.handle(), "settings");
-            } else if !hidden {
-                show(app.handle(), "search");
+            // Jalon 12 : l'explorateur est la fenêtre principale. Un double-clic
+            // sur l'application l'ouvre ; le lancement au démarrage de Windows
+            // (`--hidden`) ne montre rien. Sans dossier indexé, l'explorateur le dit
+            // et propose les réglages : il parcourt les lecteurs sans index.
+            if !hidden || explore.is_some() {
+                show_explorer(app.handle(), explore.flatten(), !hidden)?;
             }
             Ok(())
         })
@@ -701,7 +708,8 @@ fn main() {
             explorer_icons,
             explorer_subdirs,
             explorer_transfer,
-            explorer_cancel_transfer
+            explorer_cancel_transfer,
+            open_settings
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")
