@@ -173,6 +173,9 @@ pub struct DiskIndex {
     /// Le vocabulaire vivant, à plat, construit à la première recherche
     /// approchée (jalon 7, voir [`Vocabulary`]).
     vocabulary: OnceLock<Result<Vocabulary, String>>,
+    /// Rang de chaque document dans l'ordre des chemins, calculé à la première
+    /// recherche qui en a besoin (jalon 8, voir [`IndexRead::path_ranks`]).
+    path_ranks: OnceLock<Vec<u32>>,
 }
 
 /// Le vocabulaire vivant d'un instantané, fusionné et mis à plat : tous les
@@ -320,6 +323,7 @@ impl DiskIndex {
             avg_doc_len,
             failures: manifest.failures.clone(),
             vocabulary: OnceLock::new(),
+            path_ranks: OnceLock::new(),
         })
     }
 
@@ -613,6 +617,10 @@ impl IndexRead for DiskIndex {
 
     fn avg_doc_len(&self) -> f64 {
         self.avg_doc_len
+    }
+
+    fn path_ranks(&self) -> Option<&[u32]> {
+        Some(self.path_ranks.get_or_init(|| crate::index::ranks_by_path(self)))
     }
 }
 

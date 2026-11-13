@@ -122,6 +122,19 @@ pub trait IndexRead {
         total as f64 / f64::from(n)
     }
 
+    /// Le rang de chaque document dans l'ordre de leurs chemins
+    /// (`ranks[doc]`), si l'index le garde (jalon 8). À score égal, les
+    /// résultats sont classés par chemin ; sur des dizaines de milliers de
+    /// résultats à égalité (une négation seule : tous à 0), comparer les
+    /// chemins composant par composant était l'essentiel du temps de la
+    /// recherche. Comparer deux rangs revient au même, en une instruction.
+    ///
+    /// `None` (l'index en mémoire, qui change à chaque document ajouté) :
+    /// les chemins sont comparés directement.
+    fn path_ranks(&self) -> Option<&[u32]> {
+        None
+    }
+
     /// La première position du terme dans un document.
     fn first_position(&self, term: TermId, doc: DocId) -> Result<Option<u32>, StoreError> {
         Ok(self.first_positions(term, &[doc])?[0])
@@ -131,4 +144,16 @@ pub trait IndexRead {
     fn locate(&self, doc: DocId, position: u32) -> Option<Location> {
         self.doc(doc).locations.locate(position)
     }
+}
+
+/// Le rang de chaque document dans l'ordre de leurs chemins
+/// (voir [`IndexRead::path_ranks`]) : un tri de tous les documents, une fois.
+pub fn ranks_by_path(index: &(impl IndexRead + ?Sized)) -> Vec<u32> {
+    let mut by_path: Vec<DocId> = (0..index.doc_count()).collect();
+    by_path.sort_by(|&a, &b| index.doc(a).path.cmp(&index.doc(b).path));
+    let mut ranks = vec![0u32; by_path.len()];
+    for (rank, &doc) in by_path.iter().enumerate() {
+        ranks[doc as usize] = rank as u32;
+    }
+    ranks
 }

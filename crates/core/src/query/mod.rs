@@ -81,6 +81,12 @@ pub struct SearchOutcome {
     pub corrections: Vec<Correction>,
 }
 
+/// À partir de ce nombre de résultats, le classement utilise le rang des
+/// chemins ([`IndexRead::path_ranks`]) au lieu de comparer les chemins. En
+/// dessous, comparer quelques chemins coûte moins que de calculer les rangs
+/// la première fois.
+const PATH_RANKS_FROM: usize = 1000;
+
 /// Analyse, évalue et classe une requête : tous les résultats.
 pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, SearchError> {
     search_top(index, input, usize::MAX)
@@ -110,13 +116,28 @@ pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<S
 
     let scores = rank::scores(index, &plan, &docs)?;
     let mut ranked: Vec<(DocId, f64)> = docs.into_iter().zip(scores).collect();
+    // Beaucoup de résultats : le rang des chemins (calculé une fois par
+    // instantané) remplace la comparaison des chemins (jalon 8). L'ordre est
+    // le même.
+    let ranks = if ranked.len() >= PATH_RANKS_FROM {
+        index.path_ranks()
+    } else {
+        None
+    };
     let order = |a: &(DocId, f64), b: &(DocId, f64)| {
-        b.1.total_cmp(&a.1)
-            .then_with(|| index.doc(a.0).path.cmp(&index.doc(b.0).path))
+        b.1.total_cmp(&a.1).then_with(|| match ranks {
+            Some(ranks) => ranks[a.0 as usize].cmp(&ranks[b.0 as usize]),
+            None => index.doc(a.0).path.cmp(&index.doc(b.0).path),
+        })
     };
     if limit < ranked.len() {
         if limit == 0 {
             ranked.clear();
+        } else if ranks.is_some() {
+            // Comparer deux résultats ne coûte plus rien : sélection directe
+            // des `limit` meilleurs, en temps linéaire.
+            ranked.select_nth_unstable_by(limit - 1, order);
+            ranked.truncate(limit);
         } else {
             // Le `limit`-ième meilleur score, trouvé sur les seuls nombres :
             // aucune comparaison de chemins. Seuls les documents qui l'atteignent
@@ -522,6 +543,52 @@ mod tests {
                 assert_eq!(top.hits, all.hits[..k.min(all.hits.len())], "{q} k={k}");
                 assert_eq!(top.corrections, all.corrections);
                 assert_eq!(top.only_stopwords, all.only_stopwords);
+            }
+        }
+    }
+
+    /// Au-delà de [`PATH_RANKS_FROM`] résultats, l'index sur disque classe
+    /// les égalités par rang de chemin (jalon 8) : même ordre que l'index en
+    /// mémoire, qui compare les chemins. Les documents sont ajoutés dans un
+    /// ordre sans rapport avec celui des chemins (`d10` avant `d9`…).
+    #[test]
+    fn rang_des_chemins_meme_ordre_que_les_chemins() {
+        let n = 3 * PATH_RANKS_FROM as u32;
+        let mut memory = InMemoryIndex::new();
+        for i in 0..n {
+            let j = (i * 7919) % n;
+            let text = match j % 3 {
+                0 => "signal bruit",
+                1 => "signal",
+                _ => "bruit",
+            };
+            memory.add_document(
+                PathBuf::from(format!("dossier/d{j}.txt")),
+                FileStamp::default(),
+                &from_string(text.to_string()),
+            );
+        }
+        let disk = crate::store::DiskIndex::from_segment_bytes(crate::store::segment::encode(
+            &memory,
+            std::path::Path::new(""),
+        ))
+        .unwrap();
+        assert!(disk.path_ranks().is_some());
+        for q in ["-signal", "signal", "signal OR bruit", "-zzz"] {
+            let all = search(&memory, q).unwrap();
+            assert!(all.total >= PATH_RANKS_FROM, "{q}");
+            for k in [0, 1, 7, 50, all.total - 1, all.total, all.total + 1] {
+                let expected = &all.hits[..k.min(all.total)];
+                let paths = |hits: &[Hit], index: &dyn Fn(DocId) -> PathBuf| {
+                    hits.iter().map(|h| (index(h.doc), h.score)).collect::<Vec<_>>()
+                };
+                let got = search_top(&disk, q, k).unwrap();
+                assert_eq!(got.total, all.total, "{q} k={k}");
+                assert_eq!(
+                    paths(&got.hits, &|d| disk.doc(d).path.clone()),
+                    paths(expected, &|d| memory.doc(d).path.clone()),
+                    "{q} k={k}"
+                );
             }
         }
     }
