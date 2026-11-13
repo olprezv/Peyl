@@ -19,20 +19,24 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use indexfiles_core::extract::ExtractOptions;
+use indexfiles_core::browse::Coverage;
 use indexfiles_core::extract::ocr::{self, Ocr};
+use indexfiles_core::extract::{ExtractError, ExtractOptions, Extracted};
 use indexfiles_core::index::FileStamp;
 use indexfiles_core::location::Location;
+use indexfiles_core::query::names;
 use indexfiles_core::snippet::{self, Fragment, SnippetError, Tokenized};
 use indexfiles_core::store::Rebuild;
 use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
-use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, search_top};
+use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, search_top_in};
 use serde::Serialize;
 
 use crate::settings::Settings;
 
 /// Au plus ce nombre de résultats envoyés à l'interface.
 pub const MAX_HITS: usize = 50;
+/// Au plus ce nombre de documents trouvés par leur nom (explorateur).
+pub const MAX_NAMES: usize = 30;
 /// Taille totale des documents relus gardés pour les extraits.
 const CACHE_BYTES: usize = 32 << 20;
 /// Au plus ce nombre de documents relus gardés.
@@ -103,6 +107,9 @@ pub struct SearchResponse {
     pub hits: Vec<HitView>,
     /// Nombre total de résultats (au-delà des `MAX_HITS` envoyés).
     pub total: usize,
+    /// Explorateur seulement : documents dont le nom contient les mots.
+    pub names: Vec<HitView>,
+    pub names_total: usize,
     pub corrections: Vec<CorrectionView>,
     pub only_stopwords: bool,
     pub micros: u64,
@@ -220,7 +227,10 @@ pub struct Engine {
     config: Mutex<Settings>,
     /// Langues de l'OCR qui a indexé (clé du cache OCR), si l'index a l'OCR.
     ocr_languages: Mutex<Option<String>>,
-    last: Mutex<Option<LastSearch>>,
+    /// La dernière recherche de chaque fenêtre (jalon 10) : une recherche dans
+    /// l'explorateur ne doit pas rendre périmés les extraits de la fenêtre de
+    /// recherche, et inversement.
+    last: Mutex<[Option<LastSearch>; 2]>,
     cache: Mutex<DocCache>,
 }
 
@@ -240,7 +250,7 @@ impl Engine {
             }),
             config: Mutex::new(Settings::default()),
             ocr_languages: Mutex::new(None),
-            last: Mutex::new(None),
+            last: Mutex::new([None, None]),
             cache: Mutex::new(DocCache::default()),
         }
     }
@@ -260,7 +270,7 @@ impl Engine {
     pub fn configure(&self, settings: &Settings) {
         self.shutdown();
         *lock(&self.config) = settings.clone();
-        *lock(&self.last) = None;
+        *lock(&self.last) = [None, None];
         let backend = match &settings.root {
             None => {
                 self.shared.set(Phase::NoFolder, None, None, settings.ocr, None);
@@ -438,11 +448,22 @@ impl Engine {
         }
     }
 
+    /// Recherche de la fenêtre de recherche, dans tout l'index.
     pub fn search(&self, seq: u64, query: &str) -> SearchResponse {
+        self.search_in(Slot::Search, seq, query, None)
+    }
+
+    /// Recherche de la fenêtre `slot`, limitée au dossier `scope` (et ses
+    /// sous-dossiers) s'il est donné. `scope` a la casse du disque (voir
+    /// [`disk_path`]). L'explorateur reçoit aussi les documents dont le **nom**
+    /// contient les mots (jalon 10).
+    pub fn search_in(&self, slot: Slot, seq: u64, query: &str, scope: Option<&Path>) -> SearchResponse {
         let mut response = SearchResponse {
             seq,
             hits: Vec::new(),
             total: 0,
+            names: Vec::new(),
+            names_total: 0,
             corrections: Vec::new(),
             only_stopwords: false,
             micros: 0,
@@ -457,7 +478,16 @@ impl Engine {
             return response;
         };
         let start = Instant::now();
-        match search_top(&*snapshot, query, MAX_HITS) {
+        let root = snapshot.root().to_path_buf();
+        if slot == Slot::Explorer {
+            let (docs, total) = names::by_name(&*snapshot, query, scope, MAX_NAMES);
+            response.names_total = total;
+            response.names = docs
+                .into_iter()
+                .map(|doc| hit_view(&snapshot, &root, doc, 0.0, None))
+                .collect();
+        }
+        match search_top_in(&*snapshot, query, MAX_HITS, scope) {
             Ok(outcome) => {
                 response.total = outcome.total;
                 response.only_stopwords = outcome.only_stopwords;
@@ -469,17 +499,16 @@ impl Engine {
                         suggestions: c.suggestions,
                     })
                     .collect();
-                let root = snapshot.root();
                 response.hits = outcome
                     .hits
                     .iter()
-                    .map(|hit| hit_view(&snapshot, root, hit.doc, hit.score, hit.location))
+                    .map(|hit| hit_view(&snapshot, &root, hit.doc, hit.score, hit.location))
                     .collect();
             }
             Err(e) => response.error = Some(e.to_string()),
         }
         response.micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
-        *lock(&self.last) = Some(LastSearch {
+        lock(&self.last)[slot as usize] = Some(LastSearch {
             seq,
             query: query.to_string(),
             snapshot,
@@ -491,7 +520,12 @@ impl Engine {
     /// recherche plus récente a eu lieu entre-temps (l'interface ne les
     /// afficherait pas).
     pub fn snippets(&self, seq: u64, docs: &[u32]) -> Vec<SnippetView> {
-        let (query, snapshot) = match &*lock(&self.last) {
+        self.snippets_in(Slot::Search, seq, docs)
+    }
+
+    /// Comme [`Engine::snippets`], pour la dernière recherche de la fenêtre `slot`.
+    pub fn snippets_in(&self, slot: Slot, seq: u64, docs: &[u32]) -> Vec<SnippetView> {
+        let (query, snapshot) = match &lock(&self.last)[slot as usize] {
             Some(last) if last.seq == seq => (last.query.clone(), last.snapshot.clone()),
             _ => return Vec::new(),
         };
@@ -570,6 +604,62 @@ impl Engine {
     pub fn is_indexed(&self, path: &Path) -> bool {
         self.snapshot().is_some_and(|s| s.docs().any(|d| d.path == path))
     }
+
+    /// Ce que l'index sait des fichiers du dossier `dir` (casse du disque),
+    /// pour l'explorateur.
+    pub fn coverage(&self, dir: &Path) -> Coverage {
+        let snapshot = self.snapshot();
+        Coverage::new(snapshot.as_deref(), dir, &self.excludes())
+    }
+
+    /// Les motifs d'exclusion de l'indexation : ceux par défaut, plus ceux
+    /// des réglages.
+    pub fn excludes(&self) -> Vec<String> {
+        let mut excludes = BuildOptions::default().excludes;
+        excludes.extend(lock(&self.config).excludes.iter().cloned());
+        excludes
+    }
+
+    /// Le dossier indexé, s'il y en a un.
+    pub fn root(&self) -> Option<PathBuf> {
+        self.snapshot()
+            .map(|s| s.root().to_path_buf())
+            .or_else(|| lock(&self.config).root.clone())
+    }
+
+    /// Le texte de `path` pour l'aperçu de l'explorateur : extraction
+    /// ordinaire, sans lancer l'OCR (seul son cache est relu, si l'index l'a).
+    pub fn extract_for_preview(&self, path: &Path, max_bytes: u64) -> Result<Extracted, ExtractError> {
+        let ocr = self.snapshot().is_some_and(|s| s.ocr());
+        let reader = lock(&self.ocr_languages)
+            .clone()
+            .filter(|_| ocr)
+            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+        let options = ExtractOptions {
+            ocr: reader.as_ref(),
+            max_bytes,
+        };
+        indexfiles_core::extract::extract_file(path, &options)
+    }
+}
+
+/// La fenêtre qui cherche : chacune garde sa dernière recherche (et ses
+/// extraits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Search = 0,
+    Explorer = 1,
+}
+
+/// Le chemin absolu avec la casse réelle du disque, comme les chemins de
+/// l'index (`c:\cours` → `C:\Cours`). Les noms introuvables restent tels
+/// quels.
+pub fn disk_path(path: &Path) -> PathBuf {
+    let Ok(path) = std::path::absolute(path) else {
+        return path.to_path_buf();
+    };
+    let drive = path.ancestors().last().unwrap_or(&path).to_path_buf();
+    indexfiles_core::walk::disk_case(&drive, &path)
 }
 
 impl Drop for Engine {

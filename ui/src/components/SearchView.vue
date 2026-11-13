@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from "vue";
-import { api, family, type Hit, type SearchResponse, type Snippet, type Status } from "../api";
+import { api, family, openExplorer, type Hit, type SearchResponse, type Snippet, type Status } from "../api";
 
 const props = defineProps<{ status: Status | null }>();
 const emit = defineEmits<{ settings: [] }>();
@@ -106,6 +106,14 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault();
       if (query.value) query.value = "";
       else void api.hide();
+      break;
+    case "e":
+    case "E":
+      // Jalon 10 : ouvrir l'explorateur sur ce fichier (ou sur le dossier indexé).
+      if (e.ctrlKey) {
+        e.preventDefault();
+        void openExplorer(current.value?.path ?? null).catch((err) => (actionError.value = String(err)));
+      }
       break;
   }
 }

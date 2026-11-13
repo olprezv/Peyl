@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 
 mod engine;
+mod explorer;
 mod settings;
 mod shell;
 
@@ -22,17 +23,30 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use engine::{Engine, SearchResponse, SnippetView, Status};
+use engine::{Engine, SearchResponse, Slot, SnippetView, Status};
+use explorer::{FolderWatch, ListOptions, ListingView, PlacesView, PreviewView};
 use settings::{Paths, Settings};
 
 /// Argument passé par le lancement au démarrage de Windows : ne pas ouvrir
 /// la fenêtre.
 const HIDDEN_ARG: &str = "--hidden";
+/// Ouvrir l'explorateur (jalon 10), éventuellement sur le chemin qui suit :
+/// `indexfiles-app.exe --explorer C:Cours`. Avec `--hidden`, la fenêtre est
+/// créée sans être montrée (essais).
+const EXPLORER_ARG: &str = "--explorer";
+
+/// `Some(chemin éventuel)` si les arguments demandent l'explorateur.
+fn explorer_arg(args: &[String]) -> Option<Option<String>> {
+    let i = args.iter().position(|a| a == EXPLORER_ARG)?;
+    Some(args.get(i + 1).filter(|a| !a.starts_with("--")).cloned())
+}
 
 struct AppState {
     engine: Arc<Engine>,
@@ -45,6 +59,10 @@ struct AppState {
     shortcut_error: Mutex<Option<String>>,
     /// Avertissement à la lecture des réglages.
     settings_warning: Mutex<Option<String>>,
+    /// Le dossier affiché par l'explorateur, surveillé (jalon 10).
+    folders: FolderWatch,
+    /// Où ouvrir l'explorateur à sa création (lu une fois par l'interface).
+    explore_target: Mutex<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -188,6 +206,180 @@ fn hide_window(app: AppHandle) {
     hide(&app);
 }
 
+// ---------------------------------------------------------------------------
+// Explorateur (jalon 10)
+// ---------------------------------------------------------------------------
+
+/// Le contenu d'un dossier. Le dossier est surveillé **avant** d'être lu :
+/// un changement survenu pendant la lecture sera signalé (`dir-changed`).
+#[tauri::command(async)]
+fn explorer_list(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    options: ListOptions,
+) -> Result<ListingView, String> {
+    let path = explorer::parse_location(&path)?;
+    let dir = if path.is_file() {
+        path.parent().map(PathBuf::from).unwrap_or_else(|| path.clone())
+    } else {
+        path.clone()
+    };
+    let handle = app.clone();
+    state.folders.watch(
+        &dir,
+        Arc::new(move |d: &std::path::Path| {
+            let _ = handle.emit_to(EXPLORER, "dir-changed", d.display().to_string());
+        }),
+    );
+    let listing = explorer::list(&state.engine, &path, &options);
+    trace(format_args!(
+        "explorer_list {} : {}",
+        path.display(),
+        match &listing {
+            Ok(l) => format!("{} entrée(s)", l.entries.len()),
+            Err(e) => e.clone(),
+        }
+    ));
+    listing
+}
+
+#[tauri::command(async)]
+fn explorer_places(state: State<'_, AppState>) -> PlacesView {
+    explorer::places(&state.engine)
+}
+
+/// La recherche de l'explorateur : dans le dossier affiché s'il est indexé,
+/// sinon dans tout l'index (`scope` le dit à l'interface).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExplorerSearch {
+    scope: Option<String>,
+    #[serde(flatten)]
+    response: SearchResponse,
+}
+
+#[tauri::command(async)]
+fn explorer_search(state: State<'_, AppState>, seq: u64, query: String, dir: String) -> ExplorerSearch {
+    let scope = explorer::parse_location(&dir)
+        .ok()
+        .and_then(|d| explorer::search_scope(&state.engine, &d));
+    let response = state
+        .engine
+        .search_in(Slot::Explorer, seq, &query, scope.as_deref());
+    trace(format_args!(
+        "explorer_search #{seq} : {} + {} par nom en {} µs",
+        response.total, response.names_total, response.micros
+    ));
+    ExplorerSearch {
+        scope: scope.map(|s| s.display().to_string()),
+        response,
+    }
+}
+
+#[tauri::command(async)]
+fn explorer_snippets(state: State<'_, AppState>, seq: u64, docs: Vec<u32>) -> Vec<SnippetView> {
+    state.engine.snippets_in(Slot::Explorer, seq, &docs)
+}
+
+#[tauri::command(async)]
+fn explorer_preview(state: State<'_, AppState>, seq: u64, path: String) -> PreviewView {
+    explorer::preview(&state.engine, seq, std::path::Path::new(&path))
+}
+
+#[tauri::command(async)]
+fn explorer_rename(path: String, name: String) -> Result<String, String> {
+    explorer::rename(std::path::Path::new(&path), &name)
+}
+
+#[tauri::command(async)]
+fn explorer_new_folder(dir: String) -> Result<String, String> {
+    explorer::create_folder(std::path::Path::new(&dir))
+}
+
+/// Envoie à la Corbeille, après confirmation dans l'interface. Jamais de
+/// suppression définitive : voir `indexfiles_core::browse::recycle`.
+#[tauri::command(async)]
+fn explorer_recycle(paths: Vec<String>) -> Result<(), String> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let result = explorer::recycle(&paths);
+    trace(format_args!(
+        "explorer_recycle {} élément(s) : {result:?}",
+        paths.len()
+    ));
+    result
+}
+
+/// Ouvre un fichier ou un dossier comme un double-clic, ou le montre dans
+/// l'Explorateur de Windows (`reveal`). Contrairement à `open_file`, aucun
+/// lien avec l'index : l'explorateur ouvre ce qu'il affiche.
+#[tauri::command(async)]
+fn open_path(path: String, reveal: bool) -> Result<(), String> {
+    let path = explorer::parse_location(&path)?;
+    let result = if reveal {
+        shell::reveal(&path)
+    } else {
+        shell::launch(&path)
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// Depuis la fenêtre de recherche : ouvre l'explorateur sur ce fichier (son
+/// dossier, fichier sélectionné), ou sur le dossier indexé.
+#[tauri::command(async)]
+fn open_explorer(app: AppHandle, path: Option<String>) -> Result<(), String> {
+    hide(&app);
+    show_explorer(&app, path, true).map_err(|e| e.to_string())
+}
+
+/// Le chemin à ouvrir au démarrage de l'explorateur (une seule fois).
+#[tauri::command]
+fn explorer_target(state: State<'_, AppState>) -> Option<String> {
+    state.explore_target.lock().unwrap().take()
+}
+
+const EXPLORER: &str = "explorer";
+
+/// Montre l'explorateur, créé à la première demande. Fermé, il est détruit
+/// (pas seulement caché) : sa page ne reste pas en mémoire.
+fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(EXPLORER) {
+        if let Some(path) = path {
+            let _ = app.emit_to(EXPLORER, "explore", path);
+        }
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.explore_target.lock().unwrap() = path;
+    }
+    // Mêmes arguments que la fenêtre principale, obligatoirement : WebView2
+    // refuse deux jeux d'arguments pour un même dossier de données, et ce
+    // sont eux qui coupent le réseau (voir docs/jalon6.md).
+    let args = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .and_then(|w| w.additional_browser_args.clone());
+    let mut builder = WebviewWindowBuilder::new(app, EXPLORER, WebviewUrl::App("index.html".into()))
+        .title("IndexFiles — Explorateur")
+        .inner_size(1120.0, 720.0)
+        .min_inner_size(640.0, 400.0)
+        .center()
+        .visible(visible)
+        .focused(visible);
+    if let Some(args) = &args {
+        builder = builder.additional_browser_args(args);
+    }
+    builder.build()?;
+    trace(format_args!("explorateur créé"));
+    Ok(())
+}
+
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
@@ -209,7 +401,7 @@ fn show(app: &AppHandle, view: &str) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    let _ = app.emit("shown", view);
+    let _ = app.emit_to("main", "shown", view);
 }
 
 fn toggle(app: &AppHandle) {
@@ -241,15 +433,21 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) {
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Rechercher", true, None::<&str>)?;
+    let explore = MenuItem::with_id(app, "explore", "Explorateur", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Réglages", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &explore, &settings, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("IndexFiles")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show(app, "search"),
+            "explore" => {
+                if let Err(e) = show_explorer(app, None, true) {
+                    trace(format_args!("explorateur : {e}"));
+                }
+            }
             "settings" => show(app, "settings"),
             "quit" => quit_app(app),
             _ => {}
@@ -282,14 +480,21 @@ fn quit_app(app: &AppHandle) {
 
 fn main() {
     let paths = Paths::from_env();
-    let hidden = std::env::args().any(|a| a == HIDDEN_ARG);
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = args.iter().any(|a| a == HIDDEN_ARG);
+    let explore = explorer_arg(&args);
 
     tauri::Builder::default()
         // En premier : une deuxième instance montre la fenêtre de la
         // première, puis s'arrête (sans toucher à l'index).
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show(app, "search");
-        }))
+        .plugin(tauri_plugin_single_instance::init(
+            |app, args, _cwd| match explorer_arg(&args) {
+                Some(path) => {
+                    let _ = show_explorer(app, path, true);
+                }
+                None => show(app, "search"),
+            },
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -320,12 +525,18 @@ fn main() {
                 dialog_open: AtomicBool::new(false),
                 shortcut_error: Mutex::new(None),
                 settings_warning: Mutex::new(warning),
+                folders: FolderWatch::default(),
+                explore_target: Mutex::new(None),
             });
             register_shortcut(app.handle(), &settings.shortcut);
             tray(app.handle())?;
             engine.configure(&settings);
 
-            if settings.root.is_none() {
+            if let Some(path) = explore {
+                // L'explorateur parcourt tous les lecteurs : il n'a pas besoin
+                // d'un dossier indexé.
+                show_explorer(app.handle(), path, !hidden)?;
+            } else if settings.root.is_none() {
                 show(app.handle(), "settings");
             } else if !hidden {
                 show(app.handle(), "search");
@@ -333,6 +544,15 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            // L'explorateur (jalon 10) est une fenêtre ordinaire : il ne se
+            // cache pas au clic ailleurs, et se ferme pour de bon. Il ne reste
+            // qu'à arrêter la surveillance de son dossier.
+            WindowEvent::Destroyed if window.label() == EXPLORER => {
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    state.folders.stop();
+                }
+            }
+            _ if window.label() != "main" => {}
             // Comme Spotlight : un clic ailleurs referme la fenêtre.
             WindowEvent::Focused(false) => {
                 let app = window.app_handle();
@@ -359,7 +579,18 @@ fn main() {
             save_settings,
             pick_folder,
             open_file,
-            hide_window
+            hide_window,
+            explorer_list,
+            explorer_places,
+            explorer_search,
+            explorer_snippets,
+            explorer_preview,
+            explorer_rename,
+            explorer_new_folder,
+            explorer_recycle,
+            explorer_target,
+            open_path,
+            open_explorer
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")

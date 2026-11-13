@@ -1,0 +1,832 @@
+//! L'explorateur de fichiers (jalon 10), côté application : ce que la
+//! deuxième fenêtre demande, mis en forme pour l'interface. **Sans Tauri**,
+//! comme [`crate::engine`] : tout se teste avec `cargo test`.
+//!
+//! Le travail sur le disque est dans `indexfiles_core::browse` ; ce module
+//! ajoute l'état d'index de chaque fichier ([`Engine::coverage`]), l'aperçu,
+//! et la surveillance du dossier affiché ([`FolderWatch`]).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use indexfiles_core::browse::{self, DriveKind, Entry, EntryKind, IndexState, PlaceKind, SortKey};
+use indexfiles_core::extract::{FileKind, file_kind};
+use indexfiles_core::location::UnitKind;
+use indexfiles_core::walk;
+use indexfiles_core::watch::{Change, Watcher};
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{Engine, disk_path};
+
+/// Au-delà, un dossier n'est pas envoyé en entier à l'interface (WinSxS :
+/// plus de 20 000 entrées). La liste affichée est virtuelle (seules les
+/// lignes visibles existent), mais la sérialisation a un coût.
+pub const MAX_ENTRIES: usize = 50_000;
+/// Aperçu texte : au plus ce nombre de caractères.
+const PREVIEW_CHARS: usize = 4_000;
+/// Aperçu : on n'extrait pas un fichier plus gros (un PDF de 300 Mo).
+const PREVIEW_MAX_BYTES: u64 = 30 << 20;
+/// Aperçu d'image : au plus cette taille, envoyée en `data:` (la CSP
+/// n'autorise que `'self'` et `data:` pour les images).
+const PREVIEW_IMAGE_BYTES: u64 = 8 << 20;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexView {
+    /// `outside`, `excluded`, `unsupported`, `pending`, `indexed`, `failed`,
+    /// `inside`.
+    pub state: &'static str,
+    pub reason: Option<String>,
+}
+
+fn index_view(state: IndexState) -> IndexView {
+    let (state, reason) = match state {
+        IndexState::Outside => ("outside", None),
+        IndexState::Excluded => ("excluded", None),
+        IndexState::Unsupported => ("unsupported", None),
+        IndexState::Pending => ("pending", None),
+        IndexState::Indexed => ("indexed", None),
+        IndexState::Failed(why) => ("failed", Some(why)),
+        IndexState::Inside => ("inside", None),
+    };
+    IndexView { state, reason }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryView {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    /// Millisecondes depuis 1970 (ce qu'attend `Date` en JavaScript), 0 si
+    /// inconnue.
+    pub modified: f64,
+    pub ext: String,
+    pub hidden: bool,
+    pub system: bool,
+    pub link: bool,
+    /// Faux pour un nom en UTF-16 mal formé : affiché, mais inutilisable.
+    pub valid: bool,
+    pub index: IndexView,
+}
+
+fn entry_view(entry: &Entry, state: IndexState) -> EntryView {
+    EntryView {
+        name: entry.name.clone(),
+        path: entry.path.display().to_string(),
+        dir: entry.kind == EntryKind::Dir,
+        size: entry.size,
+        modified: (entry.modified_ns / 1_000_000) as f64,
+        ext: entry.ext(),
+        hidden: entry.hidden,
+        system: entry.system,
+        link: entry.link,
+        valid: entry.valid_name,
+        index: index_view(state),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crumb {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingView {
+    /// Le dossier, casse du disque.
+    pub dir: String,
+    pub parent: Option<String>,
+    pub crumbs: Vec<Crumb>,
+    pub entries: Vec<EntryView>,
+    /// Entrées cachées ou système, non envoyées (option « fichiers cachés »).
+    pub hidden: usize,
+    pub unreadable: usize,
+    /// Entrées au-delà de [`MAX_ENTRIES`], non envoyées.
+    pub truncated: usize,
+    /// Le dossier est dans le dossier indexé : la recherche y porte.
+    pub searchable: bool,
+    /// Un fichier à sélectionner : le chemin demandé était celui d'un fichier.
+    pub select: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortBy {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Kind,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOptions {
+    #[serde(default)]
+    pub show_hidden: bool,
+    #[serde(default)]
+    pub sort: SortBy,
+    #[serde(default)]
+    pub descending: bool,
+}
+
+/// Un chemin tapé ou reçu de l'interface : guillemets retirés (copier un
+/// chemin depuis l'Explorateur les ajoute), variables `%USERPROFILE%`
+/// développées, rendu absolu.
+pub fn parse_location(input: &str) -> Result<PathBuf, String> {
+    let text = input.trim().trim_matches('"').trim();
+    if text.is_empty() {
+        return Err("chemin vide".into());
+    }
+    let text = expand_vars(text);
+    let path = PathBuf::from(&text);
+    // `C:` seul désigne le dossier courant du lecteur pour Windows : on veut
+    // sa racine.
+    let path = if text.len() == 2 && text.ends_with(':') {
+        PathBuf::from(format!("{text}\\"))
+    } else {
+        path
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "« {text} » n'est pas un chemin complet (exemple : C:\\Cours)"
+        ));
+    }
+    std::path::absolute(&path).map_err(|e| e.to_string())
+}
+
+/// `%NOM%` → la variable d'environnement, si elle existe.
+fn expand_vars(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else { break };
+        let name = &after[..end];
+        match std::env::var(name) {
+            Ok(value) if !name.is_empty() => {
+                out.push_str(&rest[..start]);
+                out.push_str(&value);
+            }
+            _ => out.push_str(&rest[..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Le chemin tel que l'index l'écrirait. Seulement dans le dossier indexé :
+/// retrouver la casse lit chaque dossier du chemin, inutile ailleurs.
+fn canonical(engine: &Engine, path: &Path) -> PathBuf {
+    let path = uppercase_drive(path);
+    match engine.root() {
+        Some(root) if walk::starts_with_fs(&path, &root) => disk_path(&path),
+        _ => path,
+    }
+}
+
+/// `c:\cours` → `C:\cours`.
+fn uppercase_drive(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_lowercase() {
+        let mut fixed = text.into_owned();
+        fixed[..1].make_ascii_uppercase();
+        return PathBuf::from(fixed);
+    }
+    path.to_path_buf()
+}
+
+/// Le contenu d'un dossier pour l'interface. Si `path` est un fichier : son
+/// dossier, avec le fichier à sélectionner.
+pub fn list(engine: &Engine, path: &Path, options: &ListOptions) -> Result<ListingView, String> {
+    let path = canonical(engine, path);
+    let (dir, select) = if path.is_file() {
+        let parent = path.parent().ok_or("fichier sans dossier")?.to_path_buf();
+        (parent, Some(path.display().to_string()))
+    } else {
+        (path, None)
+    };
+    let listing = browse::list_dir(&dir).map_err(|e| describe_io(&dir, &e))?;
+    let coverage = engine.coverage(&dir);
+    let mut entries = listing.entries;
+    let before = entries.len();
+    if !options.show_hidden {
+        entries.retain(|e| !e.hidden && !e.system);
+    }
+    let hidden = before - entries.len();
+    let key = match options.sort {
+        SortBy::Name => SortKey::Name,
+        SortBy::Modified => SortKey::Modified,
+        SortBy::Size => SortKey::Size,
+        SortBy::Kind => SortKey::Kind,
+    };
+    browse::sort_entries(&mut entries, key, options.descending);
+    let truncated = entries.len().saturating_sub(MAX_ENTRIES);
+    entries.truncate(MAX_ENTRIES);
+    Ok(ListingView {
+        dir: dir.display().to_string(),
+        parent: dir.parent().map(|p| p.display().to_string()),
+        crumbs: browse::crumbs(&dir)
+            .into_iter()
+            .map(|(name, path)| Crumb {
+                name,
+                path: path.display().to_string(),
+            })
+            .collect(),
+        entries: entries.iter().map(|e| entry_view(e, coverage.state(e))).collect(),
+        hidden,
+        unreadable: listing.unreadable,
+        truncated,
+        searchable: coverage.searchable(),
+        select,
+    })
+}
+
+fn describe_io(path: &Path, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => format!("dossier introuvable : {}", path.display()),
+        std::io::ErrorKind::PermissionDenied => format!("accès refusé : {}", path.display()),
+        _ => format!("{} : {e}", path.display()),
+    }
+}
+
+/// Le dossier de la recherche : le dossier affiché, s'il est dans le
+/// dossier indexé (sinon `None` : rien à y chercher).
+pub fn search_scope(engine: &Engine, dir: &Path) -> Option<PathBuf> {
+    let dir = canonical(engine, dir);
+    engine.coverage(&dir).searchable().then_some(dir)
+}
+
+// ---------------------------------------------------------------------------
+// Lecteurs et dossiers connus
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceView {
+    /// `home`, `desktop`, `documents`, `downloads`, `pictures`, `music`,
+    /// `videos`, `indexed`, ou le genre du lecteur (`fixed`, `removable`,
+    /// `network`, `cdrom`, `ram`, `unknown`).
+    pub kind: &'static str,
+    pub name: String,
+    pub path: String,
+    pub free: Option<u64>,
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacesView {
+    pub places: Vec<PlaceView>,
+    pub drives: Vec<PlaceView>,
+}
+
+pub fn places(engine: &Engine) -> PlacesView {
+    let mut places = Vec::new();
+    if let Some(root) = engine.root() {
+        places.push(PlaceView {
+            kind: "indexed",
+            name: root.file_name().map_or_else(
+                || root.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            path: root.display().to_string(),
+            free: None,
+            total: None,
+        });
+    }
+    for place in browse::places() {
+        let (kind, name) = match place.kind {
+            PlaceKind::Home => ("home", "Dossier personnel"),
+            PlaceKind::Desktop => ("desktop", "Bureau"),
+            PlaceKind::Documents => ("documents", "Documents"),
+            PlaceKind::Downloads => ("downloads", "Téléchargements"),
+            PlaceKind::Pictures => ("pictures", "Images"),
+            PlaceKind::Music => ("music", "Musique"),
+            PlaceKind::Videos => ("videos", "Vidéos"),
+        };
+        places.push(PlaceView {
+            kind,
+            name: name.into(),
+            path: place.path.display().to_string(),
+            free: None,
+            total: None,
+        });
+    }
+    let drives = browse::drives()
+        .into_iter()
+        .map(|d| {
+            let letter = d.root.display().to_string().trim_end_matches('\\').to_string();
+            let (kind, fallback) = match d.kind {
+                DriveKind::Fixed => ("fixed", "Disque local"),
+                DriveKind::Removable => ("removable", "Disque amovible"),
+                DriveKind::Network => ("network", "Lecteur réseau"),
+                DriveKind::CdRom => ("cdrom", "Lecteur CD"),
+                DriveKind::RamDisk => ("ram", "Disque en mémoire"),
+                DriveKind::Unknown => ("unknown", "Lecteur"),
+            };
+            PlaceView {
+                kind,
+                name: format!("{} ({letter})", d.label.as_deref().unwrap_or(fallback)),
+                path: d.root.display().to_string(),
+                free: d.free,
+                total: d.total,
+            }
+        })
+        .collect();
+    PlacesView { places, drives }
+}
+
+// ---------------------------------------------------------------------------
+// Opérations
+// ---------------------------------------------------------------------------
+
+/// Renomme ; renvoie le nouveau chemin.
+pub fn rename(path: &Path, new_name: &str) -> Result<String, String> {
+    browse::rename(path, new_name.trim())
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Crée « Nouveau dossier » (ou « Nouveau dossier (2) »…) dans `parent` ;
+/// l'interface propose aussitôt de le renommer.
+pub fn create_folder(parent: &Path) -> Result<String, String> {
+    if !parent.is_dir() {
+        return Err(format!("dossier introuvable : {}", parent.display()));
+    }
+    let name = browse::unique_name(parent, "Nouveau dossier");
+    browse::create_dir(parent, &name)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    browse::recycle(paths).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Aperçu
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewView {
+    pub seq: u64,
+    pub path: String,
+    /// `folder`, `text`, `image`, `none`.
+    pub kind: &'static str,
+    pub text: Option<String>,
+    /// Le texte continue au-delà de l'aperçu.
+    pub truncated: bool,
+    /// `pages`, `slides`, `paragraphs`, `lines` : l'unité du document.
+    pub units: Option<&'static str>,
+    pub unit_count: usize,
+    /// Image en `data:image/…;base64,…`.
+    pub image: Option<String>,
+    /// Dossier : nombre d'entrées (au plus 10 000 comptées).
+    pub children: Option<usize>,
+    pub note: Option<String>,
+}
+
+fn image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        // Pas de SVG : du XML qui peut charger d'autres ressources.
+        _ => return None,
+    })
+}
+
+pub fn preview(engine: &Engine, seq: u64, path: &Path) -> PreviewView {
+    let mut view = PreviewView {
+        seq,
+        path: path.display().to_string(),
+        kind: "none",
+        text: None,
+        truncated: false,
+        units: None,
+        unit_count: 0,
+        image: None,
+        children: None,
+        note: None,
+    };
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            view.note = Some(describe_io(path, &e));
+            return view;
+        }
+    };
+    if meta.is_dir() {
+        view.kind = "folder";
+        view.children = std::fs::read_dir(path).ok().map(|d| d.take(10_000).count());
+        return view;
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if let Some(mime) = image_mime(&ext) {
+        if meta.len() > PREVIEW_IMAGE_BYTES {
+            view.note = Some("image trop grande pour l'aperçu".into());
+            return view;
+        }
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                view.kind = "image";
+                view.image = Some(format!("data:{mime};base64,{}", base64(&bytes)));
+            }
+            Err(e) => view.note = Some(describe_io(path, &e)),
+        }
+        return view;
+    }
+    match file_kind(path) {
+        Some(FileKind::Image) | None => {
+            view.note = Some("pas d'aperçu pour ce type de fichier".into());
+        }
+        Some(_) if meta.len() > PREVIEW_MAX_BYTES => {
+            view.note = Some("fichier trop gros pour l'aperçu".into());
+        }
+        Some(_) => match engine.extract_for_preview(path, PREVIEW_MAX_BYTES) {
+            Ok(extracted) => {
+                let text = extracted.text.trim_start();
+                let cut = text
+                    .char_indices()
+                    .nth(PREVIEW_CHARS)
+                    .map_or(text.len(), |(i, _)| i);
+                view.kind = "text";
+                view.truncated = cut < text.len();
+                view.text = Some(text[..cut].to_string());
+                view.unit_count = extracted.unit_ranges().len();
+                view.units = Some(match extracted.kind {
+                    UnitKind::Page => "pages",
+                    UnitKind::Slide => "slides",
+                    UnitKind::Paragraph => "paragraphs",
+                    UnitKind::Line => "lines",
+                });
+                if text.is_empty() {
+                    view.note = Some("aucun texte (document scanné ?)".into());
+                }
+            }
+            Err(e) => view.note = Some(e.to_string()),
+        },
+    }
+    view
+}
+
+/// Base64 standard (RFC 4648, avec `=`), pour les aperçus d'images.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Surveillance du dossier affiché
+// ---------------------------------------------------------------------------
+
+/// Appelée quand le dossier affiché a changé (depuis un autre thread).
+pub type DirChanged = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// Calme à attendre après un changement avant de prévenir l'interface : une
+/// copie de 200 fichiers ne relit pas le dossier 200 fois.
+const QUIET: Duration = Duration::from_millis(150);
+/// Pendant une longue rafale, on prévient quand même à ce rythme.
+const MAX_WAIT: Duration = Duration::from_secs(1);
+
+/// Surveille **un** dossier à la fois (sans ses sous-dossiers) : celui que
+/// l'explorateur affiche. Changer de dossier arrête l'ancienne surveillance.
+#[derive(Default)]
+pub struct FolderWatch {
+    current: Mutex<Option<(PathBuf, Arc<AtomicBool>)>>,
+}
+
+impl FolderWatch {
+    /// Surveille `dir` ; `on_change` est appelée après chaque rafale de
+    /// changements. Sans effet si `dir` est déjà surveillé.
+    ///
+    /// Windows ne note les changements qu'à partir du premier appel du
+    /// thread de surveillance : l'interface demande la surveillance **avant**
+    /// de lire le dossier, ce qui réduit (sans l'annuler) la fenêtre où un
+    /// changement passerait inaperçu.
+    pub fn watch(&self, dir: &Path, on_change: DirChanged) {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_ref().is_some_and(|(d, _)| d == dir) {
+            return;
+        }
+        if let Some((_, stop)) = current.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let target = dir.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("indexfiles-folder".into())
+            .spawn(move || watch_loop(&target, &flag, &on_change));
+        if spawned.is_ok() {
+            *current = Some((dir.to_path_buf(), stop));
+        }
+    }
+
+    /// Arrête la surveillance (fenêtre fermée). Le thread s'arrête de
+    /// lui-même au plus tard 200 ms après.
+    pub fn stop(&self) {
+        if let Some((_, stop)) = self.current.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn current(&self) -> Option<PathBuf> {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(d, _)| d.clone())
+    }
+}
+
+impl Drop for FolderWatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn watch_loop(dir: &Path, stop: &AtomicBool, on_change: &DirChanged) {
+    // Un dossier qu'on ne peut pas surveiller (réseau, droits) : pas de mise
+    // à jour en direct, F5 reste possible.
+    let Ok(watcher) = Watcher::shallow(dir) else {
+        return;
+    };
+    let mut first: Option<Instant> = None;
+    let mut last = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        match watcher.recv_timeout(Duration::from_millis(100)) {
+            Some(Change::Path(_) | Change::Rescan) => {
+                last = Instant::now();
+                first.get_or_insert(last);
+            }
+            Some(Change::Failed(_)) => {
+                // Dossier supprimé ou renommé : l'interface le découvrira en
+                // le relisant.
+                on_change(dir);
+                return;
+            }
+            None => {}
+        }
+        if let Some(start) = first
+            && (last.elapsed() >= QUIET || start.elapsed() >= MAX_WAIT)
+            && !stop.load(Ordering::SeqCst)
+        {
+            on_change(dir);
+            first = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Notify, Phase, Slot, Status};
+    use crate::settings::Settings;
+
+    #[test]
+    fn base64_rfc4648() {
+        // Vecteurs de test de la RFC 4648, section 10.
+        for (input, output) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(input.as_bytes()), output);
+        }
+        assert_eq!(base64(&[0xFF, 0xFE, 0xFD]), "//79");
+    }
+
+    #[test]
+    fn chemins_tapes() {
+        assert!(parse_location("").is_err());
+        assert!(parse_location("relatif\\dossier").is_err());
+        if cfg!(windows) {
+            assert_eq!(
+                parse_location("\"C:\\Windows\"").unwrap(),
+                PathBuf::from(r"C:\Windows")
+            );
+            assert_eq!(parse_location("C:").unwrap(), PathBuf::from(r"C:\"));
+            assert_eq!(parse_location(r"C:\a\..\b").unwrap(), PathBuf::from(r"C:\b"));
+            let home = std::env::var("USERPROFILE").unwrap();
+            assert_eq!(
+                parse_location("%USERPROFILE%\\x").unwrap(),
+                PathBuf::from(format!("{home}\\x"))
+            );
+            assert_eq!(
+                parse_location(r"C:\%PAS_DE_VARIABLE_ICI%\y").unwrap(),
+                PathBuf::from(r"C:\%PAS_DE_VARIABLE_ICI%\y")
+            );
+            assert_eq!(uppercase_drive(Path::new(r"c:\x")), PathBuf::from(r"C:\x"));
+        }
+    }
+
+    fn workspace(name: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir()
+            .join("indexfiles-app-tests")
+            .join("explorer")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        let work = base.join("Cours");
+        std::fs::create_dir_all(work.join("Maths").join("node_modules")).unwrap();
+        std::fs::write(
+            work.join("Maths").join("fourier.txt"),
+            "La transformée de Fourier",
+        )
+        .unwrap();
+        std::fs::write(work.join("Maths").join("TD3 fourier.md"), "Exercices").unwrap();
+        std::fs::write(work.join("Maths").join("image.png"), b"\x89PNG").unwrap();
+        std::fs::write(work.join("Physique.txt"), "Fourier en optique").unwrap();
+        (work, base.join("index"))
+    }
+
+    fn engine(index_dir: &Path, root: &Path) -> Engine {
+        let notify: Notify = Arc::new(|_: &Status| {});
+        let engine = Engine::new(index_dir.to_path_buf(), notify);
+        engine.configure(&Settings {
+            root: Some(root.to_path_buf()),
+            ..Settings::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while engine.status().phase != Phase::Watching {
+            assert!(Instant::now() < deadline, "indexation trop longue");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        engine
+    }
+
+    #[test]
+    fn lister_chercher_dans_le_dossier() {
+        let (work, dir) = workspace("lister");
+        let engine = engine(&dir, &work);
+        let maths = work.join("Maths");
+
+        // Casse différente de celle du disque : retrouvée.
+        let typed = PathBuf::from(maths.display().to_string().to_lowercase());
+        let listing = list(&engine, &typed, &ListOptions::default()).unwrap();
+        assert_eq!(listing.dir, maths.display().to_string());
+        assert!(listing.searchable);
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["node_modules", "fourier.txt", "image.png", "TD3 fourier.md"]
+        );
+        let state = |name: &str| {
+            listing
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .index
+                .state
+        };
+        assert_eq!(state("node_modules"), "excluded");
+        assert_eq!(state("fourier.txt"), "indexed");
+        assert_eq!(state("image.png"), "unsupported");
+        assert_eq!(listing.crumbs.last().unwrap().name, "Maths");
+        assert_eq!(
+            listing.parent.as_deref(),
+            Some(work.display().to_string().as_str())
+        );
+
+        // Un fichier : son dossier, fichier sélectionné.
+        let file = list(&engine, &maths.join("fourier.txt"), &ListOptions::default()).unwrap();
+        assert_eq!(file.dir, listing.dir);
+        assert_eq!(file.select, Some(maths.join("fourier.txt").display().to_string()));
+
+        // Tri par taille décroissante : dossiers d'abord, puis le plus gros.
+        let by_size = list(
+            &engine,
+            &maths,
+            &ListOptions {
+                sort: SortBy::Size,
+                descending: true,
+                ..ListOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_size.entries[1].name, "fourier.txt");
+
+        // Recherche limitée au dossier affiché : contenu et noms.
+        let scope = search_scope(&engine, &typed).unwrap();
+        let r = engine.search_in(Slot::Explorer, 1, "fourier", Some(&scope));
+        assert_eq!(r.total, 1, "Physique.txt est hors du dossier");
+        assert_eq!(r.names_total, 2);
+        assert_eq!(r.names[0].name, "fourier.txt");
+        let all = engine.search_in(
+            Slot::Explorer,
+            2,
+            "fourier",
+            search_scope(&engine, &work).as_deref(),
+        );
+        assert_eq!(all.total, 2);
+        // Les deux fenêtres gardent chacune leurs extraits.
+        let spotlight = engine.search(3, "fourier");
+        assert_eq!(spotlight.total, 2);
+        assert!(
+            spotlight.names.is_empty(),
+            "pas de noms dans la fenêtre de recherche"
+        );
+        assert!(
+            !engine
+                .snippets_in(Slot::Explorer, 2, &[all.hits[0].doc])
+                .is_empty()
+        );
+        assert!(!engine.snippets(3, &[spotlight.hits[0].doc]).is_empty());
+        // Hors du dossier indexé : pas de recherche.
+        assert!(search_scope(&engine, work.parent().unwrap()).is_none());
+        engine.shutdown();
+    }
+
+    #[test]
+    fn apercus() {
+        let (work, dir) = workspace("apercu");
+        let engine = engine(&dir, &work);
+        let maths = work.join("Maths");
+        let text = preview(&engine, 4, &maths.join("fourier.txt"));
+        assert_eq!((text.seq, text.kind), (4, "text"));
+        assert_eq!(text.text.as_deref(), Some("La transformée de Fourier"));
+        assert_eq!((text.units, text.unit_count), (Some("lines"), 1));
+        let folder = preview(&engine, 5, &maths);
+        assert_eq!((folder.kind, folder.children), ("folder", Some(4)));
+        let image = preview(&engine, 6, &maths.join("image.png"));
+        assert_eq!(image.kind, "image");
+        assert_eq!(image.image.as_deref(), Some("data:image/png;base64,iVBORw=="));
+        let missing = preview(&engine, 7, &maths.join("absent.txt"));
+        assert_eq!(missing.kind, "none");
+        assert!(missing.note.is_some());
+        engine.shutdown();
+    }
+
+    #[test]
+    fn operations_et_surveillance() {
+        let (work, dir) = workspace("operations");
+        let engine = engine(&dir, &work);
+        let maths = work.join("Maths");
+
+        let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let sink = seen.clone();
+        let watch = FolderWatch::default();
+        watch.watch(
+            &maths,
+            Arc::new(move |d: &Path| sink.lock().unwrap().push(d.to_path_buf())),
+        );
+        assert_eq!(watch.current(), Some(maths.clone()));
+        std::thread::sleep(Duration::from_millis(300));
+
+        let created = create_folder(&maths).unwrap();
+        assert!(created.ends_with("Nouveau dossier"));
+        let renamed = rename(Path::new(&created), "  Chapitre 1 ").unwrap();
+        assert!(renamed.ends_with("Chapitre 1"), "espaces retirés : {renamed}");
+        assert!(
+            rename(Path::new(&renamed), "fourier.txt").is_err(),
+            "jamais d'écrasement"
+        );
+        assert!(create_folder(&maths.join("absent")).is_err());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "changement non signalé");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(seen.lock().unwrap()[0], maths);
+        watch.stop();
+        assert_eq!(watch.current(), None);
+        engine.shutdown();
+    }
+}

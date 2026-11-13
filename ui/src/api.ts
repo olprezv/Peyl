@@ -96,3 +96,114 @@ export function family(ext: string): "pdf" | "office" | "code" | "image" | "text
   if (["txt", "md", "markdown", "rst", "csv", "tex", ""].includes(ext)) return "text";
   return "code";
 }
+
+// ---------------------------------------------------------------------------
+// Explorateur (jalon 10)
+// ---------------------------------------------------------------------------
+
+export type IndexStateName =
+  | "outside"
+  | "excluded"
+  | "unsupported"
+  | "pending"
+  | "indexed"
+  | "failed"
+  | "inside";
+
+export interface EntryView {
+  name: string;
+  path: string;
+  dir: boolean;
+  size: number;
+  /** Millisecondes depuis 1970, 0 si inconnue. */
+  modified: number;
+  ext: string;
+  hidden: boolean;
+  system: boolean;
+  link: boolean;
+  valid: boolean;
+  index: { state: IndexStateName; reason: string | null };
+}
+
+export interface Crumb {
+  name: string;
+  path: string;
+}
+
+export interface Listing {
+  dir: string;
+  parent: string | null;
+  crumbs: Crumb[];
+  entries: EntryView[];
+  hidden: number;
+  unreadable: number;
+  truncated: number;
+  searchable: boolean;
+  select: string | null;
+}
+
+export type SortBy = "name" | "modified" | "size" | "kind";
+
+export interface ListOptions {
+  showHidden: boolean;
+  sort: SortBy;
+  descending: boolean;
+}
+
+export interface PlaceView {
+  kind: string;
+  name: string;
+  path: string;
+  free: number | null;
+  total: number | null;
+}
+
+export interface Places {
+  places: PlaceView[];
+  drives: PlaceView[];
+}
+
+export interface ExplorerSearch extends SearchResponse {
+  names: Hit[];
+  namesTotal: number;
+  /** Le dossier où la recherche a porté ; `null` : tout l'index. */
+  scope: string | null;
+}
+
+export interface Preview {
+  seq: number;
+  path: string;
+  kind: "folder" | "text" | "image" | "none";
+  text: string | null;
+  truncated: boolean;
+  units: "pages" | "slides" | "paragraphs" | "lines" | null;
+  unitCount: number;
+  image: string | null;
+  children: number | null;
+  note: string | null;
+}
+
+export const explorer = {
+  list: (path: string, options: ListOptions) => invoke<Listing>("explorer_list", { path, options }),
+  places: () => invoke<Places>("explorer_places"),
+  search: (seq: number, query: string, dir: string) =>
+    invoke<ExplorerSearch>("explorer_search", { seq, query, dir }),
+  snippets: (seq: number, docs: number[]) => invoke<Snippet[]>("explorer_snippets", { seq, docs }),
+  preview: (seq: number, path: string) => invoke<Preview>("explorer_preview", { seq, path }),
+  rename: (path: string, name: string) => invoke<string>("explorer_rename", { path, name }),
+  newFolder: (dir: string) => invoke<string>("explorer_new_folder", { dir }),
+  recycle: (paths: string[]) => invoke<void>("explorer_recycle", { paths }),
+  target: () => invoke<string | null>("explorer_target"),
+  open: (path: string, reveal: boolean) => invoke<void>("open_path", { path, reveal }),
+};
+
+/** Depuis la fenêtre de recherche : ouvrir l'explorateur sur ce chemin. */
+export const openExplorer = (path: string | null) => invoke<void>("open_explorer", { path });
+
+/** L'explorateur doit afficher ce chemin (il était déjà ouvert). */
+export const onExplore = (f: (path: string) => void): Promise<UnlistenFn> =>
+  listen<string>("explore", (e) => f(e.payload));
+
+/** Le dossier affiché a changé sur le disque. */
+export const onDirChanged = (f: (dir: string) => void): Promise<UnlistenFn> =>
+  listen<string>("dir-changed", (e) => f(e.payload));

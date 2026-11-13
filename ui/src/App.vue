@@ -86,7 +86,8 @@ const line = computed(() => {
         <span v-if="status?.phase === 'indexing'" class="pulse" aria-hidden="true"></span>{{ line }}
       </span>
       <span v-if="view === 'search'" class="keys">
-        <kbd>Entrée</kbd> ouvrir <kbd>Ctrl</kbd> <kbd>Entrée</kbd> dossier <kbd>Échap</kbd> fermer
+        <kbd>Entrée</kbd> ouvrir <kbd>Ctrl</kbd> <kbd>Entrée</kbd> dossier <kbd>Ctrl</kbd> <kbd>E</kbd> explorateur
+        <kbd>Échap</kbd> fermer
       </span>
     </footer>
   </main>

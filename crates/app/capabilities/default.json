@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Fenêtre de recherche : écouter les événements « status » et « shown », rien d'autre. Les commandes de l'application (search, snippets…) sont déclarées en Rust ; aucun plugin n'est exposé au JavaScript.",
-  "windows": ["main"],
+  "description": "Fenêtres de recherche et d'explorateur (jalon 10) : écouter les événements « status », « shown », « explore » et « dir-changed », rien d'autre. Les commandes de l'application (search, snippets…) sont déclarées en Rust ; aucun plugin n'est exposé au JavaScript.",
+  "windows": ["main", "explorer"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

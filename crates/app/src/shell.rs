@@ -2,8 +2,9 @@
 //! bibliothèque standard : `explorer.exe` fait le travail (application par
 //! défaut, sélection du fichier). Pas de plugin, pas de code `unsafe`.
 //!
-//! L'appelant vérifie d'abord que le chemin est un document de l'index :
-//! l'interface ne peut pas faire ouvrir un chemin quelconque.
+//! La fenêtre de recherche vérifie d'abord que le chemin est un document de
+//! l'index (`open`, `reveal`). L'explorateur (jalon 10) ouvre ce qu'il montre
+//! (`launch`) : c'est son rôle, voir `docs/jalon10.md`, section sécurité.
 
 use std::io;
 use std::path::Path;
@@ -13,6 +14,16 @@ use std::process::Command;
 pub fn open(path: &Path) -> io::Result<()> {
     if !path.is_file() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "fichier introuvable"));
+    }
+    explorer(path, false)
+}
+
+/// Ouvre un fichier (application par défaut) ou un dossier (dans
+/// l'Explorateur de Windows), comme un double-clic : l'explorateur du jalon 10
+/// ouvre tout ce qu'il montre.
+pub fn launch(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "introuvable"));
     }
     explorer(path, false)
 }
