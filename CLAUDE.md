@@ -22,9 +22,11 @@ est écrit de zéro.
 
 - **Cœur** : Rust, en workspace Cargo. La crate `indexfiles-core` est une bibliothèque
   (extraction, analyse, index, requêtes). La crate `indexfiles-cli` est un binaire mince.
-- **Interface** (jalon 6) : Tauri 2 et Vue 3, fenêtre type Spotlight ouverte par raccourci
-  global. Crate `indexfiles-app` (`crates/app`) ; sa logique vit dans `engine.rs`, sans
-  Tauri, et réutilise `indexfiles-core` directement. Interface dans `ui/` (Vite, sans
+- **Interface** (jalon 6) : Tauri 2 et Vue 3. Fenêtre principale : l'explorateur (jalons
+  10 à 12) ; fenêtre de recherche type Spotlight au raccourci global. Crate
+  `indexfiles-app` (`crates/app`) ; sa logique vit dans `engine.rs` et `explorer.rs`, sans
+  Tauri, et réutilise `indexfiles-core` directement. Installeur NSIS par utilisateur
+  (`npm run bundle`, crochet de désinstallation `crates/app/installer-hooks.nsh`). Interface dans `ui/` (Vite, sans
   serveur : pas de `devUrl`, `ui/dist` embarqué).
 - **OCR** (jalon 4) : Tesseract en local, pour les images et les PDF scannés, lancé en
   sous-processus (`tesseract.exe`). Installé dans `D:\Programs\Tesseract-OCR` (modèles
@@ -59,8 +61,11 @@ est écrit de zéro.
     d'écrasement, déplacement entre volumes sans perte), onglets, arbre, icônes de
     Windows, filtres `type:` et `modifié:`, ouverture à la bonne page ou ligne.
     **✔ terminé** (explication : `docs/jalon11.md`)
-   - La suite (pistes de `docs/jalon11.md` section 11, dont plusieurs dossiers indexés)
-     ne démarre que sur demande explicite.
+12. Vraie application : l'explorateur devient la fenêtre principale (double-clic, menu
+    Démarrer, zone de notification), installeur NSIS par utilisateur, en français.
+    **✔ terminé** (explication : `docs/jalon12.md`)
+   - La suite (pistes de `docs/jalon11.md` section 11 et `docs/jalon12.md`, dont plusieurs
+     dossiers indexés) ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -124,7 +129,7 @@ Application (depuis `ui/`, après `npm install`) :
 npm run build                        # vue-tsc + vite build → ui/dist
 npm run app                          # build puis `tauri dev` (aucun serveur local)
 npm run tauri -- build --no-bundle   # target/release/indexfiles-app.exe
-npm run bundle                       # installeur NSIS (pas encore essayé)
+npm run bundle                       # installeur NSIS → target/release/bundle/nsis/ (jalon 12)
 ```
 
 L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour les

@@ -1,6 +1,8 @@
 # À faire à la reprise (état au 2026-11-13, fin de journée)
 
-Jalons 10 et 11 **terminés et commités** : l'explorateur de fichiers, puis sa deuxième passe
+Jalons 10, 11 et 12 **terminés et commités**. Jalon 12 : une vraie application
+(installeur `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, explorateur en
+fenêtre principale ; pour installer : `docs/jalon12.md`, section 5). Avant : l'explorateur de fichiers, puis sa deuxième passe
 (copier/couper/coller et glisser-déposer sans jamais écraser, onglets, arbre, icônes de
 Windows, filtres `type:` et `modifié:`, ouverture à la bonne page ou ligne). Les 269 tests
 passent (deux de plus, lancés à la main). Explications : `docs/jalon10.md`,
@@ -8,6 +10,9 @@ passent (deux de plus, lancés à la main). Explications : `docs/jalon10.md`,
 prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »).
 
 ## À faire par l'auteur
+- **Installer l'application** : `docs/jalon12.md`, section 5 (choisir
+  `D:\Programs\IndexFiles` sur la page du dossier ; SmartScreen peut prévenir : installeur
+  non signé). L'installeur n'a pas été lancé pendant le jalon.
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
   sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
   bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
@@ -47,7 +52,9 @@ prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »)
   sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
-- Jalon 12 possible : `docs/jalon11.md`, section 11 (plusieurs dossiers indexés,
+- Après le jalon 12 : réglage « emplacement de l'index » (sur D:), taille de la fenêtre
+  retenue, numéro de version (`docs/jalon12.md`, section 8).
+- Jalon 13 possible : `docs/jalon11.md`, section 11 (plusieurs dossiers indexés,
   presse-papiers de Windows, miniatures, transferts visibles après réouverture, filtres
   `taille:` et `dans:`).
 - Pistes de performance restantes : `docs/jalon9.md`, section 8 (analyse hors découpage,

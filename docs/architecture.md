@@ -1,6 +1,6 @@
 # Architecture
 
-Statut : **jalons 1 à 11 réalisés**. L'application (jalon 6) est expliquée dans
+Statut : **jalons 1 à 12 réalisés** (jalon 12 : application installable, [`jalon12.md`](jalon12.md)). L'application (jalon 6) est expliquée dans
 [`jalon6.md`](jalon6.md), les mesures et optimisations dans [`jalon7.md`](jalon7.md),
 [`jalon8.md`](jalon8.md) et [`jalon9.md`](jalon9.md), l'explorateur de fichiers dans
 [`jalon10.md`](jalon10.md), sa deuxième passe dans [`jalon11.md`](jalon11.md). Les sections 1 à 6 décrivent le code tel qu'il est,
