@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use indexfiles_core::browse::{self, DriveKind, Entry, EntryKind, IndexState, PlaceKind, SortKey};
 use indexfiles_core::extract::{FileKind, file_kind};
+use indexfiles_core::icons::{self, IconKey};
 use indexfiles_core::location::UnitKind;
+use indexfiles_core::transfer::{self, Mode, Report};
 use indexfiles_core::walk;
 use indexfiles_core::watch::{Change, Watcher};
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,9 @@ pub struct EntryView {
     /// Faux pour un nom en UTF-16 mal formé : affiché, mais inutilisable.
     pub valid: bool,
     pub index: IndexView,
+    /// La clé de son icône de Windows (jalon 11) : `dir`, `.pdf`, ou le chemin
+    /// (`.exe`, `.lnk`), à demander à [`Icons::get`].
+    pub icon: String,
 }
 
 fn entry_view(entry: &Entry, state: IndexState) -> EntryView {
@@ -86,6 +91,7 @@ fn entry_view(entry: &Entry, state: IndexState) -> EntryView {
         link: entry.link,
         valid: entry.valid_name,
         index: index_view(state),
+        icon: IconKey::of(&entry.path, entry.kind == EntryKind::Dir).as_text(),
     }
 }
 
@@ -612,6 +618,290 @@ fn watch_loop(dir: &Path, stop: &AtomicBool, on_change: &DirChanged) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Jalon 11 : arbre des dossiers
+// ---------------------------------------------------------------------------
+
+/// Les sous-dossiers de `dir`, triés comme la liste, pour le volet d'arbre.
+/// Les liens ne sont pas listés : l'arbre ne doit pas boucler.
+pub fn subdirs(dir: &Path, show_hidden: bool) -> Result<Vec<Crumb>, String> {
+    let listing = browse::list_dir(dir).map_err(|e| describe_io(dir, &e))?;
+    let mut dirs: Vec<Entry> = listing
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::Dir && !e.link && e.valid_name)
+        .filter(|e| show_hidden || (!e.hidden && !e.system))
+        .collect();
+    browse::sort_entries(&mut dirs, SortKey::Name, false);
+    Ok(dirs
+        .into_iter()
+        .map(|e| Crumb {
+            name: e.name,
+            path: e.path.display().to_string(),
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : icônes de Windows
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconView {
+    pub key: String,
+    /// `data:image/png;base64,…`, ou `None` si Windows n'en donne pas.
+    pub image: Option<String>,
+    /// Le type dans la langue de Windows (« Document texte »).
+    pub type_name: Option<String>,
+}
+
+/// Au-delà, le cache est vidé (des milliers de `.exe` différents).
+const ICON_CACHE: usize = 4_000;
+
+/// Les icônes déjà demandées : une par extension, une par fichier à icône
+/// propre. Une icône PNG de 32×32 pèse 1 à 3 Ko.
+#[derive(Default)]
+pub struct Icons {
+    cache: Mutex<std::collections::HashMap<String, IconView>>,
+}
+
+impl Icons {
+    pub fn get(&self, keys: &[String]) -> Vec<IconView> {
+        keys.iter()
+            .map(|key| {
+                if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+                    return hit.clone();
+                }
+                let icon = icons::icon(&IconKey::from_text(key));
+                let view = IconView {
+                    key: key.clone(),
+                    image: icon
+                        .as_ref()
+                        .map(|i| format!("data:image/png;base64,{}", base64(&i.png))),
+                    type_name: icon.map(|i| i.type_name).filter(|t| !t.is_empty()),
+                };
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= ICON_CACHE {
+                    cache.clear();
+                }
+                cache.insert(key.clone(), view.clone());
+                view
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : copier, déplacer
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferMode {
+    Copy,
+    Move,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Failure {
+    pub path: String,
+    pub reason: String,
+}
+
+/// L'état d'un transfert, envoyé à l'interface (événement `transfer`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferView {
+    pub id: u64,
+    pub mode: TransferMode,
+    /// `queued`, `running`, `done`.
+    pub state: &'static str,
+    pub dest: String,
+    pub items: usize,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub done_files: u64,
+    pub total_files: u64,
+    pub current: Option<String>,
+    // Le bilan, une fois fini.
+    pub cancelled: bool,
+    pub failures: Vec<Failure>,
+    pub links_skipped: u64,
+    /// Les chemins créés dans la destination, pour les sélectionner.
+    pub targets: Vec<String>,
+}
+
+pub type TransferNotify = Arc<dyn Fn(&TransferView) + Send + Sync>;
+
+/// Au plus un événement de progression par intervalle : une copie de
+/// 10 000 petits fichiers n'en envoie pas 10 000.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+/// La file des transferts : **un à la fois**, dans l'ordre (deux copies en
+/// même temps sur le même disque iraient moins vite qu'une après l'autre).
+/// Un transfert en attente.
+struct Job {
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    mode: TransferMode,
+    cancel: Arc<AtomicBool>,
+    notify: TransferNotify,
+    view: TransferView,
+}
+
+#[derive(Default)]
+pub struct Transfers {
+    next: std::sync::atomic::AtomicU64,
+    /// La file : un seul thread la vide, dans l'ordre d'arrivée. Créé à la
+    /// première demande.
+    queue: Mutex<Option<std::sync::mpsc::Sender<Box<Job>>>>,
+    cancels: Cancels,
+}
+
+impl Transfers {
+    /// Met en file le transfert de `sources` vers `dest` ; renvoie son
+    /// numéro. `notify` reçoit chaque étape.
+    pub fn start(
+        &self,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        mode: TransferMode,
+        notify: TransferNotify,
+    ) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, cancel.clone());
+        let view = TransferView {
+            id,
+            mode,
+            state: "queued",
+            dest: dest.display().to_string(),
+            items: sources.len(),
+            done_bytes: 0,
+            total_bytes: 0,
+            done_files: 0,
+            total_files: 0,
+            current: None,
+            cancelled: false,
+            failures: Vec::new(),
+            links_skipped: 0,
+            targets: Vec::new(),
+        };
+        notify(&view);
+        let mut job = Box::new(Job {
+            sources,
+            dest,
+            mode,
+            cancel,
+            notify,
+            view,
+        });
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        // Deux essais : le thread de la file a pu s'arrêter (panique).
+        for _ in 0..2 {
+            if queue.is_none() {
+                *queue = spawn_worker(self.cancels.clone());
+            }
+            match queue.as_ref().map(|q| q.send(job)) {
+                Some(Ok(())) => return id,
+                Some(Err(std::sync::mpsc::SendError(back))) => {
+                    job = back;
+                    *queue = None;
+                }
+                None => break,
+            }
+        }
+        self.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        id
+    }
+
+    /// Demande l'arrêt du transfert `id` (en file ou en cours).
+    pub fn cancel(&self, id: u64) -> bool {
+        match self.cancels.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Arrête tout (l'application se ferme).
+    pub fn cancel_all(&self) {
+        for flag in self.cancels.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+type Cancels = Arc<Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>>;
+
+/// Le thread qui vide la file, un transfert après l'autre.
+fn spawn_worker(cancels: Cancels) -> Option<std::sync::mpsc::Sender<Box<Job>>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Box<Job>>();
+    std::thread::Builder::new()
+        .name("indexfiles-transfer".into())
+        .spawn(move || {
+            for mut job in rx {
+                job.view.state = "running";
+                (job.notify)(&job.view);
+                let mode = match job.mode {
+                    TransferMode::Copy => Mode::Copy,
+                    TransferMode::Move => Mode::Move,
+                };
+                let mut last = Instant::now();
+                let view = &mut job.view;
+                let notify = &job.notify;
+                let report = transfer::transfer(&job.sources, &job.dest, mode, &job.cancel, &mut |p| {
+                    if last.elapsed() >= PROGRESS_EVERY {
+                        last = Instant::now();
+                        view.done_bytes = p.done_bytes;
+                        view.total_bytes = p.total_bytes;
+                        view.done_files = p.done_files;
+                        view.total_files = p.total_files;
+                        view.current = Some(p.current.display().to_string());
+                        notify(view);
+                    }
+                });
+                finish(view, &report);
+                notify(view);
+                cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&view.id);
+            }
+        })
+        .ok()
+        .map(|_| tx)
+}
+
+fn finish(view: &mut TransferView, report: &Report) {
+    view.state = "done";
+    view.current = None;
+    view.done_bytes = report.bytes;
+    view.done_files = report.files;
+    view.cancelled = report.cancelled;
+    view.links_skipped = report.links_skipped;
+    view.failures = report
+        .items
+        .iter()
+        .filter_map(|i| {
+            i.error.as_ref().map(|reason| Failure {
+                path: i.source.display().to_string(),
+                reason: reason.clone(),
+            })
+        })
+        .collect();
+    view.targets = report
+        .items
+        .iter()
+        .filter(|i| !i.unchanged)
+        .filter_map(|i| i.target.as_ref().map(|t| t.display().to_string()))
+        .collect();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +1121,91 @@ mod tests {
         watch.stop();
         assert_eq!(watch.current(), None);
         engine.shutdown();
+    }
+
+    #[test]
+    fn arbre_et_icones() {
+        let (work, _) = workspace("arbre");
+        std::fs::create_dir_all(work.join("Maths").join("TD 10")).unwrap();
+        std::fs::create_dir_all(work.join("Maths").join("TD 2")).unwrap();
+        let dirs = subdirs(&work.join("Maths"), false).unwrap();
+        let names: Vec<&str> = dirs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["node_modules", "TD 2", "TD 10"],
+            "dossiers seuls, tri naturel"
+        );
+        assert!(subdirs(&work.join("absent"), false).is_err());
+
+        let listing = browse::list_dir(&work.join("Maths")).unwrap();
+        let txt = listing.entries.iter().find(|e| e.name == "fourier.txt").unwrap();
+        assert_eq!(IconKey::of(&txt.path, false).as_text(), ".txt");
+        if cfg!(windows) {
+            let icons = Icons::default();
+            let keys = vec!["dir".to_string(), ".txt".to_string()];
+            let first = icons.get(&keys);
+            assert!(first.iter().all(|i| {
+                i.image
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("data:image/png;base64,"))
+            }));
+            assert!(first[1].type_name.is_some());
+            // Deuxième demande : depuis le cache, identique.
+            assert_eq!(icons.get(&keys)[1].image, first[1].image);
+        }
+    }
+
+    #[test]
+    fn transferts_en_file() {
+        let (work, _) = workspace("transferts");
+        let dest = work.join("Copie");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("Physique.txt"), "déjà là").unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel::<TransferView>();
+        let tx = Mutex::new(tx);
+        let notify: TransferNotify = Arc::new(move |v: &TransferView| {
+            let _ = tx.lock().unwrap().send(v.clone());
+        });
+        let transfers = Transfers::default();
+        let a = transfers.start(
+            vec![work.join("Physique.txt"), work.join("Maths")],
+            dest.clone(),
+            TransferMode::Copy,
+            notify.clone(),
+        );
+        let b = transfers.start(
+            vec![dest.join("Physique.txt")],
+            work.join("Maths"),
+            TransferMode::Move,
+            notify,
+        );
+        assert_ne!(a, b);
+        let mut done = Vec::new();
+        while done.len() < 2 {
+            let v = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("fin du transfert");
+            if v.state == "done" {
+                done.push(v);
+            }
+        }
+        let first = done.iter().find(|v| v.id == a).unwrap();
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert!(first.targets.iter().any(|t| t.ends_with("Physique (2).txt")));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("Physique.txt")).unwrap_or_default(),
+            "",
+            "déplacé par b"
+        );
+        assert!(dest.join("Maths").join("fourier.txt").exists());
+        let second = done.iter().find(|v| v.id == b).unwrap();
+        assert!(second.failures.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(work.join("Maths").join("Physique.txt")).unwrap(),
+            "déjà là",
+            "le fichier existant a été déplacé, rien n'a été écrasé"
+        );
+        assert!(!transfers.cancel(a), "fini : plus rien à annuler");
     }
 }

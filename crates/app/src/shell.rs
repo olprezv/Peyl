@@ -3,20 +3,15 @@
 //! défaut, sélection du fichier). Pas de plugin, pas de code `unsafe`.
 //!
 //! La fenêtre de recherche vérifie d'abord que le chemin est un document de
-//! l'index (`open`, `reveal`). L'explorateur (jalon 10) ouvre ce qu'il montre
+//! l'index (`open_at`, `reveal`). L'explorateur (jalon 10) ouvre ce qu'il montre
 //! (`launch`) : c'est son rôle, voir `docs/jalon10.md`, section sécurité.
 
 use std::io;
 use std::path::Path;
 use std::process::Command;
 
-/// Ouvre le fichier avec son application par défaut.
-pub fn open(path: &Path) -> io::Result<()> {
-    if !path.is_file() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "fichier introuvable"));
-    }
-    explorer(path, false)
-}
+use indexfiles_core::launch;
+use indexfiles_core::location::Location;
 
 /// Ouvre un fichier (application par défaut) ou un dossier (dans
 /// l'Explorateur de Windows), comme un double-clic : l'explorateur du jalon 10
@@ -26,6 +21,23 @@ pub fn launch(path: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::NotFound, "introuvable"));
     }
     explorer(path, false)
+}
+
+/// Ouvre un fichier **à la page ou à la ligne** `at` (jalon 11), si le
+/// programme associé à son type est connu (`indexfiles_core::launch`) ; sinon
+/// comme un double-clic. Rend vrai si la localisation a pu être passée.
+pub fn open_at(path: &Path, at: Option<Location>) -> io::Result<bool> {
+    if !path.is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "fichier introuvable"));
+    }
+    if let Some(command) = at.and_then(|at| launch::open_at(path, at)) {
+        // Si le programme associé ne démarre pas (désinstallé depuis), on
+        // retombe sur l'ouverture ordinaire.
+        if Command::new(&command.program).args(&command.args).spawn().is_ok() {
+            return Ok(true);
+        }
+    }
+    explorer(path, false).map(|()| false)
 }
 
 /// Ouvre le dossier du fichier dans l'Explorateur, fichier sélectionné.

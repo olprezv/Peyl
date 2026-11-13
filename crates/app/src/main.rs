@@ -31,7 +31,10 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use engine::{Engine, SearchResponse, Slot, SnippetView, Status};
-use explorer::{FolderWatch, ListOptions, ListingView, PlacesView, PreviewView};
+use explorer::{
+    Crumb, FolderWatch, IconView, Icons, ListOptions, ListingView, PlacesView, PreviewView, TransferMode,
+    Transfers,
+};
 use settings::{Paths, Settings};
 
 /// Argument passé par le lancement au démarrage de Windows : ne pas ouvrir
@@ -63,6 +66,10 @@ struct AppState {
     folders: FolderWatch,
     /// Où ouvrir l'explorateur à sa création (lu une fois par l'interface).
     explore_target: Mutex<Option<String>>,
+    /// Icônes de Windows déjà demandées (jalon 11).
+    icons: Icons,
+    /// Copies et déplacements, un à la fois (jalon 11).
+    transfers: Transfers,
 }
 
 #[derive(Serialize)]
@@ -186,7 +193,13 @@ fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> Option<String> {
 }
 
 #[tauri::command(async)]
-fn open_file(app: AppHandle, state: State<'_, AppState>, path: String, reveal: bool) -> Result<(), String> {
+fn open_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    reveal: bool,
+    at: Option<At>,
+) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !state.engine.is_indexed(&path) {
         return Err("ce fichier ne fait pas partie de l'index".into());
@@ -194,11 +207,26 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String, reveal: b
     let result = if reveal {
         shell::reveal(&path)
     } else {
-        shell::open(&path)
+        shell::open_at(&path, at.and_then(At::location)).map(drop)
     };
     result.map_err(|e| e.to_string())?;
     hide(&app);
     Ok(())
+}
+
+/// Où ouvrir un document (jalon 11) : la page d'un PDF ou la ligne d'un texte,
+/// telles que la recherche les a trouvées.
+#[derive(serde::Deserialize)]
+struct At {
+    page: Option<u32>,
+    line: Option<u32>,
+}
+
+impl At {
+    fn location(self) -> Option<indexfiles_core::location::Location> {
+        use indexfiles_core::location::Location;
+        self.page.map(Location::Page).or(self.line.map(Location::Line))
+    }
 }
 
 #[tauri::command]
@@ -318,14 +346,54 @@ fn explorer_recycle(paths: Vec<String>) -> Result<(), String> {
 /// l'Explorateur de Windows (`reveal`). Contrairement à `open_file`, aucun
 /// lien avec l'index : l'explorateur ouvre ce qu'il affiche.
 #[tauri::command(async)]
-fn open_path(path: String, reveal: bool) -> Result<(), String> {
+fn open_path(path: String, reveal: bool, at: Option<At>) -> Result<(), String> {
     let path = explorer::parse_location(&path)?;
-    let result = if reveal {
-        shell::reveal(&path)
-    } else {
-        shell::launch(&path)
+    let result = match at.and_then(At::location) {
+        _ if reveal => shell::reveal(&path),
+        Some(at) if path.is_file() => shell::open_at(&path, Some(at)).map(drop),
+        _ => shell::launch(&path),
     };
     result.map_err(|e| e.to_string())
+}
+
+/// Les icônes de Windows de ces clés (`dir`, `.pdf`, chemin d'un `.exe`).
+#[tauri::command(async)]
+fn explorer_icons(state: State<'_, AppState>, keys: Vec<String>) -> Vec<IconView> {
+    state.icons.get(&keys)
+}
+
+/// Les sous-dossiers, pour le volet d'arbre.
+#[tauri::command(async)]
+fn explorer_subdirs(path: String, show_hidden: bool) -> Result<Vec<Crumb>, String> {
+    explorer::subdirs(&explorer::parse_location(&path)?, show_hidden)
+}
+
+/// Copier ou déplacer (coller, glisser-déposer) : mis en file, la
+/// progression arrive par l'événement `transfer`. Jamais d'écrasement.
+#[tauri::command(async)]
+fn explorer_transfer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sources: Vec<String>,
+    dest: String,
+    mode: TransferMode,
+) -> Result<u64, String> {
+    let dest = explorer::parse_location(&dest)?;
+    let sources = sources
+        .iter()
+        .map(|s| explorer::parse_location(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let notify: explorer::TransferNotify = Arc::new(move |view| {
+        let _ = app.emit_to(EXPLORER, "transfer", view);
+    });
+    let id = state.transfers.start(sources, dest, mode, notify);
+    trace(format_args!("explorer_transfer #{id} ({mode:?})"));
+    Ok(id)
+}
+
+#[tauri::command]
+fn explorer_cancel_transfer(state: State<'_, AppState>, id: u64) -> bool {
+    state.transfers.cancel(id)
 }
 
 /// Depuis la fenêtre de recherche : ouvre l'explorateur sur ce fichier (son
@@ -394,6 +462,9 @@ fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri:
         .inner_size(1120.0, 720.0)
         .min_inner_size(640.0, 400.0)
         .center()
+        // Le glisser-déposer HTML de la page (jalon 11) : sans cette option, Tauri
+        // intercepte les dépôts pour ses propres événements.
+        .disable_drag_drop_handler()
         .visible(visible)
         .focused(visible);
     if let Some(args) = &args {
@@ -493,6 +564,9 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 /// libéré), puis quitte.
 fn quit_app(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
+        // Une copie en cours s'arrête proprement (Windows retire le fichier
+        // commencé) ; ce qui est fini reste.
+        state.transfers.cancel_all();
         state.engine.shutdown();
     }
     app.exit(0);
@@ -546,6 +620,8 @@ fn main() {
                 settings_warning: Mutex::new(warning),
                 folders: FolderWatch::default(),
                 explore_target: Mutex::new(None),
+                icons: Icons::default(),
+                transfers: Transfers::default(),
             });
             register_shortcut(app.handle(), &settings.shortcut);
             tray(app.handle())?;
@@ -609,7 +685,11 @@ fn main() {
             explorer_recycle,
             explorer_target,
             open_path,
-            open_explorer
+            open_explorer,
+            explorer_icons,
+            explorer_subdirs,
+            explorer_transfer,
+            explorer_cancel_transfer
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")

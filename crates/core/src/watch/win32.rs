@@ -189,6 +189,18 @@ unsafe extern "system" {
     ) -> usize;
 }
 
+#[link(name = "shlwapi")]
+unsafe extern "system" {
+    fn AssocQueryStringW(
+        flags: u32,
+        string: u32,
+        assoc: *const u16,
+        extra: *const u16,
+        out: *mut u16,
+        out_len: *mut u32,
+    ) -> i32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn DestroyIcon(icon: Handle) -> i32;
@@ -1073,4 +1085,39 @@ fn read_icon(info: &IconInfo) -> Option<(u32, u32, Vec<u8>)> {
         }
     }
     Some((w as u32, h as u32, color))
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : le programme qui ouvre un type de fichier.
+// ---------------------------------------------------------------------------
+
+const ASSOCF_NOTRUNCATE: u32 = 0x0000_0020;
+const ASSOCSTR_EXECUTABLE: u32 = 2;
+
+/// Le programme associé à l'extension `ext` (`.pdf`) pour « ouvrir », tel que
+/// l'Explorateur le lancerait.
+pub fn associated_executable(ext: &str) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let _com = ComScope::new();
+    let assoc = wide_nul(std::ffi::OsStr::new(ext));
+    let mut buffer = vec![0u16; 1024];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `assoc` est terminé par un zéro ; verbe nul = « open » (documenté) ;
+    // `buffer` vit pendant l'appel et sa longueur en caractères est passée dans
+    // `len`, que la fonction met à jour (zéro final compris).
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE,
+            ASSOCSTR_EXECUTABLE,
+            assoc.as_ptr(),
+            std::ptr::null(),
+            buffer.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    (end > 0).then(|| std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end])))
 }

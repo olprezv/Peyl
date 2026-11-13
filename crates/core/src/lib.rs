@@ -12,6 +12,7 @@ pub mod extract;
 pub mod hash;
 pub mod icons;
 pub mod index;
+pub mod launch;
 pub mod location;
 pub mod png;
 pub mod query;

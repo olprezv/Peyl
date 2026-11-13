@@ -88,6 +88,10 @@ pub struct HitView {
     pub ext: String,
     /// « page 3 », « ligne 12 »…
     pub location: Option<String>,
+    /// Jalon 11 : la page (PDF) ou la ligne (texte), pour ouvrir le document au
+    /// bon endroit.
+    pub page: Option<u32>,
+    pub line: Option<u32>,
     pub score: f64,
 }
 
@@ -695,6 +699,14 @@ fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: O
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default(),
         location: location.map(|l| l.to_string()),
+        page: match location {
+            Some(Location::Page(n)) => Some(n),
+            _ => None,
+        },
+        line: match location {
+            Some(Location::Line(n)) => Some(n),
+            _ => None,
+        },
         score,
     }
 }
