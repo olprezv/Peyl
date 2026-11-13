@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::analysis::normalize::{fold_accents, lowercase};
+use crate::analysis::normalize::{fold_accents, lowercase, lowercase_into};
 use crate::index::{DocId, IndexRead};
 
 use super::in_scope;
@@ -42,13 +42,23 @@ pub fn by_name(
         return (Vec::new(), 0);
     }
     let mut found: Vec<(bool, usize, DocId)> = Vec::new();
+    // Un seul tampon pour tous les noms : un nom ASCII (le cas courant) est
+    // mis en minuscules sans allocation, et n'a pas d'accents à retirer.
+    let mut lower = String::new();
+    let mut folded;
     for doc in 0..index.doc_count() {
         let path = &index.doc(doc).path;
         if scope.is_some_and(|s| !in_scope(path, s)) {
             continue;
         }
         let Some(name) = path.file_name() else { continue };
-        let name = fold_accents(&lowercase(&name.to_string_lossy()));
+        lowercase_into(&name.to_string_lossy(), &mut lower);
+        let name: &str = if lower.is_ascii() {
+            &lower
+        } else {
+            folded = fold_accents(&lower);
+            &folded
+        };
         if words.iter().all(|w| name.contains(w.as_str())) {
             found.push((!name.starts_with(words[0].as_str()), name.chars().count(), doc));
         }

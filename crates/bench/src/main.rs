@@ -92,6 +92,19 @@ enum Command {
         #[arg(long)]
         index_dir: PathBuf,
     },
+    /// Chronomètre le listing de dossiers pour l'explorateur (jalon 10) :
+    /// lecture, tri par nom, tri par date, recherche par nom dans un index.
+    Browse {
+        dirs: Vec<PathBuf>,
+        #[arg(long, default_value_t = 10)]
+        runs: usize,
+        /// Un index où mesurer la recherche par nom (`names::by_name`).
+        #[arg(long)]
+        index_dir: Option<PathBuf>,
+        /// Les mots de la recherche par nom.
+        #[arg(long, default_value = "cours")]
+        name: String,
+    },
     /// Mesure l'ouverture de l'index, les requêtes et les extraits.
     Search {
         #[arg(long)]
@@ -127,6 +140,12 @@ fn main() {
         } => run_extract(&corpus, every, stat_first),
         Command::Compact { index_dir } => run_compact(&index_dir),
         Command::Analyze { corpus, every } => profile::run_analyze(&corpus, every),
+        Command::Browse {
+            dirs,
+            runs,
+            index_dir,
+            name,
+        } => run_browse(&dirs, runs, index_dir.as_deref(), &name),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");
@@ -734,4 +753,61 @@ fn mb(bytes: u64) -> String {
 fn short_name(path: &Path) -> String {
     path.file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Jalon 10 : le coût d'un listing pour l'explorateur. Médiane de `runs`
+/// passages (le premier, qui remplit le cache du système, est mesuré à part).
+fn run_browse(dirs: &[PathBuf], runs: usize, index_dir: Option<&Path>, name: &str) -> Result<(), String> {
+    use indexfiles_core::browse::{self, SortKey};
+    let median = |mut v: Vec<Duration>| {
+        v.sort();
+        v[v.len() / 2]
+    };
+    println!("| Dossier | Entrées | 1re lecture | Lecture | Tri par nom | Tri par date |");
+    println!("|---|---:|---:|---:|---:|---:|");
+    for dir in dirs {
+        let start = Instant::now();
+        let first = browse::list_dir(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        let cold = start.elapsed();
+        let (mut read, mut by_name, mut by_date) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..runs.max(1) {
+            let start = Instant::now();
+            let listing = browse::list_dir(dir).map_err(|e| e.to_string())?;
+            read.push(start.elapsed());
+            let mut entries = listing.entries.clone();
+            let start = Instant::now();
+            browse::sort_entries(&mut entries, SortKey::Name, false);
+            by_name.push(start.elapsed());
+            let mut entries = listing.entries;
+            let start = Instant::now();
+            browse::sort_entries(&mut entries, SortKey::Modified, true);
+            by_date.push(start.elapsed());
+        }
+        println!(
+            "| `{}` | {} | {} | {} | {} | {} |",
+            dir.display(),
+            first.entries.len(),
+            ms(cold),
+            ms(median(read)),
+            ms(median(by_name)),
+            ms(median(by_date)),
+        );
+    }
+    if let Some(index_dir) = index_dir {
+        let index = DiskIndex::open(index_dir).map_err(|e| e.to_string())?;
+        let mut times = Vec::new();
+        let mut found = 0;
+        for _ in 0..runs.max(1) {
+            let start = Instant::now();
+            found = query::names::by_name(&index, name, None, 30).1;
+            times.push(start.elapsed());
+        }
+        println!(
+            "\nRecherche par nom « {name} » sur {} documents : {} trouvés, {} (médiane)",
+            index.doc_count(),
+            found,
+            ms(median(times))
+        );
+    }
+    Ok(())
 }
