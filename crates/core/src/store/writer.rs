@@ -41,6 +41,7 @@ use super::reader::{DiskIndex, Part};
 use super::segment::{self, Segment};
 use super::{
     MANIFEST, MANIFEST_TMP, StoreError, cleanup, segment_generation, segment_name, with_retry, write_durably,
+    write_segment_durably,
 };
 use crate::index::{FileStamp, InMemoryIndex};
 
@@ -329,23 +330,23 @@ impl Index {
             let name = state.allocate();
             (name, state.root.clone())
         };
-        let bytes = segment::encode(batch, &root);
-        let staged = self.write_segment(&name, bytes);
+        let encoded = segment::encode_parts(batch, &root);
+        let staged = self.write_segment(&name, encoded);
         if staged.is_err() {
             self.lock().reserved.remove(&name);
         }
         staged
     }
 
-    fn write_segment(&self, name: &str, bytes: Vec<u8>) -> Result<Staged, StoreError> {
+    fn write_segment(&self, name: &str, encoded: segment::Encoded) -> Result<Staged, StoreError> {
         let tmp = self.dir.join(format!("{name}.tmp"));
-        write_durably(&tmp, &bytes)?;
+        write_segment_durably(&tmp, &encoded)?;
         let path = self.dir.join(name);
         with_retry(|| fs::rename(&tmp, &path))?;
         // On relit le fichier écrit plutôt que de garder `bytes` : les postings
         // restent sur le disque (jalon 7), et l'on vérifie au passage ce qui a
         // vraiment été écrit.
-        drop(bytes);
+        drop(encoded);
         Ok(Staged {
             name: name.to_string(),
             segment: Arc::new(Segment::open(&path)?),
@@ -564,7 +565,7 @@ impl Index {
         let result = (|| {
             let refs: Vec<&Part> = inputs.iter().map(Arc::as_ref).collect();
             let merged = merge::merge(&refs, &root)?;
-            let staged = self.write_segment(&name, merged.bytes)?;
+            let staged = self.write_segment(&name, merged.encoded)?;
             self.commit_merge(&inputs, staged, &merged.remap)
         })();
         let mut state = self.lock();

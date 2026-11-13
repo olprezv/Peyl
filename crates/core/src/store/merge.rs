@@ -36,7 +36,7 @@ use crate::index::{DocId, DocMeta};
 pub const GONE: u32 = u32::MAX;
 
 pub struct Merged {
-    pub bytes: Vec<u8>,
+    pub encoded: segment::Encoded,
     /// `remap[i][local]` : nouveau numéro du document `local` du segment
     /// `i`, ou [`GONE`] s'il était supprimé.
     pub remap: Vec<Vec<u32>>,
@@ -114,9 +114,9 @@ pub fn merge(parts: &[&Part], root: &Path) -> Result<Merged, StoreError> {
     })?;
 
     let doc_count = docs.len() as u32;
-    let bytes = writer.finish(segment::encode_docs(docs.into_iter(), root));
+    let encoded = writer.finish(segment::encode_docs(docs.into_iter(), root));
     Ok(Merged {
-        bytes,
+        encoded,
         remap,
         doc_count,
     })

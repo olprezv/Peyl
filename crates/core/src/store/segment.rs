@@ -88,6 +88,11 @@ const DOCS: usize = 3;
 
 /// Encode un index en mémoire en un segment complet.
 pub fn encode(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
+    encode_parts(index, root).into_bytes()
+}
+
+/// Comme [`encode`], en morceaux prêts à écrire (voir [`Encoded`]).
+pub fn encode_parts(index: &InMemoryIndex, root: &Path) -> Encoded {
     // Sur disque, l'identifiant d'un terme est son rang dans le vocabulaire
     // trié. `ordinal_of[id mémoire] = rang`.
     let mut by_term: Vec<TermId> = (0..index.term_count() as TermId).collect();
@@ -157,29 +162,69 @@ impl SegmentWriter {
     }
 
     /// Termine le segment, avec sa section DOCS déjà encodée.
-    pub(crate) fn finish(self, docs: Vec<u8>) -> Vec<u8> {
-        assemble([self.postings, self.terms.finish(), self.unaccented.finish(), docs])
+    pub(crate) fn finish(self, docs: Vec<u8>) -> Encoded {
+        Encoded::new([self.postings, self.terms.finish(), self.unaccented.finish(), docs])
     }
 }
 
-/// En-tête, sections, pied.
-fn assemble(sections: [Vec<u8>; SECTION_COUNT]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER_LEN + sections.iter().map(Vec::len).sum::<usize>() + FOOTER_LEN);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    let mut footer = Vec::with_capacity(FOOTER_LEN);
-    for section in &sections {
-        footer.extend_from_slice(&(out.len() as u64).to_le_bytes());
-        footer.extend_from_slice(&(section.len() as u64).to_le_bytes());
-        footer.extend_from_slice(&crc32(section).to_le_bytes());
-        out.extend_from_slice(section);
+/// Un segment encodé, en morceaux : en-tête, sections, pied (jalon 7).
+///
+/// Les sections ne sont pas recopiées bout à bout en mémoire : elles sont
+/// écrites l'une après l'autre dans le fichier ([`Self::write_to`]). Pour un
+/// segment de 100 Mo (une fusion), la copie doublait le pic de mémoire.
+pub struct Encoded {
+    header: [u8; HEADER_LEN],
+    sections: [Vec<u8>; SECTION_COUNT],
+    footer: Vec<u8>,
+}
+
+impl Encoded {
+    fn new(sections: [Vec<u8>; SECTION_COUNT]) -> Encoded {
+        let mut header = [0u8; HEADER_LEN];
+        header[..8].copy_from_slice(MAGIC);
+        header[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        let mut footer = Vec::with_capacity(FOOTER_LEN);
+        let mut offset = HEADER_LEN;
+        for section in &sections {
+            footer.extend_from_slice(&(offset as u64).to_le_bytes());
+            footer.extend_from_slice(&(section.len() as u64).to_le_bytes());
+            footer.extend_from_slice(&crc32(section).to_le_bytes());
+            offset += section.len();
+        }
+        let footer_crc = crc32(&footer);
+        footer.extend_from_slice(&footer_crc.to_le_bytes());
+        footer.extend_from_slice(MAGIC_END);
+        Encoded {
+            header,
+            sections,
+            footer,
+        }
     }
-    let footer_crc = crc32(&footer);
-    out.extend_from_slice(&footer);
-    out.extend_from_slice(&footer_crc.to_le_bytes());
-    out.extend_from_slice(MAGIC_END);
-    out
+
+    /// Taille du fichier.
+    pub fn len(&self) -> usize {
+        HEADER_LEN + self.sections.iter().map(Vec::len).sum::<usize>() + self.footer.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Écrit le segment, morceau par morceau.
+    pub fn write_to(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        out.write_all(&self.header)?;
+        for section in &self.sections {
+            out.write_all(section)?;
+        }
+        out.write_all(&self.footer)
+    }
+
+    /// Le segment d'un seul tenant (tests, [`super::save`]).
+    pub fn into_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len());
+        self.write_to(&mut out).expect("écriture en mémoire");
+        out
+    }
 }
 
 /// Encode une liste de postings ; renvoie leur nombre.

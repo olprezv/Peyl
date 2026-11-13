@@ -177,6 +177,15 @@ fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Écrit un segment, section par section, et attend qu'il soit sur le disque.
+fn write_segment_durably(path: &Path, encoded: &segment::Encoded) -> Result<(), StoreError> {
+    let mut file = std::io::BufWriter::with_capacity(1 << 20, File::create(path)?);
+    encoded.write_to(&mut file)?;
+    let file = file.into_inner().map_err(|e| e.into_error())?;
+    file.sync_all()?;
+    Ok(())
+}
+
 /// Bilan d'un enregistrement.
 #[derive(Debug, Clone)]
 pub struct SaveReport {
