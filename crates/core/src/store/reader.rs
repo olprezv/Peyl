@@ -170,6 +170,44 @@ pub struct DiskIndex {
     doc_count: u32,
     avg_doc_len: f64,
     failures: Vec<Failure>,
+    /// Le vocabulaire vivant, à plat, construit à la première recherche
+    /// approchée (jalon 7, voir [`Vocabulary`]).
+    vocabulary: OnceLock<Result<Vocabulary, String>>,
+}
+
+/// Le vocabulaire vivant d'un instantané, fusionné et mis à plat : tous les
+/// termes bout à bout dans une seule chaîne, dans l'ordre alphabétique.
+///
+/// La recherche approchée compare chaque terme du vocabulaire à la requête.
+/// Sur 198 000 termes répartis en deux segments, décoder les tables (clés
+/// compressées par préfixes) et les fusionner coûtait 24 ms par recherche,
+/// l'automate de Levenshtein presque rien. Un instantané ne change jamais :
+/// on fait ce travail une fois, et les recherches suivantes parcourent une
+/// chaîne contiguë (environ 20 octets par terme).
+#[derive(Debug, Default)]
+struct Vocabulary {
+    text: String,
+    /// Fin de chaque terme dans `text`.
+    ends: Vec<u32>,
+    ids: Vec<TermId>,
+    /// Fin des identifiants de chaque terme dans `ids`.
+    id_ends: Vec<u32>,
+}
+
+impl Vocabulary {
+    fn for_each(&self, f: &mut dyn FnMut(&str, &[TermId])) {
+        let (mut start, mut id_start) = (0usize, 0usize);
+        for (&end, &id_end) in self.ends.iter().zip(&self.id_ends) {
+            let (end, id_end) = (end as usize, id_end as usize);
+            f(&self.text[start..end], &self.ids[id_start..id_end]);
+            start = end;
+            id_start = id_end;
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.text.len() + 4 * (self.ends.len() + self.ids.len() + self.id_ends.len())
+    }
 }
 
 impl DiskIndex {
@@ -281,6 +319,7 @@ impl DiskIndex {
             doc_count: docs,
             avg_doc_len,
             failures: manifest.failures.clone(),
+            vocabulary: OnceLock::new(),
         })
     }
 
@@ -325,6 +364,15 @@ impl DiskIndex {
                 bytes: p.segment.byte_len() as u64,
             })
             .collect()
+    }
+
+    /// Mémoire du vocabulaire mis à plat (0 tant qu'aucune recherche
+    /// approchée ne l'a construit).
+    pub fn vocabulary_bytes(&self) -> usize {
+        match self.vocabulary.get() {
+            Some(Ok(v)) => v.bytes(),
+            _ => 0,
+        }
     }
 
     /// Taille totale des segments.
@@ -538,12 +586,29 @@ impl IndexRead for DiskIndex {
     /// partagent souvent leur début, ce dont profite l'automate de
     /// Levenshtein. Un terme qui ne serait pas de l'UTF-8 valide (fichier
     /// abîmé) est ignoré.
+    ///
+    /// Le premier appel met le vocabulaire à plat ([`Vocabulary`]) ; les
+    /// suivants le parcourent directement.
     fn for_each_term(&self, f: &mut dyn FnMut(&str, &[TermId])) -> Result<(), StoreError> {
-        self.for_each_live_term(&mut |key, ids| {
-            if let Ok(term) = std::str::from_utf8(key) {
-                f(term, ids);
+        let vocabulary = self.vocabulary.get_or_init(|| {
+            let mut v = Vocabulary::default();
+            let built = self.for_each_live_term(&mut |key, ids| {
+                if let Ok(term) = std::str::from_utf8(key) {
+                    v.text.push_str(term);
+                    v.ends.push(v.text.len() as u32);
+                    v.ids.extend_from_slice(ids);
+                    v.id_ends.push(v.ids.len() as u32);
+                }
+            });
+            built.map(|()| v).map_err(|e| e.to_string())
+        });
+        match vocabulary {
+            Ok(v) => {
+                v.for_each(f);
+                Ok(())
             }
-        })
+            Err(why) => Err(StoreError::Corrupt(why.clone())),
+        }
     }
 
     fn avg_doc_len(&self) -> f64 {

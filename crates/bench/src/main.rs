@@ -480,6 +480,31 @@ fn run_search(index_dir: &Path, suite_name: &str, runs: usize) -> Result<(), Str
             mb(a.private as u64)
         );
     }
+    // Coût du simple parcours du vocabulaire (ce que fait la recherche approchée).
+    // Le premier construit le vocabulaire à plat ; les suivants le parcourent.
+    let mut terms = 0usize;
+    let start = Instant::now();
+    index
+        .for_each_term(&mut |_, _| terms += 1)
+        .map_err(|e| e.to_string())?;
+    println!(
+        "- vocabulaire mis à plat : {} la première fois, {} en mémoire",
+        ms(start.elapsed()),
+        mb(index.vocabulary_bytes() as u64)
+    );
+    let mut scans = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        terms = 0;
+        index
+            .for_each_term(&mut |_, _| terms += 1)
+            .map_err(|e| e.to_string())?;
+        scans.push(start.elapsed());
+    }
+    println!(
+        "- parcours du vocabulaire ({terms} termes) : {} (médiane de 5)",
+        ms(median(&mut scans))
+    );
     println!();
     println!(
         "| type | requête | résultats | médiane (50 premiers) | p95 | tout trier (médiane) | analyse+plan | booléen | score | sélection+tri | localisation |"
@@ -534,27 +559,31 @@ fn run_search(index_dir: &Path, suite_name: &str, runs: usize) -> Result<(), Str
 
     // Extraits : les 8 premiers résultats, comme la fenêtre de l'application.
     println!("\n### Extraits (8 premiers résultats, relus depuis le disque)\n");
-    println!("| requête | extraits | total | le plus lent | fichier le plus lent |");
+    println!(
+        "| requête | extraits | total (un appel, comme l'application) | relecture la plus lente | fichier |"
+    );
     println!("|---|---|---|---|---|");
     let options = ExtractOptions::default();
     for (text, top) in &snippet_rows {
+        // Un seul appel pour les 8 documents : la requête n'est résolue qu'une fois.
         let start = Instant::now();
+        let result = snippet::snippets(&index, text, top, &options).map_err(|e| e.to_string())?;
+        let total = start.elapsed();
+        let ok = result.iter().filter(|r| r.is_ok()).count();
+        // Relecture seule de chaque document (extraction + découpage).
         let mut slowest = (Duration::ZERO, String::new());
-        let mut ok = 0;
         for &doc in top {
             let t = Instant::now();
-            let result = snippet::snippets(&index, text, &[doc], &options).map_err(|e| e.to_string())?;
-            let took = t.elapsed();
-            ok += result.iter().filter(|r| r.is_ok()).count();
-            if took > slowest.0 {
-                slowest = (took, short_name(&index.doc(doc).path));
+            let _ = snippet::load(index.doc(doc), &options);
+            if t.elapsed() > slowest.0 {
+                slowest = (t.elapsed(), short_name(&index.doc(doc).path));
             }
         }
         println!(
             "| `{}` | {ok}/{} | {} | {} | {} |",
             text.replace('|', "\\|"),
             top.len(),
-            ms(start.elapsed()),
+            ms(total),
             ms(slowest.0),
             slowest.1
         );
