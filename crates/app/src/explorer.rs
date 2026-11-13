@@ -206,14 +206,18 @@ fn uppercase_drive(path: &Path) -> PathBuf {
 
 /// Le contenu d'un dossier pour l'interface. Si `path` est un fichier : son
 /// dossier, avec le fichier à sélectionner.
-pub fn list(engine: &Engine, path: &Path, options: &ListOptions) -> Result<ListingView, String> {
+/// Le dossier à afficher pour `path`, avec la casse de l'index, et le fichier à
+/// sélectionner si `path` est un fichier.
+pub fn resolve(engine: &Engine, path: &Path) -> (PathBuf, Option<String>) {
     let path = canonical(engine, path);
-    let (dir, select) = if path.is_file() {
-        let parent = path.parent().ok_or("fichier sans dossier")?.to_path_buf();
-        (parent, Some(path.display().to_string()))
-    } else {
-        (path, None)
-    };
+    match path.parent() {
+        Some(parent) if path.is_file() => (parent.to_path_buf(), Some(path.display().to_string())),
+        _ => (path, None),
+    }
+}
+
+pub fn list(engine: &Engine, path: &Path, options: &ListOptions) -> Result<ListingView, String> {
+    let (dir, select) = resolve(engine, path);
     let listing = browse::list_dir(&dir).map_err(|e| describe_io(&dir, &e))?;
     let coverage = engine.coverage(&dir);
     let mut entries = listing.entries;
@@ -561,7 +565,6 @@ impl FolderWatch {
         }
     }
 
-    #[cfg(test)]
     pub fn current(&self) -> Option<PathBuf> {
         self.current
             .lock()

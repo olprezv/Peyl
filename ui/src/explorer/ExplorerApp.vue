@@ -98,7 +98,9 @@ async function load(path: string, how: LoadOptions = {}) {
     const cursorPath = same ? current.value?.path : undefined;
     listing.value = next;
     renaming.value = null;
-    editingAddress.value = false;
+    // Une relecture du même dossier (changement sur le disque) ne ferme pas
+    // la barre d'adresse en pleine saisie.
+    if (!same) editingAddress.value = false;
     const target = next.select ?? how.select ?? null;
     if (target) {
       selectOnly(target);
@@ -320,6 +322,7 @@ function onAddressKey(e: KeyboardEvent) {
   e.stopPropagation();
   if (e.key === "Enter") {
     e.preventDefault();
+    editingAddress.value = false;
     void load(address.value);
   } else if (e.key === "Escape") {
     e.preventDefault();
@@ -454,6 +457,17 @@ function onKey(e: KeyboardEvent) {
   if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
   const ctrl = e.ctrlKey;
   const k = e.key;
+  // Pendant une recherche, la liste du dossier est cachée : le clavier agit
+  // sur les résultats (après un clic sur l'un d'eux, le champ n'a plus le
+  // focus), jamais sur des fichiers qu'on ne voit pas.
+  if (searching.value) {
+    if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(k)) onSearchKey(e);
+    else if ((ctrl && (k === "f" || k === "F")) || k === "F3") {
+      e.preventDefault();
+      searchInput.value?.focus();
+    }
+    return;
+  }
   const handled = (() => {
     if (e.altKey && k === "ArrowLeft") return goBack(), true;
     if (e.altKey && k === "ArrowRight") return goForward(), true;

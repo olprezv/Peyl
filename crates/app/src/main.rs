@@ -220,19 +220,23 @@ fn explorer_list(
     options: ListOptions,
 ) -> Result<ListingView, String> {
     let path = explorer::parse_location(&path)?;
-    let dir = if path.is_file() {
-        path.parent().map(PathBuf::from).unwrap_or_else(|| path.clone())
-    } else {
-        path.clone()
-    };
+    // Le dossier tel que la liste l'écrira (casse de l'index) : c'est lui que
+    // l'interface compare au chemin reçu avec `dir-changed`.
+    let (dir, _) = explorer::resolve(&state.engine, &path);
     let handle = app.clone();
-    state.folders.watch(
-        &dir,
-        Arc::new(move |d: &std::path::Path| {
-            let _ = handle.emit_to(EXPLORER, "dir-changed", d.display().to_string());
-        }),
-    );
+    let on_change: explorer::DirChanged = Arc::new(move |d: &std::path::Path| {
+        let _ = handle.emit_to(EXPLORER, "dir-changed", d.display().to_string());
+    });
+    let previous = state.folders.current();
+    state.folders.watch(&dir, on_change.clone());
     let listing = explorer::list(&state.engine, &path, &options);
+    // Navigation impossible (accès refusé…) : l'interface garde l'ancien dossier
+    // à l'écran, qui doit rester surveillé.
+    if listing.is_err()
+        && let Some(previous) = previous
+    {
+        state.folders.watch(&previous, on_change);
+    }
     trace(format_args!(
         "explorer_list {} : {}",
         path.display(),
@@ -340,6 +344,24 @@ fn explorer_target(state: State<'_, AppState>) -> Option<String> {
 
 const EXPLORER: &str = "explorer";
 
+/// Comme [`show_explorer`], depuis un gestionnaire d'événement (menu de la zone de
+/// notification, deuxième instance) : sous Windows, créer une fenêtre **dans** un
+/// gestionnaire d'événement bloque l'application (documentation de
+/// `WebviewWindowBuilder::new`, « Known issues »). On la crée donc dans un thread à part.
+fn spawn_explorer(app: &AppHandle, path: Option<String>, visible: bool) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("indexfiles-explorer".into())
+        .spawn(move || {
+            if let Err(e) = show_explorer(&app, path, visible) {
+                trace(format_args!("explorateur : {e}"));
+            }
+        });
+    if let Err(e) = spawned {
+        trace(format_args!("explorateur : {e}"));
+    }
+}
+
 /// Montre l'explorateur, créé à la première demande. Fermé, il est détruit
 /// (pas seulement caché) : sa page ne reste pas en mémoire.
 fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri::Result<()> {
@@ -347,9 +369,11 @@ fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri:
         if let Some(path) = path {
             let _ = app.emit_to(EXPLORER, "explore", path);
         }
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        if visible {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
         return Ok(());
     }
     if let Some(state) = app.try_state::<AppState>() {
@@ -443,11 +467,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show(app, "search"),
-            "explore" => {
-                if let Err(e) = show_explorer(app, None, true) {
-                    trace(format_args!("explorateur : {e}"));
-                }
-            }
+            "explore" => spawn_explorer(app, None, true),
             "settings" => show(app, "settings"),
             "quit" => quit_app(app),
             _ => {}
@@ -489,9 +509,8 @@ fn main() {
         // première, puis s'arrête (sans toucher à l'index).
         .plugin(tauri_plugin_single_instance::init(
             |app, args, _cwd| match explorer_arg(&args) {
-                Some(path) => {
-                    let _ = show_explorer(app, path, true);
-                }
+                // `--hidden` aussi : pour les essais, sans rien montrer.
+                Some(path) => spawn_explorer(app, path, !args.iter().any(|a| a == HIDDEN_ARG)),
                 None => show(app, "search"),
             },
         ))

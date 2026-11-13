@@ -4,8 +4,8 @@ Statut : **terminé**. IndexFiles n'est plus seulement une fenêtre de recherche
 deuxième fenêtre, ordinaire celle-là, **parcourt tous les lecteurs** comme l'Explorateur de
 Windows, montre pour chaque fichier **ce que l'index en sait**, et **cherche dans le dossier
 affiché** (par le nom et par le contenu). Elle renomme, crée des dossiers et envoie à la
-Corbeille, **sans jamais écraser ni supprimer définitivement**. Format sur disque
-**inchangé**.
+Corbeille, **sans jamais écraser ni supprimer définitivement** (une réserve, qui repose
+sur la documentation de Microsoft : section 13). Format sur disque **inchangé**.
 
 Les trois décisions prises au début du jalon :
 
@@ -28,7 +28,7 @@ Les trois décisions prises au début du jalon :
 - **Surveillance** : `Watcher::shallow` surveille un seul dossier, sans ses sous-dossiers.
 - **API Windows** : huit fonctions de plus dans `watch/win32.rs` (le seul fichier où le
   code `unsafe` est permis), dont `SHFileOperationW` pour la Corbeille.
-- **Application** : `crates/app/src/explorer.rs` (sans Tauri, testé), dix commandes de
+- **Application** : `crates/app/src/explorer.rs` (sans Tauri, testé), onze commandes de
   plus, une fenêtre `explorer` créée à la demande et détruite à la fermeture.
 - **Interface** : `ui/src/explorer/`, cinq composants, liste virtuelle (33 000 entrées
   sans ralentir), tout au clavier.
@@ -354,6 +354,15 @@ arrivée après une demande plus récente (`seq`, comme la recherche).
   fenêtre invisible ; le journal (`INDEXFILES_TRACE=1`) montre la création, puis les
   appels de la page (`status`, `explorer_list … : 5 entrée(s)`), ce qui prouve aussi que
   l'écoute des événements lui est permise (sinon la page s'arrêtait avant le listing).
+- **Jamais dans un gestionnaire d'événement.** La documentation de Tauri prévient : sous
+  Windows, créer une fenêtre dans un gestionnaire d'événement (ou une commande
+  synchrone) **bloque** l'application. Le menu de la zone de notification et l'appel
+  d'une deuxième instance passent donc par `spawn_explorer`, qui crée la fenêtre dans un
+  thread à part ; `open_explorer` est une commande asynchrone. Vérifié pour la deuxième
+  instance : une instance A lancée avec `--hidden`, puis une instance B avec
+  `--hidden --explorer <dossier>` ; B s'arrête aussitôt, et le journal de A montre
+  « explorateur créé » puis le listing. Le menu de la zone de notification utilise le
+  même chemin, mais n'a pas pu être cliqué.
 
 ---
 
@@ -487,6 +496,10 @@ dossier (navigation, changement de tri, F5).
   vérification et le renommage serait écrasé. `MoveFileExW` sans
   `MOVEFILE_REPLACE_EXISTING` fermerait cette fenêtre.
 - **Fenêtre de démarrage de la surveillance** (section 6).
+- **Corbeille désactivée ou élément trop gros sur un disque fixe** : la seule protection
+  est alors `FOF_WANTNUKEWARNING`, dont le comportement vient de la documentation de
+  Microsoft et n'a pas été observé (ci-dessus). C'est la seule garantie de « jamais de
+  suppression définitive » qui ne repose pas sur un test.
 - **Pas de Corbeille** sur les clés USB et les lecteurs réseau, ni pour les chemins de
   260 caractères ou plus : refusé, avec la raison. L'Explorateur Windows le fait (en
   supprimant définitivement après confirmation).
