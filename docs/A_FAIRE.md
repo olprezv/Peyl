@@ -35,6 +35,8 @@ tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7
   sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
+- **Décidé le 2026-11-13 : le prochain jalon (10) sera l'explorateur de fichiers.** À
+  planifier au début de la prochaine session.
 - Objectif long terme : un **explorateur de fichiers**, pas seulement un moteur.
 - Pistes de performance restantes : `docs/jalon9.md`, section 8 (analyse hors découpage,
   extraction des PDF, taille/date sur le thread appelant, phrases à mots fréquents).
