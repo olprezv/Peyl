@@ -656,7 +656,13 @@ fn spawn_watch(
                     WatchEvent::Error(_) => lock(&shared.phase).0,
                     _ => Phase::Watching,
                 };
-                shared.set(phase, message, Some(&index.snapshot()), ocr, Some(&root));
+                let snapshot = index.snapshot();
+                shared.set(phase, message, Some(&snapshot), ocr, Some(&root));
+                // Jalon 9 : le rang des chemins (classement des égalités de score) est
+                // calculé ici, en arrière-plan, plutôt qu'à la première recherche à
+                // plus de 1 000 résultats. Une fois par instantané (31 ms pour 65 000
+                // documents) ; les appels suivants ne coûtent rien.
+                let _ = snapshot.path_ranks();
             };
             let result = watch::run(
                 index.clone(),

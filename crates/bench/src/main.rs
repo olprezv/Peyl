@@ -282,9 +282,9 @@ fn run_index(
     }
     println!();
     println!(
-        "| passe | total | parcours | taille/date | lecture+extraction | analyse | ajout au lot | attente | écriture | fusions | lus | débit | ajoutés | inchangés | illisibles |"
+        "| passe | total | parcours | taille/date | lecture+extraction | analyse | ajout au lot | attente | inactivité des threads | écriture | fusions | lus | débit | ajoutés | inchangés | illisibles |"
     );
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for p in &passes {
         let t: &Timings = &p.report.timings;
         let rate = if p.total.as_secs_f64() > 0.0 {
@@ -293,7 +293,7 @@ fn run_index(
             "-".into()
         };
         println!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             p.label,
             secs(p.total),
             secs(t.walk),
@@ -302,6 +302,7 @@ fn run_index(
             secs(t.analyze),
             secs(t.insert),
             secs(t.wait),
+            secs(t.idle),
             secs(t.write),
             secs(p.merge),
             mb(t.bytes),

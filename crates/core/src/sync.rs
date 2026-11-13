@@ -105,10 +105,15 @@ pub struct Timings {
     pub insert: Duration,
     /// Encodage, écriture et validation des segments.
     pub write: Duration,
-    /// Attente des threads d'extraction par le thread appelant : le temps où
-    /// l'extraction et l'analyse, et non l'ajout au lot ou l'écriture, étaient
-    /// le facteur limitant.
+    /// Attente des threads d'extraction par le thread appelant (un résultat qui
+    /// tarde, ou une file de tâches pleine) : le temps où l'extraction et
+    /// l'analyse, et non l'ajout au lot ou l'écriture, étaient le facteur
+    /// limitant.
     pub wait: Duration,
+    /// Temps où les threads d'extraction attendaient un fichier à lire (somme
+    /// sur les threads, jalon 9) : ils avaient fini, et le thread appelant ne
+    /// leur en donnait pas de nouveau.
+    pub idle: Duration,
     /// Octets des fichiers extraits.
     pub bytes: u64,
 }
@@ -122,6 +127,7 @@ impl Timings {
         self.insert += other.insert;
         self.write += other.write;
         self.wait += other.wait;
+        self.idle += other.idle;
         self.bytes += other.bytes;
     }
 }
@@ -322,6 +328,8 @@ struct Done {
     /// Durées de l'extraction et de l'analyse (dans le thread qui les a faites).
     took: Duration,
     analyzed_in: Duration,
+    /// Temps passé par le thread à attendre ce fichier.
+    idle: Duration,
 }
 
 /// Ce qu'un fichier lisible a donné.
@@ -361,6 +369,7 @@ fn extract_job(job: Job, extract_options: &ExtractOptions<'_>, analyzer: &mut An
         result,
         took,
         analyzed_in: start.elapsed(),
+        idle: Duration::ZERO,
     }
 }
 
@@ -374,9 +383,11 @@ fn without_panic<T>(work: impl FnOnce() -> Result<T, ExtractError>) -> Result<T,
 
 /// Fichiers en cours (lus, pas encore ajoutés au lot) par thread d'extraction.
 /// Les résultats sont traités dans l'ordre : un gros fichier en tête de file
-/// retient tous ceux qui le suivent. Avec une file courte (2 par thread au
-/// jalon 7), les threads attendaient derrière lui (jalon 8).
-const IN_FLIGHT_PER_THREAD: usize = 8;
+// retient tous ceux qui le suivent, et les autres threads, une fois ces places
+/// remplies, attendent sans rien faire. 2 par thread au jalon 7, 8 au jalon 8 ;
+/// 64 depuis le jalon 9 (le thread appelant n'attendait plus que 0,05 s au lieu de
+/// 11 s). La mémoire reste bornée par la taille cumulée (`max_bytes`).
+const IN_FLIGHT_PER_THREAD: usize = 64;
 
 /// L'extraction et l'analyse des fichiers, sur le thread appelant ou en
 /// parallèle (jalon 7 pour l'extraction, jalon 8 pour l'analyse).
@@ -444,19 +455,17 @@ impl<'scope> Pipeline<'scope> {
                     let mut analyzer = Analyzer::new();
                     loop {
                         // Le verrou n'est tenu que le temps de prendre un fichier.
+                        let waiting = Instant::now();
                         let job = match jobs.lock() {
                             Ok(rx) => rx.recv(),
                             Err(_) => return,
                         };
                         let Ok(job) = job else { return };
-                        if done
-                            .send(extract_job(
-                                job,
-                                &ExtractOptions { max_bytes, ocr: None },
-                                &mut analyzer,
-                            ))
-                            .is_err()
-                        {
+                        let idle = waiting.elapsed();
+                        let options = ExtractOptions { max_bytes, ocr: None };
+                        let mut result = extract_job(job, &options, &mut analyzer);
+                        result.idle = idle;
+                        if done.send(result).is_err() {
                             return;
                         }
                     }
@@ -502,7 +511,12 @@ impl<'scope> Pipeline<'scope> {
         pool.in_flight_bytes += job.stamp.size;
         pool.sizes.insert(job.seq, job.stamp.size);
         let sender = pool.jobs.as_ref().expect("pipeline encore ouvert");
-        if sender.send(job).is_err() {
+        // La file des tâches est courte : l'envoi attend qu'un thread se libère.
+        // C'est aussi de l'attente des threads (jalon 9 : comptée).
+        let start = Instant::now();
+        let sent = sender.send(job);
+        pass.report.timings.wait += start.elapsed();
+        if sent.is_err() {
             return Err(StoreError::Io(std::io::Error::other(
                 "threads d'extraction arrêtés",
             )));
@@ -633,6 +647,7 @@ impl Pass<'_> {
             result,
             took,
             analyzed_in,
+            idle,
         } = done;
         let Job {
             path,
@@ -643,6 +658,7 @@ impl Pass<'_> {
         } = job;
         self.report.timings.extract += took;
         self.report.timings.analyze += analyzed_in;
+        self.report.timings.idle += idle;
         match result {
             Ok(read) => {
                 self.report.pages_needing_ocr += read.pages_needing_ocr as usize;
