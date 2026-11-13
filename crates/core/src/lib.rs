@@ -7,6 +7,7 @@
 #![deny(unsafe_code)]
 
 pub mod analysis;
+pub mod browse;
 pub mod extract;
 pub mod hash;
 pub mod index;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
-pub use query::{Hit, ParseError, SearchError, SearchOutcome, search, search_top};
+pub use query::{Hit, ParseError, SearchError, SearchOutcome, search, search_top, search_top_in};
 pub use store::{DiskIndex, Index, StoreError};
 pub use sync::{SyncReport, sync, sync_paths};
 

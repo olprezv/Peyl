@@ -10,6 +10,7 @@
 
 pub mod boolean;
 pub mod fuzzy;
+pub mod names;
 pub mod parser;
 pub mod plan;
 pub mod rank;
@@ -18,6 +19,7 @@ pub use parser::{ParseError, Query, parse};
 pub use plan::Correction;
 
 use std::fmt;
+use std::path::Path;
 
 use crate::index::{DocId, IndexRead};
 use crate::location::Location;
@@ -106,12 +108,35 @@ pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, Sear
 /// Les résultats sont exactement le début de ceux de [`search`] : même
 /// ordre (score décroissant, puis chemin), mêmes scores.
 pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<SearchOutcome, SearchError> {
+    search_top_in(index, input, limit, None)
+}
+
+/// Comme [`search_top`], limité aux documents du dossier `scope` et de ses
+/// sous-dossiers (jalon 10 : la recherche de l'explorateur porte sur le
+/// dossier affiché).
+///
+/// Le filtre s'applique **avant** le classement : `total` compte les seuls
+/// documents du dossier, et les `limit` meilleurs sont les meilleurs du
+/// dossier (filtrer les 50 premiers de tout l'index en perdrait).
+///
+/// `scope` doit avoir la casse du disque, comme les chemins de l'index (voir
+/// [`crate::walk::disk_case`]) ; seule la casse des lettres ASCII est
+/// ignorée (la lettre du lecteur).
+pub fn search_top_in(
+    index: &impl IndexRead,
+    input: &str,
+    limit: usize,
+    scope: Option<&Path>,
+) -> Result<SearchOutcome, SearchError> {
     let query = parse(input)?;
     let plan = plan::build(index, &query)?;
-    let (docs, only_stopwords) = match boolean::evaluate(index, &plan.root, &plan.leaves) {
+    let (mut docs, only_stopwords) = match boolean::evaluate(index, &plan.root, &plan.leaves) {
         Eval::Unconstrained => (Vec::new(), true),
         Eval::Docs(docs) => (docs, false),
     };
+    if let Some(scope) = scope {
+        docs.retain(|&doc| in_scope(&index.doc(doc).path, scope));
+    }
     let total = docs.len();
 
     let scores = rank::scores(index, &plan, &docs)?;
@@ -138,6 +163,31 @@ pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<S
         only_stopwords,
         corrections: plan.corrections,
     })
+}
+
+/// `path` est-il `scope` ou à l'intérieur ? Sans allocation : c'est appelé
+/// pour chaque document trouvé. On compare les octets, à la casse ASCII près,
+/// puis on exige une frontière de nom (`C:\Cours` ne contient pas
+/// `C:\Cours2\a.txt`).
+pub fn in_scope(path: &Path, scope: &Path) -> bool {
+    let p = path.as_os_str().as_encoded_bytes();
+    let mut s = scope.as_os_str().as_encoded_bytes();
+    // `C:\Cours\` → `C:\Cours` ; mais `C:\` et `/` gardent leur séparateur.
+    while let [rest @ .., last] = s
+        && is_separator(*last)
+        && !rest.is_empty()
+        && !rest.ends_with(b":")
+    {
+        s = rest;
+    }
+    if p.len() < s.len() || !p[..s.len()].eq_ignore_ascii_case(s) {
+        return false;
+    }
+    p.len() == s.len() || s.last().is_some_and(|&c| is_separator(c)) || is_separator(p[s.len()])
+}
+
+fn is_separator(c: u8) -> bool {
+    c == b'/' || (cfg!(windows) && c == b'\\')
 }
 
 /// Les `limit` meilleurs de `ranked` (document, score), triés par score
@@ -290,6 +340,34 @@ mod tests {
             "Nous avons calculé la moyenne des notes.",       // 3
             "We are computing the average of the grades.",    // 4
         ])
+    }
+
+    #[test]
+    fn dans_un_dossier() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut index = InMemoryIndex::new();
+        let root = if cfg!(windows) { r"C:\Cours" } else { "/Cours" };
+        let paths = ["Maths/a.txt", "Maths/b.txt", "Maths2/c.txt", "Physique/d.txt"];
+        for p in paths {
+            let path = PathBuf::from(format!("{root}{sep}{}", p.replace('/', &sep.to_string())));
+            index.add_document(path, FileStamp::default(), &from_string("fourier".into()));
+        }
+        let found = |scope: &str| {
+            let outcome = search_top_in(&index, "fourier", 1, Some(Path::new(scope))).unwrap();
+            (outcome.total, outcome.hits.len())
+        };
+        // Le total est celui du dossier, pas de tout l'index ; `Maths` ne
+        // contient pas `Maths2`.
+        assert_eq!(found(&format!("{root}{sep}Maths")), (2, 1));
+        assert_eq!(found(&format!("{root}{sep}Maths{sep}")), (2, 1));
+        assert_eq!(found(root), (4, 1));
+        assert_eq!(found(&format!("{root}{sep}Chimie")), (0, 0));
+        if cfg!(windows) {
+            assert_eq!(found(r"c:\cours\maths"), (2, 1), "casse ASCII ignorée");
+            assert_eq!(found(r"C:\"), (4, 1));
+            assert!(!in_scope(Path::new(r"D:\Cours\a"), Path::new(r"C:\")));
+        }
+        assert_eq!(search_top(&index, "fourier", 10).unwrap().total, 4);
     }
 
     #[test]

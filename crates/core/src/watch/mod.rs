@@ -21,7 +21,7 @@
 //! planté) : rien n'est perdu, puisque le disque est la référence.
 
 #[cfg(windows)]
-mod win32;
+pub(crate) mod win32;
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
@@ -64,9 +64,20 @@ impl Watcher {
     /// `ReadDirectoryChangesW` ; ailleurs, en reparcourant le dossier toutes
     /// les 30 secondes.
     pub fn new(root: &Path) -> io::Result<Watcher> {
+        Self::start(root, true)
+    }
+
+    /// Surveille `dir` seul, sans ses sous-dossiers : le dossier affiché par
+    /// l'explorateur (jalon 10). Surveiller `C:` en entier signalerait chaque
+    /// écriture du système.
+    pub fn shallow(dir: &Path) -> io::Result<Watcher> {
+        Self::start(dir, false)
+    }
+
+    fn start(root: &Path, subtree: bool) -> io::Result<Watcher> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread = spawn_watch_thread(root, tx, stop.clone())?;
+        let thread = spawn_watch_thread(root, subtree, tx, stop.clone())?;
         Ok(Watcher {
             rx,
             stop,
@@ -112,7 +123,12 @@ impl Drop for Watcher {
 }
 
 #[cfg(windows)]
-fn spawn_watch_thread(root: &Path, tx: Sender<Change>, stop: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {
+fn spawn_watch_thread(
+    root: &Path,
+    subtree: bool,
+    tx: Sender<Change>,
+    stop: Arc<AtomicBool>,
+) -> io::Result<JoinHandle<()>> {
     use std::os::windows::ffi::OsStringExt;
 
     let dir = win32::Directory::open(root)?;
@@ -123,7 +139,7 @@ fn spawn_watch_thread(root: &Path, tx: Sender<Change>, stop: Arc<AtomicBool>) ->
             // 64 Ko : la taille maximale acceptée pour un dossier réseau.
             let mut buffer = vec![0u32; 16 * 1024];
             while !stop.load(Ordering::SeqCst) {
-                let changes = match dir.read_changes(&mut buffer) {
+                let changes = match dir.read_changes(&mut buffer, subtree) {
                     Ok(0) => vec![Change::Rescan],
                     Ok(n) => {
                         let bytes: Vec<u8> = buffer[..n.div_ceil(4)]
@@ -158,7 +174,12 @@ fn spawn_watch_thread(root: &Path, tx: Sender<Change>, stop: Arc<AtomicBool>) ->
 /// reparcourir à intervalles réguliers (la réconciliation ne relit que ce
 /// qui a changé).
 #[cfg(not(windows))]
-fn spawn_watch_thread(root: &Path, tx: Sender<Change>, stop: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {
+fn spawn_watch_thread(
+    root: &Path,
+    _subtree: bool,
+    tx: Sender<Change>,
+    stop: Arc<AtomicBool>,
+) -> io::Result<JoinHandle<()>> {
     if !root.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "dossier introuvable"));
     }
