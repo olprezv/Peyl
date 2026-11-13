@@ -38,10 +38,9 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use super::manifest::{Failure, Manifest, SegmentRef};
 use super::merge::{self, GONE, SegmentSize};
 use super::reader::{DiskIndex, Part};
-use super::segment::{self, Segment};
+use super::segment::{self, FileSink, Segment, SegmentWriter};
 use super::{
     MANIFEST, MANIFEST_TMP, StoreError, cleanup, segment_generation, segment_name, with_retry, write_durably,
-    write_segment_durably,
 };
 use crate::index::{FileStamp, InMemoryIndex};
 
@@ -330,23 +329,37 @@ impl Index {
             let name = state.allocate();
             (name, state.root.clone())
         };
-        let encoded = segment::encode_parts(batch, &root);
-        let staged = self.write_segment(&name, encoded);
+        let staged = self.write_segment(&name, |writer| Ok(segment::encode_into(batch, &root, writer)?));
         if staged.is_err() {
             self.lock().reserved.remove(&name);
         }
         staged
     }
 
-    fn write_segment(&self, name: &str, encoded: segment::Encoded) -> Result<Staged, StoreError> {
+    /// Écrit le segment `name` : `fill` y met les termes (les postings partent
+    /// dans le fichier au fur et à mesure, jalon 8) et renvoie la section DOCS.
+    /// Le fichier est écrit sous un nom temporaire, forcé sur le disque, puis
+    /// renommé.
+    fn write_segment(
+        &self,
+        name: &str,
+        fill: impl FnOnce(&mut SegmentWriter<FileSink>) -> Result<Vec<u8>, StoreError>,
+    ) -> Result<Staged, StoreError> {
         let tmp = self.dir.join(format!("{name}.tmp"));
-        write_segment_durably(&tmp, &encoded)?;
+        let written = (|| {
+            let mut writer = SegmentWriter::create(&tmp)?;
+            let docs = fill(&mut writer)?;
+            writer.finish(docs)?;
+            Ok::<(), StoreError>(())
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         let path = self.dir.join(name);
         with_retry(|| fs::rename(&tmp, &path))?;
-        // On relit le fichier écrit plutôt que de garder `bytes` : les postings
-        // restent sur le disque (jalon 7), et l'on vérifie au passage ce qui a
-        // vraiment été écrit.
-        drop(encoded);
+        // On relit le fichier écrit : les postings restent sur le disque
+        // (jalon 7), et l'on vérifie au passage ce qui a vraiment été écrit.
         Ok(Staged {
             name: name.to_string(),
             segment: Arc::new(Segment::open(&path)?),
@@ -564,9 +577,13 @@ impl Index {
         };
         let result = (|| {
             let refs: Vec<&Part> = inputs.iter().map(Arc::as_ref).collect();
-            let merged = merge::merge(&refs, &root)?;
-            let staged = self.write_segment(&name, merged.encoded)?;
-            self.commit_merge(&inputs, staged, &merged.remap)
+            let mut remap = Vec::new();
+            let staged = self.write_segment(&name, |writer| {
+                let merged = merge::merge(&refs, &root, writer)?;
+                remap = merged.remap;
+                Ok(merged.docs)
+            })?;
+            self.commit_merge(&inputs, staged, &remap)
         })();
         let mut state = self.lock();
         state.reserved.remove(&name);

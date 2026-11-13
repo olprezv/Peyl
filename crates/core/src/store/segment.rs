@@ -93,6 +93,18 @@ pub fn encode(index: &InMemoryIndex, root: &Path) -> Vec<u8> {
 
 /// Comme [`encode`], en morceaux prêts à écrire (voir [`Encoded`]).
 pub fn encode_parts(index: &InMemoryIndex, root: &Path) -> Encoded {
+    let mut writer = SegmentWriter::in_memory();
+    let docs = encode_into(index, root, &mut writer).expect("écriture en mémoire");
+    writer.finish(docs)
+}
+
+/// Écrit les termes et les clés sans accents de `index` dans `writer` ;
+/// renvoie la section DOCS, à passer à `finish`.
+pub(crate) fn encode_into<S: PostingsSink>(
+    index: &InMemoryIndex,
+    root: &Path,
+    writer: &mut SegmentWriter<S>,
+) -> std::io::Result<Vec<u8>> {
     // Sur disque, l'identifiant d'un terme est son rang dans le vocabulaire
     // trié. `ordinal_of[id mémoire] = rang`.
     let mut by_term: Vec<TermId> = (0..index.term_count() as TermId).collect();
@@ -102,13 +114,11 @@ pub fn encode_parts(index: &InMemoryIndex, root: &Path) -> Encoded {
         ordinal_of[id as usize] = ordinal as u32;
     }
 
-    let mut writer = SegmentWriter::default();
     for &id in &by_term {
-        let list = index.postings_by_id(id);
-        writer.push_term(
-            index.term(id).as_bytes(),
-            list.iter().map(|p| (p.doc, p.positions.as_slice())),
-        );
+        for p in index.postings_by_id(id) {
+            writer.add_posting(p.doc, &p.positions);
+        }
+        writer.finish_term(index.term(id).as_bytes())?;
     }
 
     let mut keys: Vec<(&str, &[TermId])> = index.unaccented_entries().collect();
@@ -119,38 +129,155 @@ pub fn encode_parts(index: &InMemoryIndex, root: &Path) -> Encoded {
         writer.push_unaccented(key.as_bytes(), &ordinals);
     }
 
-    writer.finish(encode_docs(index.docs().iter(), root))
+    Ok(encode_docs(index.docs().iter(), root))
+}
+
+/// Où vont les postings d'un segment en cours d'écriture : en mémoire
+/// (`Vec<u8>`), ou directement dans le fichier ([`FileSink`], jalon 8).
+pub(crate) trait PostingsSink {
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+}
+
+impl PostingsSink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Le fichier du segment, ouvert en écriture : les postings y sont écrits
+/// au fur et à mesure, et leur CRC calculé au passage (jalon 8).
+pub(crate) struct FileSink {
+    out: std::io::BufWriter<File>,
+    crc: Crc32,
+}
+
+impl PostingsSink for FileSink {
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.crc.update(bytes);
+        std::io::Write::write_all(&mut self.out, bytes)
+    }
 }
 
 /// Écriture d'un segment, terme par terme, dans l'ordre alphabétique. Sert à
 /// l'index en mémoire ([`encode`]) comme à la fusion de segments (jalon 5),
 /// qui ne passe pas par un index en mémoire.
-#[derive(Default)]
-pub(crate) struct SegmentWriter {
-    postings: Vec<u8>,
+///
+/// Les postings (plus de 90 % du fichier) vont dans `sink` dès qu'un terme
+/// est complet ; le vocabulaire et les clés sans accents, petits, restent en
+/// mémoire jusqu'à la fin. Jusqu'au jalon 7, les postings du segment entier
+/// étaient gardés en mémoire avant d'être écrits : une fusion en 100 Mo
+/// coûtait 100 Mo de plus au pic de l'indexation.
+pub(crate) struct SegmentWriter<S: PostingsSink = Vec<u8>> {
+    sink: S,
+    /// Octets de postings déjà passés à `sink`.
+    postings_len: usize,
     terms: strtable::Writer,
     unaccented: strtable::Writer,
     payload: Vec<u8>,
     term_count: u32,
+    /// Le terme en cours : parties « documents » et « positions », nombre
+    /// de postings et dernier document.
+    docs: Vec<u8>,
+    positions: Vec<u8>,
+    count: usize,
+    previous: Option<DocId>,
 }
 
-impl SegmentWriter {
-    /// Ajoute un terme et ses postings `(doc, positions)`, triés par document.
-    /// Renvoie l'ordinal du terme. Les termes doivent arriver triés.
-    pub(crate) fn push_term<'p>(
-        &mut self,
-        term: &[u8],
-        postings: impl Iterator<Item = (DocId, &'p [u32])>,
-    ) -> u32 {
-        let start = self.postings.len();
-        let count = encode_postings(postings, &mut self.postings);
+impl SegmentWriter<Vec<u8>> {
+    pub(crate) fn in_memory() -> Self {
+        SegmentWriter::with_sink(Vec::new())
+    }
+
+    /// Termine le segment, avec sa section DOCS déjà encodée.
+    pub(crate) fn finish(self, docs: Vec<u8>) -> Encoded {
+        Encoded::new([self.sink, self.terms.finish(), self.unaccented.finish(), docs])
+    }
+}
+
+impl SegmentWriter<FileSink> {
+    /// Crée le fichier `path` et y écrit l'en-tête ; les postings suivront.
+    pub(crate) fn create(path: &Path) -> std::io::Result<Self> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(path)?);
+        std::io::Write::write_all(&mut out, &header())?;
+        Ok(SegmentWriter::with_sink(FileSink {
+            out,
+            crc: Crc32::new(),
+        }))
+    }
+
+    /// Écrit les dernières sections et le pied, puis attend que le fichier
+    /// soit réellement sur le disque.
+    pub(crate) fn finish(self, docs: Vec<u8>) -> std::io::Result<()> {
+        use std::io::Write;
+        let FileSink { mut out, crc } = self.sink;
+        let terms = self.terms.finish();
+        let unaccented = self.unaccented.finish();
+        let footer = footer([
+            (self.postings_len, crc.finish()),
+            (terms.len(), crc32(&terms)),
+            (unaccented.len(), crc32(&unaccented)),
+            (docs.len(), crc32(&docs)),
+        ]);
+        for section in [&terms, &unaccented, &docs, &footer] {
+            out.write_all(section)?;
+        }
+        let file = out.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()
+    }
+}
+
+impl<S: PostingsSink> SegmentWriter<S> {
+    fn with_sink(sink: S) -> Self {
+        SegmentWriter {
+            sink,
+            postings_len: 0,
+            terms: strtable::Writer::default(),
+            unaccented: strtable::Writer::default(),
+            payload: Vec::new(),
+            term_count: 0,
+            docs: Vec::new(),
+            positions: Vec::new(),
+            count: 0,
+            previous: None,
+        }
+    }
+
+    /// Ajoute un posting au terme en cours. Les documents arrivent triés.
+    pub(crate) fn add_posting(&mut self, doc: DocId, positions: &[u32]) {
+        varint::put(&mut self.docs, u64::from(doc - self.previous.unwrap_or(0)));
+        varint::put(&mut self.docs, positions.len() as u64);
+        self.previous = Some(doc);
+        put_deltas(&mut self.positions, positions);
+        self.count += 1;
+    }
+
+    /// Termine le terme en cours (ses postings partent dans `sink`). Renvoie
+    /// son ordinal, ou `None` s'il n'a aucun posting (il n'est pas écrit).
+    /// Les termes doivent arriver triés.
+    pub(crate) fn finish_term(&mut self, term: &[u8]) -> std::io::Result<Option<u32>> {
+        if self.count == 0 {
+            return Ok(None);
+        }
+        let start = self.postings_len;
         self.payload.clear();
-        varint::put(&mut self.payload, count as u64);
+        varint::put(&mut self.payload, self.docs.len() as u64);
+        self.sink.put(&self.payload)?;
+        self.sink.put(&self.docs)?;
+        self.sink.put(&self.positions)?;
+        self.postings_len += self.payload.len() + self.docs.len() + self.positions.len();
+
+        self.payload.clear();
+        varint::put(&mut self.payload, self.count as u64);
         varint::put(&mut self.payload, start as u64);
-        varint::put(&mut self.payload, (self.postings.len() - start) as u64);
+        varint::put(&mut self.payload, (self.postings_len - start) as u64);
         self.terms.push(term, &self.payload);
+        self.docs.clear();
+        self.positions.clear();
+        self.count = 0;
+        self.previous = None;
         self.term_count += 1;
-        self.term_count - 1
+        Ok(Some(self.term_count - 1))
     }
 
     /// Ajoute une clé sans accents et les ordinaux (triés) de ses termes.
@@ -160,11 +287,29 @@ impl SegmentWriter {
         put_deltas(&mut self.payload, ordinals);
         self.unaccented.push(key, &self.payload);
     }
+}
 
-    /// Termine le segment, avec sa section DOCS déjà encodée.
-    pub(crate) fn finish(self, docs: Vec<u8>) -> Encoded {
-        Encoded::new([self.postings, self.terms.finish(), self.unaccented.finish(), docs])
+fn header() -> [u8; HEADER_LEN] {
+    let mut header = [0u8; HEADER_LEN];
+    header[..8].copy_from_slice(MAGIC);
+    header[8..12].copy_from_slice(&VERSION.to_le_bytes());
+    header
+}
+
+/// Le pied d'un segment, d'après la longueur et le CRC de chaque section.
+fn footer(sections: [(usize, u32); SECTION_COUNT]) -> Vec<u8> {
+    let mut footer = Vec::with_capacity(FOOTER_LEN);
+    let mut offset = HEADER_LEN;
+    for (len, crc) in sections {
+        footer.extend_from_slice(&(offset as u64).to_le_bytes());
+        footer.extend_from_slice(&(len as u64).to_le_bytes());
+        footer.extend_from_slice(&crc.to_le_bytes());
+        offset += len;
     }
+    let footer_crc = crc32(&footer);
+    footer.extend_from_slice(&footer_crc.to_le_bytes());
+    footer.extend_from_slice(MAGIC_END);
+    footer
 }
 
 /// Un segment encodé, en morceaux : en-tête, sections, pied (jalon 7).
@@ -180,22 +325,9 @@ pub struct Encoded {
 
 impl Encoded {
     fn new(sections: [Vec<u8>; SECTION_COUNT]) -> Encoded {
-        let mut header = [0u8; HEADER_LEN];
-        header[..8].copy_from_slice(MAGIC);
-        header[8..12].copy_from_slice(&VERSION.to_le_bytes());
-        let mut footer = Vec::with_capacity(FOOTER_LEN);
-        let mut offset = HEADER_LEN;
-        for section in &sections {
-            footer.extend_from_slice(&(offset as u64).to_le_bytes());
-            footer.extend_from_slice(&(section.len() as u64).to_le_bytes());
-            footer.extend_from_slice(&crc32(section).to_le_bytes());
-            offset += section.len();
-        }
-        let footer_crc = crc32(&footer);
-        footer.extend_from_slice(&footer_crc.to_le_bytes());
-        footer.extend_from_slice(MAGIC_END);
+        let footer = footer(std::array::from_fn(|i| (sections[i].len(), crc32(&sections[i]))));
         Encoded {
-            header,
+            header: header(),
             sections,
             footer,
         }
@@ -225,25 +357,6 @@ impl Encoded {
         self.write_to(&mut out).expect("écriture en mémoire");
         out
     }
-}
-
-/// Encode une liste de postings ; renvoie leur nombre.
-fn encode_postings<'p>(list: impl Iterator<Item = (DocId, &'p [u32])>, out: &mut Vec<u8>) -> usize {
-    let mut docs = Vec::new();
-    let mut positions = Vec::new();
-    let mut previous: Option<DocId> = None;
-    let mut count = 0;
-    for (doc, list) in list {
-        varint::put(&mut docs, u64::from(doc - previous.unwrap_or(0)));
-        varint::put(&mut docs, list.len() as u64);
-        previous = Some(doc);
-        put_deltas(&mut positions, list);
-        count += 1;
-    }
-    varint::put(out, docs.len() as u64);
-    out.extend_from_slice(&docs);
-    out.extend_from_slice(&positions);
-    count
 }
 
 /// Une suite croissante : la première valeur, puis les écarts.
@@ -960,4 +1073,41 @@ pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>,
         out.push(previous);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::text::from_string;
+
+    /// Un segment écrit au fil de l'eau dans un fichier (jalon 8) est
+    /// identique, octet pour octet, au segment encodé en mémoire.
+    #[test]
+    fn ecrit_au_fil_de_l_eau_identique_a_la_memoire() {
+        let mut index = InMemoryIndex::new();
+        let texts = [
+            "Le théorème de Pythagore, encore le théorème.",
+            "Transformée de Fourier et données diagonalisées.",
+            "",
+            "binary search tree, search again",
+        ];
+        for (i, text) in texts.iter().enumerate() {
+            index.add_document(
+                PathBuf::from(format!("racine/doc{i}.txt")),
+                FileStamp::default(),
+                &from_string(text.to_string()),
+            );
+        }
+        let root = Path::new("racine");
+        let in_memory = encode(&index, root);
+
+        let path = std::env::temp_dir().join(format!("indexfiles-segment-{}.ixf", std::process::id()));
+        let mut writer = SegmentWriter::create(&path).unwrap();
+        let docs = encode_into(&index, root, &mut writer).unwrap();
+        writer.finish(docs).unwrap();
+        let on_disk = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(on_disk, in_memory);
+        assert!(Segment::from_bytes(on_disk).is_ok());
+    }
 }

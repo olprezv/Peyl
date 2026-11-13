@@ -29,14 +29,15 @@ use std::path::Path;
 
 use super::StoreError;
 use super::reader::{Part, merge_tables};
-use super::segment::{self, SegmentWriter};
-use crate::index::{DocId, DocMeta};
+use super::segment::{self, PostingsSink, SegmentWriter};
+use crate::index::DocMeta;
 
 /// Marque d'un document ou d'un terme qui n'existe plus après la fusion.
 pub const GONE: u32 = u32::MAX;
 
 pub struct Merged {
-    pub encoded: segment::Encoded,
+    /// La section DOCS du segment fusionné, à passer à `SegmentWriter::finish`.
+    pub docs: Vec<u8>,
     /// `remap[i][local]` : nouveau numéro du document `local` du segment
     /// `i`, ou [`GONE`] s'il était supprimé.
     pub remap: Vec<Vec<u32>>,
@@ -44,7 +45,14 @@ pub struct Merged {
 }
 
 /// Fusionne `parts`, dans cet ordre, en tenant compte de leurs suppressions.
-pub fn merge(parts: &[&Part], root: &Path) -> Result<Merged, StoreError> {
+///
+/// Les postings sont écrits dans `writer` terme par terme, au fil de la
+/// fusion (jalon 8) : directement dans le fichier du nouveau segment.
+pub(crate) fn merge<S: PostingsSink>(
+    parts: &[&Part],
+    root: &Path,
+    writer: &mut SegmentWriter<S>,
+) -> Result<Merged, StoreError> {
     // 1. Les documents.
     let mut remap: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
     let mut docs: Vec<&DocMeta> = Vec::new();
@@ -58,16 +66,13 @@ pub fn merge(parts: &[&Part], root: &Path) -> Result<Merged, StoreError> {
     }
 
     // 2. Le vocabulaire et les postings.
-    let mut writer = SegmentWriter::default();
     // new_ordinal[i][ancien ordinal] : ordinal dans le segment fusionné.
     let mut new_ordinal: Vec<Vec<u32>> = parts.iter().map(|p| vec![GONE; p.segment.term_count()]).collect();
     let tables = parts
         .iter()
         .map(|p| p.segment.terms())
         .collect::<Result<Vec<_>, _>>()?;
-    let mut postings: Vec<(DocId, Vec<u32>)> = Vec::new();
     merge_tables(&tables, |key, group| {
-        postings.clear();
         for &(i, _, payload) in group {
             let segment = &parts[i].segment;
             segment
@@ -75,14 +80,13 @@ pub fn merge(parts: &[&Part], root: &Path) -> Result<Merged, StoreError> {
                 .for_each_posting(segment.doc_count(), |doc, positions| {
                     let new = remap[i][doc as usize];
                     if new != GONE {
-                        postings.push((new, positions.to_vec()));
+                        writer.add_posting(new, positions);
                     }
                 })?;
         }
-        if postings.is_empty() {
+        let Some(ordinal) = writer.finish_term(key)? else {
             return Ok(()); // terme mort
-        }
-        let ordinal = writer.push_term(key, postings.iter().map(|(d, p)| (*d, p.as_slice())));
+        };
         for &(i, old, _) in group {
             new_ordinal[i][old as usize] = ordinal;
         }
@@ -114,9 +118,8 @@ pub fn merge(parts: &[&Part], root: &Path) -> Result<Merged, StoreError> {
     })?;
 
     let doc_count = docs.len() as u32;
-    let encoded = writer.finish(segment::encode_docs(docs.into_iter(), root));
     Ok(Merged {
-        encoded,
+        docs: segment::encode_docs(docs.into_iter(), root),
         remap,
         doc_count,
     })
