@@ -2017,6 +2017,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "indexfiles-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "encoding_rs",
+ "flate2",
+ "indexfiles-core",
+]
+
+[[package]]
 name = "indexfiles-cli"
 version = "0.1.0"
 dependencies = [

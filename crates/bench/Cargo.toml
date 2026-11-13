@@ -1,0 +1,17 @@
+[package]
+name = "indexfiles-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Banc d'essai d'IndexFiles (jalon 7) : corpus synthétique, mesures d'indexation et de recherche"
+
+# Aucune dépendance nouvelle : toutes sont déjà dans le dépôt (core, CLI).
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+encoding_rs = "0.8.44"
+flate2 = "1.1.11"
+indexfiles-core = { version = "0.1.0", path = "../core" }
+
+[[bin]]
+name = "indexfiles-bench"
+path = "src/main.rs"

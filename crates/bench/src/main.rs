@@ -1,0 +1,675 @@
+//! Banc d'essai d'IndexFiles (jalon 7).
+//!
+//! ```text
+//! indexfiles-bench corpus <dossier> [--files N] [--seed S]
+//! indexfiles-bench index  <corpus> --index-dir D [--touch N] [--normal-priority]
+//! indexfiles-bench search --index-dir D --suite synth|rust [--runs N]
+//! ```
+//!
+//! `index` et `search` sont des processus séparés : le pic de mémoire de
+//! chacun ne mélange pas l'indexation et la recherche. Les résultats sont
+//! écrits en Markdown, prêts à coller dans `docs/jalon7.md`.
+//!
+//! Aucun profileur externe : les phases sont chronométrées à la main, ce qui
+//! suffit à savoir où va le temps (et ne demande rien d'installer).
+
+#![deny(unsafe_code)]
+
+mod corpus;
+mod formats;
+mod suite;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand};
+use indexfiles_core::extract::{self, ExtractOptions};
+use indexfiles_core::index::IndexRead;
+use indexfiles_core::query::{self, boolean, plan, rank};
+use indexfiles_core::sync::Timings;
+use indexfiles_core::{BuildOptions, DiskIndex, Index, SyncReport, snippet, sync, watch};
+
+#[derive(Parser)]
+#[command(name = "indexfiles-bench", about = "Banc d'essai d'IndexFiles")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Génère un corpus synthétique déterministe.
+    Corpus {
+        out: PathBuf,
+        #[arg(long, default_value_t = 20_000)]
+        files: usize,
+        #[arg(long, default_value_t = 7)]
+        seed: u64,
+    },
+    /// Indexe un dossier (première indexation, passe sans changement,
+    /// reconstruction à chaud) et mesure chaque phase.
+    Index {
+        corpus: PathBuf,
+        #[arg(long)]
+        index_dir: PathBuf,
+        /// Modifie N fichiers texte du corpus généré, puis mesure la passe
+        /// incrémentale.
+        #[arg(long, default_value_t = 0)]
+        touch: usize,
+        /// Garde la priorité normale (par défaut : basse, comme le CLI).
+        #[arg(long)]
+        normal_priority: bool,
+        /// Ne refait pas la reconstruction à chaud.
+        #[arg(long)]
+        no_rebuild: bool,
+        /// Threads d'extraction (par défaut : celui du moteur).
+        #[arg(long)]
+        threads: Option<usize>,
+    },
+    /// Chronomètre l'extraction et l'analyse, par type de fichier, sans
+    /// écrire d'index (profil de l'indexation).
+    Extract {
+        corpus: PathBuf,
+        /// Ne traite qu'un fichier sur N (pour un gros corpus).
+        #[arg(long, default_value_t = 1)]
+        every: usize,
+        /// Lit la taille et la date avant l'extraction, comme `sync`.
+        #[arg(long)]
+        stat_first: bool,
+    },
+    /// Mesure l'ouverture de l'index, les requêtes et les extraits.
+    Search {
+        #[arg(long)]
+        index_dir: PathBuf,
+        #[arg(long, default_value = "synth")]
+        suite: String,
+        #[arg(long, default_value_t = 20)]
+        runs: usize,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Corpus { out, files, seed } => run_corpus(&out, files, seed),
+        Command::Index {
+            corpus,
+            index_dir,
+            touch,
+            normal_priority,
+            no_rebuild,
+            threads,
+        } => run_index(&corpus, &index_dir, touch, normal_priority, no_rebuild, threads),
+        Command::Search {
+            index_dir,
+            suite,
+            runs,
+        } => run_search(&index_dir, &suite, runs),
+        Command::Extract {
+            corpus,
+            every,
+            stat_first,
+        } => run_extract(&corpus, every, stat_first),
+    };
+    if let Err(e) = result {
+        eprintln!("erreur : {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run_corpus(out: &Path, files: usize, seed: u64) -> Result<(), String> {
+    let start = Instant::now();
+    let s = corpus::generate(out, files, seed).map_err(|e| e.to_string())?;
+    println!(
+        "corpus : {} fichiers, {}, {} chemin(s) de plus de 260 caractères, en {:.1?}",
+        s.files,
+        mb(s.bytes),
+        s.long_paths,
+        start.elapsed()
+    );
+    for (kind, n) in &s.by_kind {
+        println!("  {kind:<20} {n}");
+    }
+    Ok(())
+}
+
+// ─── Indexation ───────────────────────────────────────────────────────────
+
+/// Fichier déposé dans un dossier d'index créé par le banc d'essai : seul un
+/// tel dossier peut être vidé.
+const INDEX_MARKER: &str = ".indexfiles-bench-index";
+
+fn fresh_index_dir(dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        let empty = std::fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_none();
+        if !empty && !dir.join(INDEX_MARKER).exists() {
+            return Err(format!(
+                "{} n'est pas vide et n'a pas été créé par le banc d'essai : refusé",
+                dir.display()
+            ));
+        }
+        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(INDEX_MARKER), "").map_err(|e| e.to_string())
+}
+
+struct PassResult {
+    label: &'static str,
+    total: Duration,
+    merge: Duration,
+    report: SyncReport,
+}
+
+fn pass(
+    label: &'static str,
+    index: &Index,
+    root: &Path,
+    options: &BuildOptions,
+) -> Result<PassResult, String> {
+    let start = Instant::now();
+    let report = sync(index, root, options).map_err(|e| e.to_string())?;
+    let merge_start = Instant::now();
+    while index.maybe_merge().map_err(|e| e.to_string())?.is_some() {}
+    let merge = merge_start.elapsed();
+    Ok(PassResult {
+        label,
+        total: start.elapsed(),
+        merge,
+        report,
+    })
+}
+
+fn run_index(
+    corpus_dir: &Path,
+    index_dir: &Path,
+    touch: usize,
+    normal_priority: bool,
+    no_rebuild: bool,
+    threads: Option<usize>,
+) -> Result<(), String> {
+    if !normal_priority {
+        let _ = watch::lower_priority();
+    }
+    let root = std::path::absolute(corpus_dir).map_err(|e| e.to_string())?;
+    let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
+    let root = indexfiles_core::walk::disk_case(&drive, &root);
+    fresh_index_dir(index_dir)?;
+    let mut options = BuildOptions::default();
+    if let Some(n) = threads {
+        options.threads = n;
+    }
+    let index = Index::open(index_dir, &root, false).map_err(|e| e.to_string())?;
+
+    let mut passes = Vec::new();
+    passes.push(pass("première indexation", &index, &root, &options)?);
+    let after_first = memory();
+    passes.push(pass("passe sans changement", &index, &root, &options)?);
+    if touch > 0 {
+        let touched = touch_files(&root, touch)?;
+        passes.push(pass("après modification", &index, &root, &options)?);
+        eprintln!("{touched} fichier(s) modifié(s)");
+    }
+    if !no_rebuild {
+        index.rebuild();
+        passes.push(pass("reconstruction (à chaud)", &index, &root, &options)?);
+    }
+
+    let snapshot = index.snapshot();
+    println!("## Indexation de `{}`\n", root.display());
+    println!(
+        "- documents : {} ; segments : {} ({}) ; termes : {}",
+        snapshot.doc_count(),
+        snapshot.segments().len(),
+        mb(snapshot.segment_bytes()),
+        snapshot.term_count().unwrap_or(0)
+    );
+    println!(
+        "- priorité : {} ; threads d'extraction : {}",
+        if normal_priority { "normale" } else { "basse" },
+        options.threads
+    );
+    if let Some(m) = after_first {
+        println!(
+            "- mémoire après la première indexation : pic {} (working set), privée {}",
+            mb(m.peak_working_set as u64),
+            mb(m.private as u64)
+        );
+    }
+    if let Some(m) = memory() {
+        println!(
+            "- pic de mémoire du processus : {}",
+            mb(m.peak_working_set as u64)
+        );
+    }
+    println!();
+    println!(
+        "| passe | total | parcours | taille/date | lecture+extraction | analyse | attente | écriture | fusions | lus | débit | ajoutés | inchangés | illisibles |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for p in &passes {
+        let t: &Timings = &p.report.timings;
+        let rate = if p.total.as_secs_f64() > 0.0 {
+            format!("{:.1} Mo/s", t.bytes as f64 / 1e6 / p.total.as_secs_f64())
+        } else {
+            "-".into()
+        };
+        println!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            p.label,
+            secs(p.total),
+            secs(t.walk),
+            secs(t.stat),
+            secs(t.extract),
+            secs(t.analyze),
+            secs(t.wait),
+            secs(t.write),
+            secs(p.merge),
+            mb(t.bytes),
+            rate,
+            p.report.added + p.report.modified,
+            p.report.unchanged,
+            p.report.failed.len()
+        );
+    }
+    let failed = &passes[0].report.failed;
+    if !failed.is_empty() {
+        eprintln!("{} fichier(s) illisible(s), par exemple :", failed.len());
+        for (path, why) in failed.iter().take(5) {
+            eprintln!("  {} : {why}", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Ajoute une ligne à `n` fichiers `.txt` du corpus généré.
+fn touch_files(root: &Path, n: usize) -> Result<usize, String> {
+    if !root.join(corpus::MARKER).exists() {
+        return Err("--touch ne modifie qu'un corpus généré par `corpus`".into());
+    }
+    let mut done = 0;
+    for entry in indexfiles_core::walk::files(root, &[]) {
+        let Ok(path) = entry else { continue };
+        if done >= n {
+            break;
+        }
+        if path.extension().is_some_and(|e| e == "txt") {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            writeln!(f, "\nligne ajoutée par le banc d'essai").map_err(|e| e.to_string())?;
+            done += 1;
+        }
+    }
+    Ok(done)
+}
+
+// ─── Profil de l'extraction ───────────────────────────────────────────────
+
+#[derive(Default)]
+struct KindStats {
+    files: usize,
+    bytes: u64,
+    extract: Duration,
+    analyze: Duration,
+    slowest: (Duration, String),
+}
+
+fn run_extract(corpus_dir: &Path, every: usize, stat_first: bool) -> Result<(), String> {
+    let mut by_ext: std::collections::BTreeMap<String, KindStats> = Default::default();
+    let options = ExtractOptions::default();
+    let mut index = indexfiles_core::InMemoryIndex::new();
+    let total = Instant::now();
+    for (i, entry) in indexfiles_core::walk::files(corpus_dir, &BuildOptions::default().excludes).enumerate()
+    {
+        let Ok(path) = entry else { continue };
+        if i % every.max(1) != 0 || extract::file_kind(&path).is_none() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map_or_else(String::new, |e| e.to_string_lossy().to_ascii_lowercase());
+        let stats = by_ext.entry(ext).or_default();
+        if stat_first {
+            let _ = std::fs::metadata(&path);
+        }
+        let start = Instant::now();
+        let extracted = extract::extract_file(&path, &options);
+        let took = start.elapsed();
+        stats.extract += took;
+        if took > stats.slowest.0 {
+            stats.slowest = (took, short_name(&path));
+        }
+        if let Ok(extracted) = extracted {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            stats.files += 1;
+            stats.bytes += size;
+            let start = Instant::now();
+            index.add_document(path, Default::default(), &extracted);
+            stats.analyze += start.elapsed();
+            // Garde la mémoire bornée : l'index n'est qu'un banc d'essai.
+            if index.approx_bytes() > 256 << 20 {
+                index = indexfiles_core::InMemoryIndex::new();
+            }
+        }
+    }
+    println!(
+        "## Profil de l'extraction (`{}`, 1 fichier sur {every})\n",
+        corpus_dir.display()
+    );
+    println!("total : {}\n", secs(total.elapsed()));
+    println!("| type | fichiers | taille | extraction | débit | analyse | débit | le plus lent |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let rate = |bytes: u64, d: Duration| {
+        if d.is_zero() {
+            "-".to_string()
+        } else {
+            format!("{:.1} Mo/s", bytes as f64 / 1e6 / d.as_secs_f64())
+        }
+    };
+    for (ext, s) in &by_ext {
+        println!(
+            "| {ext} | {} | {} | {} | {} | {} | {} | {} ({}) |",
+            s.files,
+            mb(s.bytes),
+            secs(s.extract),
+            rate(s.bytes, s.extract),
+            secs(s.analyze),
+            rate(s.bytes, s.analyze),
+            secs(s.slowest.0),
+            s.slowest.1
+        );
+    }
+    Ok(())
+}
+
+// ─── Recherche ────────────────────────────────────────────────────────────
+
+/// Durées d'une requête, phase par phase.
+#[derive(Default, Clone, Copy)]
+struct Phases {
+    parse: Duration,
+    plan: Duration,
+    eval: Duration,
+    score: Duration,
+    locate: Duration,
+    sort: Duration,
+}
+
+/// Résultats demandés par recherche, comme la fenêtre de l'application.
+const TOP: usize = 50;
+
+/// La recherche de [`indexfiles_core::search_top`] (les `TOP` meilleurs),
+/// refaite pas à pas avec un chronomètre.
+fn profiled(index: &DiskIndex, input: &str) -> (Phases, usize) {
+    let mut p = Phases::default();
+    let t = Instant::now();
+    let parsed = query::parse(input).expect("requête valide");
+    p.parse = t.elapsed();
+    let t = Instant::now();
+    let plan = plan::build(index, &parsed).expect("index lisible");
+    p.plan = t.elapsed();
+    let t = Instant::now();
+    let docs = match boolean::evaluate(index, &plan.root, &plan.leaves) {
+        boolean::Eval::Unconstrained => Vec::new(),
+        boolean::Eval::Docs(docs) => docs,
+    };
+    p.eval = t.elapsed();
+    let total = docs.len();
+    let t = Instant::now();
+    let scores = rank::scores(index, &plan, &docs).expect("index lisible");
+    p.score = t.elapsed();
+    let t = Instant::now();
+    let mut ranked: Vec<(u32, f64)> = docs.into_iter().zip(scores).collect();
+    let order = |a: &(u32, f64), b: &(u32, f64)| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| index.doc(a.0).path.cmp(&index.doc(b.0).path))
+    };
+    if TOP < ranked.len() {
+        let mut scores: Vec<f64> = ranked.iter().map(|r| r.1).collect();
+        let (_, &mut threshold, _) = scores.select_nth_unstable_by(TOP - 1, |a, b| b.total_cmp(a));
+        ranked.retain(|r| r.1.total_cmp(&threshold).is_ge());
+    }
+    ranked.sort_by(order);
+    ranked.truncate(TOP);
+    p.sort = t.elapsed();
+    let t = Instant::now();
+    let mut kept: Vec<u32> = ranked.iter().map(|r| r.0).collect();
+    kept.sort_unstable();
+    let _ = rank::first_positions(index, &plan, &kept).expect("index lisible");
+    p.locate = t.elapsed();
+    (p, total)
+}
+
+fn run_search(index_dir: &Path, suite_name: &str, runs: usize) -> Result<(), String> {
+    let suite = suite::by_name(suite_name).ok_or_else(|| format!("suite inconnue : {suite_name}"))?;
+    let before = memory();
+    let start = Instant::now();
+    let index = DiskIndex::open(index_dir).map_err(|e| e.to_string())?;
+    let first_open = start.elapsed();
+    let after = memory();
+    let mut opens = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        drop(DiskIndex::open(index_dir).map_err(|e| e.to_string())?);
+        opens.push(start.elapsed());
+    }
+
+    println!("## Recherche (`{}`, suite `{suite_name}`)\n", index_dir.display());
+    println!(
+        "- documents : {} ; segments : {} ({})",
+        index.doc_count(),
+        index.segments().len(),
+        mb(index.segment_bytes())
+    );
+    println!(
+        "- ouverture : {} la première fois, médiane {} ensuite",
+        ms(first_open),
+        ms(median(&mut opens))
+    );
+    if let (Some(b), Some(a)) = (before, after) {
+        println!(
+            "- mémoire : {} avant l'ouverture, {} après (working set), privée {}",
+            mb(b.working_set as u64),
+            mb(a.working_set as u64),
+            mb(a.private as u64)
+        );
+    }
+    println!();
+    println!(
+        "| type | requête | résultats | médiane (50 premiers) | p95 | tout trier (médiane) | analyse+plan | booléen | score | sélection+tri | localisation |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    let mut snippet_rows = Vec::new();
+    for q in suite {
+        // Deux passages pour chauffer les caches, puis les mesures.
+        for _ in 0..2 {
+            let _ = indexfiles_core::search_top(&index, q.text, TOP);
+        }
+        let mut totals = Vec::with_capacity(runs);
+        let mut hits = 0;
+        let mut top = Vec::new();
+        for _ in 0..runs {
+            let start = Instant::now();
+            let outcome = indexfiles_core::search_top(&index, q.text, TOP).map_err(|e| e.to_string())?;
+            totals.push(start.elapsed());
+            hits = outcome.total;
+            top = outcome.hits.iter().take(8).map(|h| h.doc).collect::<Vec<_>>();
+        }
+        let mut full: Vec<Duration> = (0..runs.min(10))
+            .map(|_| {
+                let start = Instant::now();
+                let _ = indexfiles_core::search(&index, q.text);
+                start.elapsed()
+            })
+            .collect();
+        let mut phases: Vec<Phases> = (0..runs.min(10)).map(|_| profiled(&index, q.text).0).collect();
+        let med = |f: fn(&Phases) -> Duration, phases: &mut Vec<Phases>| {
+            let mut v: Vec<Duration> = phases.iter().map(f).collect();
+            median(&mut v)
+        };
+        println!(
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            q.kind,
+            q.text.replace('|', "\\|"),
+            hits,
+            ms(median(&mut totals)),
+            ms(percentile(&mut totals, 0.95)),
+            ms(median(&mut full)),
+            ms(med(|p| p.parse + p.plan, &mut phases)),
+            ms(med(|p| p.eval, &mut phases)),
+            ms(med(|p| p.score, &mut phases)),
+            ms(med(|p| p.sort, &mut phases)),
+            ms(med(|p| p.locate, &mut phases)),
+        );
+        if !top.is_empty() {
+            snippet_rows.push((q.text, top));
+        }
+    }
+
+    // Extraits : les 8 premiers résultats, comme la fenêtre de l'application.
+    println!("\n### Extraits (8 premiers résultats, relus depuis le disque)\n");
+    println!("| requête | extraits | total | le plus lent | fichier le plus lent |");
+    println!("|---|---|---|---|---|");
+    let options = ExtractOptions::default();
+    for (text, top) in &snippet_rows {
+        let start = Instant::now();
+        let mut slowest = (Duration::ZERO, String::new());
+        let mut ok = 0;
+        for &doc in top {
+            let t = Instant::now();
+            let result = snippet::snippets(&index, text, &[doc], &options).map_err(|e| e.to_string())?;
+            let took = t.elapsed();
+            ok += result.iter().filter(|r| r.is_ok()).count();
+            if took > slowest.0 {
+                slowest = (took, short_name(&index.doc(doc).path));
+            }
+        }
+        println!(
+            "| `{}` | {ok}/{} | {} | {} | {} |",
+            text.replace('|', "\\|"),
+            top.len(),
+            ms(start.elapsed()),
+            ms(slowest.0),
+            slowest.1
+        );
+    }
+    largest_pdf_snippet(&index, &options)?;
+    if let Some(m) = memory() {
+        println!(
+            "\n- pic de mémoire du processus : {}",
+            mb(m.peak_working_set as u64)
+        );
+    }
+    Ok(())
+}
+
+/// Extrait du plus gros PDF de l'index, sur un mot de sa dernière page (le
+/// pire cas : tout le document est relu avant de trouver l'occurrence).
+fn largest_pdf_snippet(index: &DiskIndex, options: &ExtractOptions<'_>) -> Result<(), String> {
+    let Some(doc) = (0..index.doc_count())
+        .filter(|&d| {
+            index
+                .doc(d)
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        })
+        .max_by_key(|&d| index.doc(d).token_count)
+    else {
+        return Ok(());
+    };
+    let meta = index.doc(doc);
+    let extracted = extract::extract_file(&meta.path, options).map_err(|e| e.to_string())?;
+    let pages = extracted.units();
+    let Some(word) = pages.last().and_then(|p| {
+        p.split_whitespace()
+            .filter(|w| w.chars().all(char::is_alphabetic))
+            .max_by_key(|w| w.len())
+    }) else {
+        return Ok(());
+    };
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let r = snippet::snippets(index, word, &[doc], options).map_err(|e| e.to_string())?;
+        times.push(start.elapsed());
+        if let Some(Err(e)) = r.first() {
+            return Err(format!("extrait du gros PDF : {e}"));
+        }
+    }
+    println!(
+        "\n- plus gros PDF : {} ({} pages, {} tokens, {}) : extrait de « {word} » en {} (médiane de 3)",
+        short_name(&meta.path),
+        pages.len(),
+        meta.token_count,
+        mb(meta.stamp.size),
+        ms(median(&mut times))
+    );
+    Ok(())
+}
+
+// ─── Outils ───────────────────────────────────────────────────────────────
+
+#[cfg(windows)]
+fn memory() -> Option<watch::ProcessMemory> {
+    watch::process_memory()
+}
+
+#[cfg(not(windows))]
+fn memory() -> Option<Memory> {
+    None
+}
+
+#[cfg(not(windows))]
+struct Memory {
+    working_set: usize,
+    peak_working_set: usize,
+    private: usize,
+}
+
+fn median(v: &mut [Duration]) -> Duration {
+    percentile(v, 0.5)
+}
+
+fn percentile(v: &mut [Duration], p: f64) -> Duration {
+    if v.is_empty() {
+        return Duration::ZERO;
+    }
+    v.sort_unstable();
+    let i = ((v.len() as f64 * p).ceil() as usize).clamp(1, v.len()) - 1;
+    v[i]
+}
+
+fn ms(d: Duration) -> String {
+    let ms = d.as_secs_f64() * 1e3;
+    if ms < 1.0 {
+        format!("{:.0} µs", ms * 1e3)
+    } else if ms < 100.0 {
+        format!("{ms:.1} ms")
+    } else {
+        format!("{ms:.0} ms")
+    }
+}
+
+fn secs(d: Duration) -> String {
+    if d.as_secs_f64() < 1.0 {
+        ms(d)
+    } else {
+        format!("{:.1} s", d.as_secs_f64())
+    }
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.1} Mo", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn short_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
