@@ -570,10 +570,10 @@ fn load_segments(dir: &Path, manifest: &Manifest) -> Result<Vec<Arc<Segment>>, L
     manifest
         .segments
         .iter()
-        .map(|s| match with_retry(|| std::fs::read(dir.join(&s.name))) {
-            Ok(bytes) => Segment::from_bytes(bytes).map(Arc::new).map_err(LoadError::Store),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(LoadError::Missing),
-            Err(e) => Err(LoadError::Store(e.into())),
+        .map(|s| match Segment::open(&dir.join(&s.name)) {
+            Ok(segment) => Ok(Arc::new(segment)),
+            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(LoadError::Missing),
+            Err(e) => Err(LoadError::Store(e)),
         })
         .collect()
 }

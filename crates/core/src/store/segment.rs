@@ -59,10 +59,12 @@
 //! (`C:\Users\…\Cours\`) coûterait des mégaoctets. Un chemin hors de la racine
 //! reste absolu, et `racine.join(chemin)` le rend alors tel quel.
 
+use std::borrow::Cow;
+use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::crc32::crc32;
+use super::crc32::{Crc32, crc32};
 use super::strtable::{self, Table};
 use super::varint::{self, Cursor};
 use super::{StoreError, corrupt};
@@ -306,7 +308,30 @@ impl Layout {
         if bytes.len() < HEADER_LEN + FOOTER_LEN {
             return Err(corrupt("segment trop court"));
         }
-        let mut header = Cursor::new(&bytes[..HEADER_LEN]);
+        let (layout, crcs) = Layout::parse_frame(
+            &bytes[..HEADER_LEN],
+            &bytes[bytes.len() - FOOTER_LEN..],
+            bytes.len(),
+        )?;
+        for (range, crc) in layout.sections.iter().zip(crcs) {
+            if crc32(&bytes[range.clone()]) != crc {
+                return Err(corrupt("section abîmée (CRC)"));
+            }
+        }
+        Ok(layout)
+    }
+
+    /// Vérifie l'en-tête et le pied d'un segment de `len` octets, sans lire
+    /// les sections : leurs positions et leurs CRC attendus.
+    fn parse_frame(
+        header: &[u8],
+        footer: &[u8],
+        len: usize,
+    ) -> Result<(Layout, [u32; SECTION_COUNT]), StoreError> {
+        if len < HEADER_LEN + FOOTER_LEN || header.len() != HEADER_LEN || footer.len() != FOOTER_LEN {
+            return Err(corrupt("segment trop court"));
+        }
+        let mut header = Cursor::new(header);
         if header.bytes(8)? != MAGIC {
             return Err(corrupt("signature de segment absente"));
         }
@@ -323,8 +348,7 @@ impl Layout {
         if header.u32_le()? != 0 {
             return Err(corrupt("champ réservé non nul"));
         }
-        let footer_start = bytes.len() - FOOTER_LEN;
-        let footer = &bytes[footer_start..];
+        let footer_start = len - FOOTER_LEN;
         if &footer[FOOTER_LEN - 8..] != MAGIC_END {
             return Err(corrupt("signature de fin absente (fichier tronqué ?)"));
         }
@@ -335,8 +359,9 @@ impl Layout {
         }
         let mut cursor = Cursor::new(table);
         let mut sections: [Range<usize>; SECTION_COUNT] = Default::default();
+        let mut crcs = [0u32; SECTION_COUNT];
         let mut expected_start = HEADER_LEN;
-        for range in sections.iter_mut() {
+        for (range, expected_crc) in sections.iter_mut().zip(&mut crcs) {
             let start = usize::try_from(cursor.u64_le()?).map_err(|_| corrupt("position de section"))?;
             let len = usize::try_from(cursor.u64_le()?).map_err(|_| corrupt("longueur de section"))?;
             let crc = cursor.u32_le()?;
@@ -346,16 +371,14 @@ impl Layout {
             if start != expected_start || end > footer_start {
                 return Err(corrupt("section hors du fichier"));
             }
-            if crc32(&bytes[start..end]) != crc {
-                return Err(corrupt("section abîmée (CRC)"));
-            }
+            *expected_crc = crc;
             *range = start..end;
             expected_start = end;
         }
         if expected_start != footer_start {
             return Err(corrupt("octets inattendus avant le pied"));
         }
-        Ok(Layout { sections })
+        Ok((Layout { sections }, crcs))
     }
 
     pub fn postings<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
@@ -422,39 +445,62 @@ pub fn decode_docs(section: &[u8]) -> Result<(PathBuf, Vec<DocMeta>), StoreError
     Ok((root, docs))
 }
 
-/// La liste de postings d'un terme, telle que stockée.
+/// La liste de postings d'un terme, telle que stockée : empruntée au segment
+/// s'il est en mémoire, lue dans le fichier sinon (jalon 7).
 pub struct TermPostings<'a> {
     doc_freq: usize,
-    docs: &'a [u8],
-    positions: &'a [u8],
+    /// `varint longueur des documents · documents · positions`.
+    data: Cow<'a, [u8]>,
+    /// La partie « documents » dans `data` ; les positions suivent.
+    docs: Range<usize>,
+}
+
+/// Lit une charge utile du vocabulaire : (nombre de documents, position et
+/// longueur des postings dans la section POSTINGS de `section_len` octets).
+fn postings_entry(payload: &[u8], section_len: usize) -> Result<(usize, Range<usize>), StoreError> {
+    let mut cursor = Cursor::new(payload);
+    let doc_freq = cursor.varint_usize()?;
+    let start = cursor.varint_usize()?;
+    let len = cursor.varint_usize()?;
+    let end = start
+        .checked_add(len)
+        .filter(|&end| end <= section_len)
+        .ok_or_else(|| corrupt("postings hors de la section"))?;
+    Ok((doc_freq, start..end))
 }
 
 impl<'a> TermPostings<'a> {
-    /// Lit l'entrée du vocabulaire (charge utile) et localise ses postings.
+    /// Lit l'entrée du vocabulaire (charge utile) et localise ses postings
+    /// dans la section POSTINGS, en mémoire.
     pub fn locate(payload: &[u8], postings: &'a [u8]) -> Result<Self, StoreError> {
-        let mut cursor = Cursor::new(payload);
-        let doc_freq = cursor.varint_usize()?;
-        let start = cursor.varint_usize()?;
-        let len = cursor.varint_usize()?;
-        let end = start
-            .checked_add(len)
-            .filter(|&end| end <= postings.len())
-            .ok_or_else(|| corrupt("postings hors de la section"))?;
-        let mut cursor = Cursor::new(&postings[start..end]);
+        let (doc_freq, range) = postings_entry(payload, postings.len())?;
+        TermPostings::new(doc_freq, Cow::Borrowed(&postings[range]))
+    }
+
+    fn new(doc_freq: usize, data: Cow<'a, [u8]>) -> Result<Self, StoreError> {
+        let mut cursor = Cursor::new(&data);
         let docs_len = cursor.varint_usize()?;
-        let docs = cursor.bytes(docs_len)?;
+        let start = data.len() - cursor.rest().len();
+        let end = start
+            .checked_add(docs_len)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| corrupt("postings tronqués"))?;
         Ok(TermPostings {
             doc_freq,
-            docs,
-            positions: cursor.rest(),
+            data,
+            docs: start..end,
         })
+    }
+
+    fn positions(&self) -> &[u8] {
+        &self.data[self.docs.end..]
     }
 
     /// Un curseur sur les (doc, tf) de ce terme. `doc_count` sert à refuser un
     /// DocId impossible.
-    fn docs(&self, doc_count: u32) -> DocCursor<'a> {
+    fn docs(&self, doc_count: u32) -> DocCursor<'_> {
         DocCursor {
-            cursor: Cursor::new(self.docs),
+            cursor: Cursor::new(&self.data[self.docs.clone()]),
             remaining: self.doc_freq,
             previous: None,
             doc_count,
@@ -481,7 +527,7 @@ impl<'a> TermPostings<'a> {
     /// résultats.)
     pub fn first_positions(&self, doc_count: u32, targets: &[DocId]) -> Result<Vec<Option<u32>>, StoreError> {
         let mut out = vec![None; targets.len()];
-        let mut positions = Cursor::new(self.positions);
+        let mut positions = Cursor::new(self.positions());
         let mut docs = self.docs(doc_count);
         let mut t = 0;
         while t < targets.len() {
@@ -529,7 +575,7 @@ impl TermPostings<'_> {
     /// (triés), en un seul passage, comme [`Self::first_positions`].
     pub fn positions_in(&self, doc_count: u32, targets: &[DocId]) -> Result<Vec<Vec<u32>>, StoreError> {
         let mut out = vec![Vec::new(); targets.len()];
-        let mut positions = Cursor::new(self.positions);
+        let mut positions = Cursor::new(self.positions());
         let mut docs = self.docs(doc_count);
         let mut t = 0;
         while t < targets.len() {
@@ -607,7 +653,7 @@ impl TermPostings<'_> {
         doc_count: u32,
         mut f: impl FnMut(DocId, &[u32]),
     ) -> Result<(), StoreError> {
-        let mut positions = Cursor::new(self.positions);
+        let mut positions = Cursor::new(self.positions());
         let mut docs = self.docs(doc_count);
         let mut buffer = Vec::new();
         while let Some((doc, tf)) = docs.next()? {
@@ -633,33 +679,153 @@ impl TermPostings<'_> {
     }
 }
 
-/// Un segment ouvert : ses octets, lus en entier, et sa table des documents,
-/// décodée à l'ouverture. Le reste (postings, vocabulaire) est décodé à la
-/// demande. Immuable : plusieurs instantanés de l'index peuvent le partager
-/// (`Arc<Segment>`).
+/// Où sont les octets d'un segment ouvert.
+#[derive(Debug)]
+enum Storage {
+    /// Tout le fichier en mémoire (tests, segments reçus en octets).
+    Memory(Vec<u8>),
+    /// Le fichier ouvert : les postings y sont lus à la demande (jalon 7).
+    File(File),
+}
+
+/// Un segment ouvert. Le vocabulaire, les clés sans accents et la table des
+/// documents (décodée) sont en mémoire ; les **postings restent sur le
+/// disque** et sont lus terme par terme, à la demande.
+///
+/// Jusqu'au jalon 6, tout le fichier était lu en mémoire : les postings (plus
+/// de 90 % du fichier) occupaient la RAM de l'application en permanence, alors
+/// qu'une requête n'en lit que quelques-uns. Le système garde en cache les
+/// pages lues récemment : une requête répétée ne touche pas le disque.
+///
+/// Immuable : plusieurs instantanés de l'index peuvent le partager
+/// (`Arc<Segment>`). Les lectures sont positionnées (`seek_read`), donc
+/// plusieurs threads peuvent chercher en même temps.
 #[derive(Debug)]
 pub struct Segment {
-    bytes: Vec<u8>,
+    storage: Storage,
+    len: usize,
     layout: Layout,
+    terms: Vec<u8>,
+    unaccented: Vec<u8>,
     root: PathBuf,
     docs: Vec<DocMeta>,
     term_count: usize,
     unaccented_count: usize,
 }
 
+/// Lit exactement `buf.len()` octets à la position `offset`, sans déplacer
+/// de curseur partagé (plusieurs threads lisent le même fichier).
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0;
+        while done < buf.len() {
+            match file.seek_read(&mut buf[done..], offset + done as u64)? {
+                0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                n => done += n,
+            }
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_exact_at(buf, offset)
+    }
+}
+
 impl Segment {
-    /// Vérifie et ouvre un segment (signatures, CRC, tables, documents).
+    /// Vérifie et ouvre un segment déjà en mémoire (signatures, CRC, tables,
+    /// documents).
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Segment, StoreError> {
         let layout = Layout::parse(&bytes)?;
-        let term_count = Table::parse(layout.terms(&bytes))?.len();
-        let unaccented_count = Table::parse(layout.unaccented(&bytes))?.len();
+        let terms = layout.terms(&bytes).to_vec();
+        let unaccented = layout.unaccented(&bytes).to_vec();
         let (root, docs) = decode_docs(layout.docs(&bytes))?;
+        let len = bytes.len();
+        Segment::assemble(Storage::Memory(bytes), len, layout, terms, unaccented, root, docs)
+    }
+
+    /// Ouvre un segment sur le disque (jalon 7). Tout est vérifié comme par
+    /// [`Self::from_bytes`], CRC des postings compris, mais les postings sont
+    /// lus par blocs de 1 Mo, sans être gardés.
+    ///
+    /// Le fichier est ouvert en partage complet, **suppression comprise** :
+    /// l'écrivain peut supprimer un segment remplacé pendant qu'un lecteur
+    /// (cette application, ou une recherche en ligne de commande) s'en sert
+    /// encore. Le lecteur garde son fichier jusqu'à ce qu'il le lâche.
+    pub fn open(path: &Path) -> Result<Segment, StoreError> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            const FILE_SHARE_WRITE: u32 = 2;
+            const FILE_SHARE_DELETE: u32 = 4;
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        }
+        let file = super::with_retry(|| options.open(path))?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| corrupt("segment trop grand"))?;
+        if len < HEADER_LEN + FOOTER_LEN {
+            return Err(corrupt("segment trop court"));
+        }
+        let mut header = [0u8; HEADER_LEN];
+        read_exact_at(&file, &mut header, 0)?;
+        let mut footer = [0u8; FOOTER_LEN];
+        read_exact_at(&file, &mut footer, (len - FOOTER_LEN) as u64)?;
+        let (layout, crcs) = Layout::parse_frame(&header, &footer, len)?;
+
+        // Les postings : vérifiés au passage, sans être gardés.
+        let postings = &layout.sections[POSTINGS];
+        let mut crc = Crc32::new();
+        let mut chunk = vec![0u8; (1 << 20).min(postings.len())];
+        let mut offset = postings.start;
+        while offset < postings.end {
+            let n = chunk.len().min(postings.end - offset);
+            read_exact_at(&file, &mut chunk[..n], offset as u64)?;
+            crc.update(&chunk[..n]);
+            offset += n;
+        }
+        if crc.finish() != crcs[POSTINGS] {
+            return Err(corrupt("section abîmée (CRC)"));
+        }
+        let read = |i: usize| -> Result<Vec<u8>, StoreError> {
+            let range = &layout.sections[i];
+            let mut buf = vec![0u8; range.len()];
+            read_exact_at(&file, &mut buf, range.start as u64)?;
+            if crc32(&buf) != crcs[i] {
+                return Err(corrupt("section abîmée (CRC)"));
+            }
+            Ok(buf)
+        };
+        let terms = read(TERMS)?;
+        let unaccented = read(UNACCENTED)?;
+        let (root, docs) = decode_docs(&read(DOCS)?)?;
+        Segment::assemble(Storage::File(file), len, layout, terms, unaccented, root, docs)
+    }
+
+    fn assemble(
+        storage: Storage,
+        len: usize,
+        layout: Layout,
+        terms: Vec<u8>,
+        unaccented: Vec<u8>,
+        root: PathBuf,
+        docs: Vec<DocMeta>,
+    ) -> Result<Segment, StoreError> {
+        let term_count = Table::parse(&terms)?.len();
+        let unaccented_count = Table::parse(&unaccented)?.len();
         if u32::try_from(docs.len()).is_err() || u32::try_from(term_count).is_err() {
             return Err(corrupt("segment trop grand"));
         }
         Ok(Segment {
-            bytes,
+            storage,
+            len,
             layout,
+            terms,
+            unaccented,
             root,
             docs,
             term_count,
@@ -689,20 +855,41 @@ impl Segment {
     }
 
     pub fn byte_len(&self) -> usize {
-        self.bytes.len()
+        self.len
+    }
+
+    /// Octets du fichier gardés en mémoire par ce segment (la table des
+    /// documents décodée en plus) : tout le fichier s'il a été reçu en
+    /// mémoire, sinon le vocabulaire et les clés sans accents.
+    pub fn resident_bytes(&self) -> usize {
+        let tables = self.terms.len() + self.unaccented.len();
+        match &self.storage {
+            Storage::Memory(bytes) => bytes.len() + tables,
+            Storage::File(_) => tables,
+        }
     }
 
     pub fn terms(&self) -> Result<Table<'_>, StoreError> {
-        Table::parse(self.layout.terms(&self.bytes))
+        Table::parse(&self.terms)
     }
 
     pub fn unaccented(&self) -> Result<Table<'_>, StoreError> {
-        Table::parse(self.layout.unaccented(&self.bytes))
+        Table::parse(&self.unaccented)
     }
 
-    /// Les postings d'un terme, d'après sa charge utile dans le vocabulaire.
+    /// Les postings d'un terme, d'après sa charge utile dans le vocabulaire :
+    /// empruntés à la mémoire, ou lus dans le fichier (une seule lecture).
     pub fn postings_of(&self, payload: &[u8]) -> Result<TermPostings<'_>, StoreError> {
-        TermPostings::locate(payload, self.layout.postings(&self.bytes))
+        let section = &self.layout.sections[POSTINGS];
+        match &self.storage {
+            Storage::Memory(bytes) => TermPostings::locate(payload, &bytes[section.clone()]),
+            Storage::File(file) => {
+                let (doc_freq, range) = postings_entry(payload, section.len())?;
+                let mut data = vec![0u8; range.len()];
+                read_exact_at(file, &mut data, (section.start + range.start) as u64)?;
+                TermPostings::new(doc_freq, Cow::Owned(data))
+            }
+        }
     }
 
     /// Les postings du terme d'ordinal `ordinal`.

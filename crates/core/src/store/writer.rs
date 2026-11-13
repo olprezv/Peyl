@@ -342,9 +342,13 @@ impl Index {
         write_durably(&tmp, &bytes)?;
         let path = self.dir.join(name);
         with_retry(|| fs::rename(&tmp, &path))?;
+        // On relit le fichier écrit plutôt que de garder `bytes` : les postings
+        // restent sur le disque (jalon 7), et l'on vérifie au passage ce qui a
+        // vraiment été écrit.
+        drop(bytes);
         Ok(Staged {
             name: name.to_string(),
-            segment: Arc::new(Segment::from_bytes(bytes)?),
+            segment: Arc::new(Segment::open(&path)?),
         })
     }
 
