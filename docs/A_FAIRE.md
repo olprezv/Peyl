@@ -1,9 +1,10 @@
 # À faire à la reprise (état au 2026-11-13)
 
-Jalon 8 **terminé et commité** : analyse dans les threads d'extraction, rang des chemins
-pour les égalités de score, CRC en slicing-by-16 (ouverture 2,8 fois plus rapide), postings
-écrits au fil de l'eau. Les 224 tests passent. L'explication et les mesures sont dans
-`docs/jalon8.md` (le jalon 7 dans `docs/jalon7.md`). Rien n'est en cours.
+Jalon 9 **terminé et commité** : profil de l'analyse, détection de langue deux fois plus
+rapide, découpage ASCII, cache de mots compact (presque deux fois moins de mémoire), file de
+64 fichiers par thread, positions sautées sans être décodées, interruption rapide. Les 229
+tests passent. L'explication et les mesures sont dans `docs/jalon9.md` (jalons 7 et 8 :
+`docs/jalon7.md`, `docs/jalon8.md`). Rien n'est en cours.
 
 ## À faire par l'auteur
 - **Essayer la fenêtre** (rien de visuel n'a pu être vérifié, l'écran était utilisé) :
@@ -30,14 +31,17 @@ pour les égalités de score, CRC en slicing-by-16 (ouverture 2,8 fois plus rapi
 - Jalon 8 : vérification du CRC gardée complète à l'ouverture (pas de report en
   arrière-plan) ; analyse dans les threads d'extraction, résultats toujours remis dans
   l'ordre ; format sur disque inchangé.
+- Jalon 9 : 64 fichiers en cours par thread (une interruption ne lit plus la file) ; essais
+  sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
 - Objectif long terme : un **explorateur de fichiers**, pas seulement un moteur.
-- Pistes de performance restantes : `docs/jalon8.md`, section 7 (pic de mémoire à 3
-  threads dû aux caches d'analyse, file bloquée par un gros fichier, taille/date sur le
-  thread appelant, rangs des chemins calculés en arrière-plan).
-- Mesurer l'indexation de la doc Rust avec le jalon 8 (arrêtée faute de mémoire) :
-  `docs/jalon8.md`, section 6.
+- Pistes de performance restantes : `docs/jalon9.md`, section 8 (analyse hors découpage,
+  extraction des PDF, taille/date sur le thread appelant, phrases à mots fréquents).
+- **Refaire les mesures sur une machine au repos** : les jalons 8 et 9 ont été mesurés sur
+  un portable très chargé ; à 1 thread, le gain du jalon 9 n'a pas pu être établi.
+- Mesurer l'indexation de la doc Rust (arrêtée faute de mémoire au jalon 8, pas relancée
+  au jalon 9) : `docs/jalon9.md`, section 8.
 
 ## Pistes notées (plus tard)
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.

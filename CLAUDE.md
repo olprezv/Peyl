@@ -48,7 +48,10 @@ est écrit de zéro.
    **✔ terminé** (explication et mesures : `docs/jalon7.md`)
 8. Performance, suite : analyse en parallèle, rang des chemins, CRC rapide, fusion au
    fil de l'eau. **✔ terminé** (explication et mesures : `docs/jalon8.md`)
-   - La suite (explorateur de fichiers, pistes de `docs/jalon8.md` section 7) ne démarre
+9. Performance, troisième passe : profil de l'analyse, détection de langue, découpage
+   ASCII, cache de mots compact, file plus longue, positions sautées sans décodage.
+   **✔ terminé** (explication et mesures : `docs/jalon9.md`)
+   - La suite (explorateur de fichiers, pistes de `docs/jalon9.md` section 8) ne démarre
      que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
@@ -102,6 +105,7 @@ target\release\indexfiles-bench index target\bench\synth --index-dir target\benc
 target\release\indexfiles-bench extract target\bench\synth [--every N]
 target\release\indexfiles-bench search --index-dir target\bench\idx-synth --suite synth|rust
 target\release\indexfiles-bench compact --index-dir target\bench\idx-synth   # un seul segment (jalon 8)
+target\release\indexfiles-bench analyze target\bench\synth [--every 8]   # profil de l'analyse (jalon 9)
 ```
 
 Application (depuis `ui/`, après `npm install`) :

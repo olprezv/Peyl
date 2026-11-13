@@ -406,6 +406,9 @@ de la taille du vocabulaire : son effet sur l'analyse et sur le pic reste à mes
 
 ## 7. Ce qui reste, et les pistes
 
+> Jalon 9 : le pic à 3 threads (cache de mots compact), la file bloquée par un gros fichier
+> et les rangs des chemins en avance ont été traités ; voir [`jalon9.md`](jalon9.md).
+
 | point | constat | piste |
 |---|---|---|
 | pic de mémoire à 3 threads | 257 à 268 Mo : les caches d'analyse (jusqu'à 3 × 16 Mo) reprennent ce que la fusion a gagné | un cache commun en lecture seule, figé après les premiers documents, plus un petit cache par thread |

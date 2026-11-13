@@ -1,8 +1,8 @@
 # Architecture
 
-Statut : **jalons 1 à 8 réalisés**. L'application (jalon 6) est expliquée dans
-[`jalon6.md`](jalon6.md), les mesures et optimisations dans [`jalon7.md`](jalon7.md) et
-[`jalon8.md`](jalon8.md). Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 9 réalisés**. L'application (jalon 6) est expliquée dans
+[`jalon6.md`](jalon6.md), les mesures et optimisations dans [`jalon7.md`](jalon7.md),
+[`jalon8.md`](jalon8.md) et [`jalon9.md`](jalon9.md). Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
 segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
@@ -37,6 +37,7 @@ IndexFiles/
 │   │       ├── index/          ÉCRIT DE ZÉRO
 │   │       │   ├── mod.rs         Posting, DocMeta, FileStamp, trait IndexRead
 │   │       │   ├── analyzed.rs    Analyzer, AnalyzedDoc : analyse d'un document, par thread (jalon 8)
+│   │       │   ├── strmap.rs      table chaîne → valeur compacte, cache de l'analyseur (jalon 9)
 │   │       │   └── memory.rs      InMemoryIndex : ajout des documents analysés
 │   │       ├── query/          ÉCRIT DE ZÉRO
 │   │       │   ├── parser.rs      requête texte → AST (mots, mot~, "phrases")
@@ -527,6 +528,11 @@ La surface d'attaque est donc surtout la lecture des formats.
     pour les égalités de score. CRC en slicing-by-16, vérification complète gardée à
     l'ouverture (le report en arrière-plan aurait affaibli la garantie). Postings écrits au
     fil de l'eau. Format sur disque inchangé.
+33. **Jalon 9** ([`jalon9.md`](jalon9.md)) : profil de l'analyse étape par étape
+    (`indexfiles-bench analyze`). Mots vides dans une seule table FxHash, découpage avec
+    chemin rapide ASCII, cache de mots sur une table écrite de zéro (`StrMap`, taille
+    mesurée et non estimée). 64 fichiers en cours par thread, mais une interruption ne lit
+    plus ceux encore en file. Positions sautées sans être décodées. Format inchangé.
 
 ## 10. Environnement de développement
 
