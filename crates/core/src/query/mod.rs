@@ -70,8 +70,10 @@ pub struct Hit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchOutcome {
     /// Résultats, du plus pertinent au moins pertinent ; à score égal, par
-    /// chemin.
+    /// chemin. Avec [`search_top`], seulement les meilleurs.
     pub hits: Vec<Hit>,
+    /// Nombre total de documents trouvés (au-delà de ceux de `hits`).
+    pub total: usize,
     /// Vrai si la requête ne contenait que des mots vides.
     pub only_stopwords: bool,
     /// Les mots cherchés de façon approchée (absents du vocabulaire, ou
@@ -79,34 +81,75 @@ pub struct SearchOutcome {
     pub corrections: Vec<Correction>,
 }
 
-/// Analyse, évalue et classe une requête.
+/// Analyse, évalue et classe une requête : tous les résultats.
 pub fn search(index: &impl IndexRead, input: &str) -> Result<SearchOutcome, SearchError> {
+    search_top(index, input, usize::MAX)
+}
+
+/// Comme [`search`], mais ne garde que les `limit` meilleurs résultats
+/// (jalon 7). Le nombre total de résultats reste dans
+/// [`SearchOutcome::total`].
+///
+/// Tous les documents trouvés sont notés (il le faut pour savoir lesquels
+/// sont les meilleurs), mais seuls les `limit` premiers sont **triés** et
+/// **localisés** (page, ligne). Sur 10 000 résultats dont l'interface en
+/// montre 50, le tri complet était la phase la plus lente de la recherche.
+/// Le seuil (le `limit`-ième score) est trouvé en temps linéaire sur les
+/// seuls scores ; seuls les documents qui l'atteignent sont triés.
+///
+/// Les résultats sont exactement le début de ceux de [`search`] : même
+/// ordre (score décroissant, puis chemin), mêmes scores.
+pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<SearchOutcome, SearchError> {
     let query = parse(input)?;
     let plan = plan::build(index, &query)?;
     let (docs, only_stopwords) = match boolean::evaluate(index, &plan.root, &plan.leaves) {
         Eval::Unconstrained => (Vec::new(), true),
         Eval::Docs(docs) => (docs, false),
     };
+    let total = docs.len();
 
     let scores = rank::scores(index, &plan, &docs)?;
-    let first = rank::first_positions(index, &plan, &docs)?;
-    let mut hits: Vec<Hit> = docs
-        .iter()
-        .zip(scores)
-        .zip(first)
-        .map(|((&doc, score), first)| Hit {
-            doc,
-            score,
-            location: first.and_then(|pos| index.locate(doc, pos)),
+    let mut ranked: Vec<(DocId, f64)> = docs.into_iter().zip(scores).collect();
+    let order = |a: &(DocId, f64), b: &(DocId, f64)| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| index.doc(a.0).path.cmp(&index.doc(b.0).path))
+    };
+    if limit < ranked.len() {
+        if limit == 0 {
+            ranked.clear();
+        } else {
+            // Le `limit`-ième meilleur score, trouvé sur les seuls nombres :
+            // aucune comparaison de chemins. Seuls les documents qui l'atteignent
+            // peuvent être parmi les meilleurs.
+            let mut scores: Vec<f64> = ranked.iter().map(|&(_, s)| s).collect();
+            let (_, &mut threshold, _) = scores.select_nth_unstable_by(limit - 1, |a, b| b.total_cmp(a));
+            ranked.retain(|&(_, s)| s.total_cmp(&threshold).is_ge());
+        }
+    }
+    // Le tri reste dans l'ordre des documents en entrée, déjà presque celui des
+    // chemins : à score égal (une négation seule : tous à 0), il est presque
+    // linéaire.
+    ranked.sort_by(order);
+    ranked.truncate(limit);
+
+    // Localisation des seuls résultats gardés (il la faut triée par document).
+    let mut kept: Vec<DocId> = ranked.iter().map(|&(doc, _)| doc).collect();
+    kept.sort_unstable();
+    let first = rank::first_positions(index, &plan, &kept)?;
+    let hits = ranked
+        .into_iter()
+        .map(|(doc, score)| {
+            let i = kept.binary_search(&doc).expect("document gardé");
+            Hit {
+                doc,
+                score,
+                location: first[i].and_then(|pos| index.locate(doc, pos)),
+            }
         })
         .collect();
-    hits.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| index.doc(a.doc).path.cmp(&index.doc(b.doc).path))
-    });
     Ok(SearchOutcome {
         hits,
+        total,
         only_stopwords,
         corrections: plan.corrections,
     })
@@ -446,6 +489,41 @@ mod tests {
         assert_eq!(ranked(&index, "laplace~"), vec![0, 1]);
         let out = search(&index, "laplace~").unwrap();
         assert!(out.hits[0].score > out.hits[1].score);
+    }
+
+    /// `search_top(k)` = les k premiers de `search`, à l'identique, pour tous
+    /// les k, et le même total.
+    #[test]
+    fn meilleurs_resultats_identiques_au_debut_du_classement() {
+        let index = index_of(&[
+            "signal bruit",
+            "signal signal signal bruit",
+            "bruit bruit bruit bruit bruit bruit signal",
+            "laplace signal",
+            "signal et bien d'autres choses encore à ajouter",
+            "signal bruit",
+            "rien",
+            "encore signal",
+        ]);
+        for q in [
+            "signal",
+            "signal OR bruit",
+            "-laplace",
+            "bruit -signal",
+            "\"signal bruit\"",
+            "signl",
+            "le",
+        ] {
+            let all = search(&index, q).unwrap();
+            assert_eq!(all.total, all.hits.len());
+            for k in 0..=all.hits.len() + 1 {
+                let top = search_top(&index, q, k).unwrap();
+                assert_eq!(top.total, all.total, "{q} k={k}");
+                assert_eq!(top.hits, all.hits[..k.min(all.hits.len())], "{q} k={k}");
+                assert_eq!(top.corrections, all.corrections);
+                assert_eq!(top.only_stopwords, all.only_stopwords);
+            }
+        }
     }
 
     #[test]

@@ -813,3 +813,63 @@ fn watcher_arrete_pendant_la_premiere_indexation() {
     assert_eq!(started, Some(true));
     assert_eq!(index.snapshot().doc_count(), 0);
 }
+
+/// Jalon 7 : l'extraction en parallèle remet les documents dans l'ordre du
+/// parcours. Les segments écrits sont donc identiques, octet pour octet, à
+/// ceux d'une extraction séquentielle, y compris avec un budget mémoire qui
+/// force l'écriture de plusieurs segments en cours de route.
+#[test]
+fn extraction_parallele_identique_a_la_sequentielle() {
+    let (work, _) = workspace("parallele");
+    let segments = |threads: usize, budget: usize| -> Vec<Vec<u8>> {
+        let dir = work.parent().unwrap().join(format!("index-{threads}-{budget}"));
+        let _ = fs::remove_dir_all(&dir);
+        let options = BuildOptions {
+            threads,
+            memory_budget: budget,
+            ..BuildOptions::default()
+        };
+        let index = Index::open(&dir, &work, false).unwrap();
+        let report = sync(&index, &work, &options).unwrap();
+        assert!(report.added >= 5, "{report:?}");
+        let mut names: Vec<_> = index.snapshot().segments().into_iter().map(|s| s.name).collect();
+        names.sort();
+        names.iter().map(|n| fs::read(dir.join(n)).unwrap()).collect()
+    };
+    for budget in [BuildOptions::default().memory_budget, 1, 20_000] {
+        let sequential = segments(1, budget);
+        assert_eq!(segments(4, budget), sequential, "budget {budget}");
+        assert_eq!(segments(2, budget), sequential, "budget {budget}");
+    }
+}
+
+/// Jalon 7 : un instantané garde ses segments **ouverts** (les postings sont
+/// lus à la demande). L'écrivain doit pouvoir supprimer un segment remplacé
+/// pendant ce temps, et l'ancien instantané continuer à chercher.
+#[test]
+fn ancien_instantane_apres_suppression_de_ses_segments() {
+    let (work, dir) = workspace("ancien-instantane");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    touch(&work.join("notes/ajout.txt"), "zébulon apparaît");
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    let old = index.snapshot();
+    let old_names: Vec<String> = old.segments().into_iter().map(|s| s.name).collect();
+    assert!(old_names.len() >= 2, "{old_names:?}");
+    let before = results(&*old, &work, "pythagore");
+
+    // Modification, puis fusion de tout : les anciens segments sont supprimés.
+    touch(&work.join("notes/ajout.txt"), "quasimodo remplace zébulon");
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    index.compact().unwrap();
+    for name in &old_names {
+        assert!(!dir.join(name).exists(), "{name} devait être supprimé");
+    }
+    // L'ancien instantané lit toujours ses postings, et voit l'ancien contenu.
+    assert_eq!(results(&*old, &work, "pythagore"), before);
+    assert_eq!(search(&*old, "zebulon").unwrap().hits.len(), 1);
+    assert_eq!(search(&*old, "quasimodo").unwrap().hits.len(), 0);
+    let new = index.snapshot();
+    assert_eq!(search(&*new, "quasimodo").unwrap().hits.len(), 1);
+    assert_same_as_fresh(&*new, &work, "après la fusion");
+}

@@ -26,7 +26,7 @@ use indexfiles_core::location::Location;
 use indexfiles_core::snippet::{self, Fragment, SnippetError, Tokenized};
 use indexfiles_core::store::Rebuild;
 use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
-use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, search};
+use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, search_top};
 use serde::Serialize;
 
 use crate::settings::Settings;
@@ -320,6 +320,9 @@ impl Engine {
         options.excludes.extend(settings.excludes.iter().cloned());
         options.ocr = engine;
         options.cancel = Some(stop.clone());
+        // Le thread d'indexation est en arrière-plan : ses threads d'extraction
+        // aussi (jalon 7).
+        options.background = true;
         let thread = spawn_watch(index.clone(), options, stop.clone(), self.shared.clone(), message);
         Backend::Writer { index, stop, thread }
     }
@@ -454,9 +457,9 @@ impl Engine {
             return response;
         };
         let start = Instant::now();
-        match search(&*snapshot, query) {
+        match search_top(&*snapshot, query, MAX_HITS) {
             Ok(outcome) => {
-                response.total = outcome.hits.len();
+                response.total = outcome.total;
                 response.only_stopwords = outcome.only_stopwords;
                 response.corrections = outcome
                     .corrections
@@ -470,7 +473,6 @@ impl Engine {
                 response.hits = outcome
                     .hits
                     .iter()
-                    .take(MAX_HITS)
                     .map(|hit| hit_view(&snapshot, root, hit.doc, hit.score, hit.location))
                     .collect();
             }

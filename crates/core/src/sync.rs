@@ -46,6 +46,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::BuildOptions;
 use crate::extract::{self, ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
@@ -77,6 +78,45 @@ pub struct SyncReport {
     pub ocr: Option<OcrStats>,
     /// La passe a été interrompue ([`BuildOptions::cancel`]) avant la fin.
     pub interrupted: bool,
+    /// Temps passé dans chaque phase (jalon 7 : mesure avant d'optimiser).
+    pub timings: Timings,
+}
+
+/// Temps passé dans chaque phase d'une réconciliation, et volume lu.
+///
+/// Les phases sont chronométrées fichier par fichier ; leur somme est un peu
+/// inférieure à la durée totale (le reste : comparaisons, suppressions).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Timings {
+    /// Parcours des dossiers (énumération des fichiers).
+    pub walk: Duration,
+    /// Lecture de la taille et de la date de chaque fichier.
+    pub stat: Duration,
+    /// Lecture des octets et extraction du texte (PDF, DOCX…, OCR compris).
+    /// Avec plusieurs threads d'extraction, c'est la somme de leurs temps :
+    /// elle peut dépasser la durée totale.
+    pub extract: Duration,
+    /// Analyse et index en mémoire : tokenisation, racinisation, postings.
+    pub analyze: Duration,
+    /// Encodage, écriture et validation des segments.
+    pub write: Duration,
+    /// Attente des threads d'extraction par le thread qui analyse : le temps
+    /// où l'extraction, et non l'analyse, était le facteur limitant.
+    pub wait: Duration,
+    /// Octets des fichiers extraits.
+    pub bytes: u64,
+}
+
+impl Timings {
+    pub fn absorb(&mut self, other: &Timings) {
+        self.walk += other.walk;
+        self.stat += other.stat;
+        self.extract += other.extract;
+        self.analyze += other.analyze;
+        self.write += other.write;
+        self.wait += other.wait;
+        self.bytes += other.bytes;
+    }
 }
 
 impl SyncReport {
@@ -99,6 +139,7 @@ impl SyncReport {
         self.commits += other.commits;
         self.generation = self.generation.max(other.generation);
         self.interrupted |= other.interrupted;
+        self.timings.absorb(&other.timings);
         if other.ocr.is_some() {
             self.ocr = other.ocr;
         }
@@ -168,37 +209,57 @@ pub fn sync_paths(
             .as_ref()
             .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
     };
-    'scopes: for scope in &scopes {
-        // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce
-        // que l'index y aurait est retiré.
-        if scope_excluded(&root, scope, &options.excludes) {
-            continue;
-        }
-        match fs::symlink_metadata(scope) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                pass.incomplete.push(scope.clone());
-                pass.report.failed.push((scope.clone(), e.to_string()));
+    std::thread::scope(|threads| -> Result<(), StoreError> {
+        let mut pipeline = Pipeline::new(threads, options);
+        'scopes: for scope in &scopes {
+            // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce
+            // que l'index y aurait est retiré.
+            if scope_excluded(&root, scope, &options.excludes) {
+                continue;
             }
-            Ok(_) => {
-                for entry in walk::files(scope, &options.excludes) {
-                    if cancelled() {
-                        pass.report.interrupted = true;
-                        break 'scopes;
-                    }
-                    match entry {
-                        Ok(path) if path.starts_with(&index_dir) => {}
-                        Ok(path) => pass.file(path)?,
-                        Err(e) => {
-                            let path = e.path().map_or_else(|| scope.clone(), Path::to_path_buf);
-                            pass.report.failed.push((path.clone(), e.to_string()));
-                            pass.incomplete.push(path);
+            match fs::symlink_metadata(scope) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    pass.incomplete.push(scope.clone());
+                    pass.report.failed.push((scope.clone(), e.to_string()));
+                }
+                Ok(_) => {
+                    // La date de la liste du dossier ne sert qu'aux parcours de
+                    // tout le dossier indexé (démarrage, `index`) : un lot du
+                    // watcher vise des fichiers qui viennent de changer, peut-être
+                    // encore ouverts, dont l'entrée de dossier peut être en retard.
+                    let trust_listing = *scope == root;
+                    let mut entries = walk::listed(scope, &options.excludes);
+                    loop {
+                        let start = Instant::now();
+                        let next = entries.next();
+                        pass.report.timings.walk += start.elapsed();
+                        let Some(entry) = next else { break };
+                        if cancelled() {
+                            pass.report.interrupted = true;
+                            break 'scopes;
+                        }
+                        match entry {
+                            Ok((path, _)) if path.starts_with(&index_dir) => {}
+                            Ok((path, listed)) => {
+                                if let Some(job) = pass.file(path, listed.filter(|_| trust_listing))? {
+                                    pipeline.submit(job, &mut pass)?;
+                                }
+                            }
+                            Err(e) => {
+                                let path = e.path().map_or_else(|| scope.clone(), Path::to_path_buf);
+                                pass.report.failed.push((path.clone(), e.to_string()));
+                                pass.incomplete.push(path);
+                            }
                         }
                     }
                 }
             }
         }
-    }
+        // Les fichiers déjà envoyés sont lus jusqu'au bout, même après une
+        // interruption : ils font partie de ce qui a été vu.
+        pipeline.finish(&mut pass)
+    })?;
     if pass.report.interrupted {
         if pass.rebuilding {
             // Une reconstruction ne se valide qu'en entier : on abandonne, l'ancien
@@ -235,6 +296,193 @@ fn is_transient(e: &ExtractError) -> bool {
     matches!(e, ExtractError::Io(io) if matches!(io.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)))
 }
 
+/// Un fichier à lire.
+struct Job {
+    /// Rang dans l'ordre du parcours.
+    seq: u64,
+    path: PathBuf,
+    /// Taille et date lues **avant** l'extraction.
+    stamp: FileStamp,
+    was_indexed: bool,
+    had_failed: bool,
+}
+
+/// Un fichier lu.
+struct Done {
+    job: Job,
+    result: Result<extract::Extracted, ExtractError>,
+    /// Durée de l'extraction (dans le thread qui l'a faite).
+    took: Duration,
+}
+
+fn extract_job(job: Job, extract_options: &ExtractOptions<'_>) -> Done {
+    let start = Instant::now();
+    let result = extract::extract_file(&job.path, extract_options);
+    Done {
+        job,
+        result,
+        took: start.elapsed(),
+    }
+}
+
+/// L'extraction des fichiers, sur le thread appelant ou en parallèle
+/// (jalon 7).
+///
+/// ```text
+///  thread appelant                        threads d'extraction (N)
+///  parcours ─► taille/date ─► Job ──────► lecture + extraction
+///                                              │
+///  analyse + lot ◄─ remis dans l'ordre ◄─ Done ┘
+/// ```
+///
+/// Seule l'extraction (lecture du disque, décodage PDF/DOCX/PPTX) est
+/// parallèle : l'analyse remplit l'index en mémoire, qui n'a qu'un
+/// propriétaire. Les résultats sont remis **dans l'ordre du parcours** : les
+/// identifiants de documents, donc les segments écrits, sont exactement ceux
+/// d'une extraction séquentielle.
+///
+/// La mémoire reste bornée : au plus `2 × N` fichiers sont en cours (lus,
+/// pas encore analysés), et leur taille cumulée ne dépasse pas la moitié du
+/// budget mémoire (sauf s'il n'y en a qu'un, pour qu'un gros fichier passe).
+enum Pipeline<'scope> {
+    Inline,
+    Pool(Pool<'scope>),
+}
+
+struct Pool<'scope> {
+    jobs: Option<std::sync::mpsc::SyncSender<Job>>,
+    done: std::sync::mpsc::Receiver<Done>,
+    /// Résultats arrivés en avance, en attente de leur tour.
+    pending: std::collections::BTreeMap<u64, Done>,
+    submitted: u64,
+    next: u64,
+    /// Fichiers envoyés et pas encore traités dans l'ordre, et leur taille.
+    in_flight: usize,
+    in_flight_bytes: u64,
+    sizes: std::collections::BTreeMap<u64, u64>,
+    max_in_flight: usize,
+    max_bytes: u64,
+    _workers: Vec<std::thread::ScopedJoinHandle<'scope, ()>>,
+}
+
+impl<'scope> Pipeline<'scope> {
+    fn new<'env>(scope: &'scope std::thread::Scope<'scope, 'env>, options: &'env BuildOptions) -> Self {
+        let threads = if options.ocr.is_some() {
+            1
+        } else {
+            options.threads.max(1)
+        };
+        if threads == 1 {
+            return Pipeline::Inline;
+        }
+        let (jobs_tx, jobs_rx) = std::sync::mpsc::sync_channel::<Job>(threads);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Done>();
+        let jobs_rx = std::sync::Arc::new(std::sync::Mutex::new(jobs_rx));
+        let workers = (0..threads)
+            .map(|_| {
+                let jobs = jobs_rx.clone();
+                let (max_bytes, background) = (options.max_file_bytes, options.background);
+                let done = done_tx.clone();
+                scope.spawn(move || {
+                    if background {
+                        let _ = crate::watch::background_thread();
+                    }
+                    loop {
+                        // Le verrou n'est tenu que le temps de prendre un fichier.
+                        let job = match jobs.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(job) = job else { return };
+                        if done
+                            .send(extract_job(job, &ExtractOptions { max_bytes, ocr: None }))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        Pipeline::Pool(Pool {
+            jobs: Some(jobs_tx),
+            done: done_rx,
+            pending: Default::default(),
+            submitted: 0,
+            next: 0,
+            in_flight: 0,
+            in_flight_bytes: 0,
+            sizes: Default::default(),
+            max_in_flight: 2 * threads,
+            max_bytes: (options.memory_budget / 2) as u64,
+            _workers: workers,
+        })
+    }
+
+    /// Fait lire un fichier ; traite au passage les résultats déjà prêts.
+    fn submit(&mut self, mut job: Job, pass: &mut Pass<'_>) -> Result<(), StoreError> {
+        let pool = match self {
+            Pipeline::Inline => {
+                let options = ExtractOptions {
+                    max_bytes: pass.options.max_file_bytes,
+                    ocr: pass.options.ocr.as_ref(),
+                };
+                return pass.complete(extract_job(job, &options));
+            }
+            Pipeline::Pool(pool) => pool,
+        };
+        while pool.in_flight >= pool.max_in_flight
+            || (pool.in_flight > 0 && pool.in_flight_bytes + job.stamp.size > pool.max_bytes)
+        {
+            pool.receive(pass)?;
+        }
+        job.seq = pool.submitted;
+        pool.submitted += 1;
+        pool.in_flight += 1;
+        pool.in_flight_bytes += job.stamp.size;
+        pool.sizes.insert(job.seq, job.stamp.size);
+        let sender = pool.jobs.as_ref().expect("pipeline encore ouvert");
+        if sender.send(job).is_err() {
+            return Err(StoreError::Io(std::io::Error::other(
+                "threads d'extraction arrêtés",
+            )));
+        }
+        Ok(())
+    }
+
+    /// Attend et traite tous les fichiers en cours, puis arrête les threads.
+    fn finish(&mut self, pass: &mut Pass<'_>) -> Result<(), StoreError> {
+        if let Pipeline::Pool(pool) = self {
+            while pool.in_flight > 0 {
+                pool.receive(pass)?;
+            }
+            pool.jobs = None;
+        }
+        Ok(())
+    }
+}
+
+impl Pool<'_> {
+    /// Attend un résultat, puis traite, dans l'ordre, tous ceux dont c'est le tour.
+    fn receive(&mut self, pass: &mut Pass<'_>) -> Result<(), StoreError> {
+        let start = Instant::now();
+        let done = self
+            .done
+            .recv()
+            .map_err(|_| StoreError::Io(std::io::Error::other("un thread d'extraction s'est arrêté")))?;
+        pass.report.timings.wait += start.elapsed();
+        self.pending.insert(done.job.seq, done);
+        while let Some(done) = self.pending.remove(&self.next) {
+            let size = self.sizes.remove(&self.next).unwrap_or(0);
+            self.next += 1;
+            self.in_flight -= 1;
+            self.in_flight_bytes -= size;
+            pass.complete(done)?;
+        }
+        Ok(())
+    }
+}
+
 struct Pass<'a> {
     index: &'a Index,
     options: &'a BuildOptions,
@@ -253,54 +501,90 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    fn file(&mut self, path: PathBuf) -> Result<(), StoreError> {
+    /// Décide quoi faire d'un fichier vu par le parcours : rien (inchangé,
+    /// non pris en charge, échec déjà noté), ou le lire (`Some(job)`).
+    ///
+    /// `listed` : la taille et la date données par la liste du dossier, si on
+    /// peut s'y fier pour conclure « inchangé » (voir [`walk::listed`]).
+    fn file(&mut self, path: PathBuf, listed: Option<FileStamp>) -> Result<Option<Job>, StoreError> {
         match extract::file_kind(&path) {
             None => {
                 self.report.unsupported += 1;
-                return Ok(());
+                return Ok(None);
             }
             Some(FileKind::Image) if self.options.ocr.is_none() => {
                 self.report.images_skipped += 1;
-                return Ok(());
+                return Ok(None);
             }
             Some(_) => {}
         }
-        let meta = match fs::metadata(&path) {
+        // Inchangé d'après la liste du dossier : pas besoin de relire la date.
+        // Sinon (nouveau, modifié, ou liste en retard), on la relit pour de bon,
+        // et c'est elle qui sera enregistrée.
+        if let Some(listed) = listed
+            && self.known.files.get(&path) == Some(&listed)
+        {
+            self.seen.insert(path);
+            self.report.unchanged += 1;
+            return Ok(None);
+        }
+        let start = Instant::now();
+        let meta = fs::metadata(&path);
+        self.report.timings.stat += start.elapsed();
+        let meta = match meta {
             Ok(meta) => meta,
             // Disparu depuis le parcours : il sera traité comme supprimé.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => {
                 self.seen.insert(path.clone());
                 self.report.retry.push(path);
-                return Ok(());
+                return Ok(None);
             }
         };
         self.seen.insert(path.clone());
         let stamp = FileStamp::from_metadata(&meta);
         if self.known.files.get(&path) == Some(&stamp) {
             self.report.unchanged += 1;
-            return Ok(());
+            return Ok(None);
         }
         if let Some(failure) = self.known.failures.get(&path)
             && failure.stamp == stamp
         {
             self.report.failed.push((path, failure.reason.clone()));
-            return Ok(());
+            return Ok(None);
         }
 
-        let was_indexed = self.known.files.contains_key(&path);
-        let had_failed = self.known.failures.contains_key(&path);
-        let extract_options = ExtractOptions {
-            max_bytes: self.options.max_file_bytes,
-            ocr: self.options.ocr.as_ref(),
-        };
-        match extract::extract_file(&path, &extract_options) {
+        Ok(Some(Job {
+            seq: 0,
+            was_indexed: self.known.files.contains_key(&path),
+            had_failed: self.known.failures.contains_key(&path),
+            path,
+            stamp,
+        }))
+    }
+
+    /// Le résultat de l'extraction d'un fichier, traité dans l'ordre du
+    /// parcours : ajout au lot, échec noté, ou suppression.
+    fn complete(&mut self, done: Done) -> Result<(), StoreError> {
+        let Done { job, result, took } = done;
+        let Job {
+            path,
+            stamp,
+            was_indexed,
+            had_failed,
+            ..
+        } = job;
+        self.report.timings.extract += took;
+        match result {
             Ok(extracted) => {
                 self.report.pages_needing_ocr += extracted.pages_needing_ocr as usize;
+                self.report.timings.bytes += stamp.size;
                 if had_failed {
                     self.commit.forget_failures.push(path.clone());
                 }
+                let start = Instant::now();
                 self.batch.add_document(path, stamp, &extracted);
+                self.report.timings.analyze += start.elapsed();
                 if was_indexed {
                     self.report.modified += 1;
                 } else {
@@ -346,6 +630,13 @@ impl Pass<'_> {
         if self.batch.docs().is_empty() {
             return Ok(());
         }
+        let start = Instant::now();
+        let result = self.flush_batch();
+        self.report.timings.write += start.elapsed();
+        result
+    }
+
+    fn flush_batch(&mut self) -> Result<(), StoreError> {
         let staged = self.index.stage(&std::mem::take(&mut self.batch))?;
         if self.rebuilding {
             self.staged.push(staged);
@@ -379,12 +670,14 @@ impl Pass<'_> {
             }
         }
 
+        let start = Instant::now();
         let mut staged = std::mem::take(&mut self.staged);
         if !self.batch.docs().is_empty() {
             staged.push(self.index.stage(&std::mem::take(&mut self.batch))?);
         }
         self.commit.staged = staged;
         let report = self.index.commit(self.commit)?;
+        self.report.timings.write += start.elapsed();
         if report.changed {
             self.report.commits += 1;
             self.report.generation = report.generation;

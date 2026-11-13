@@ -1,21 +1,25 @@
 //! Index inversé en mémoire, construit document par document.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{DocId, DocMeta, FileStamp, IndexRead, Posting, TermId};
-use crate::analysis::{self, QueryToken, WordForms, tokenizer::tokenize};
+use crate::analysis::{self, Language, QueryToken, WordForms, tokenizer::tokenize};
 use crate::extract::Extracted;
+use crate::hash::FxHashMap;
 use crate::location::LocationMap;
 use crate::store::StoreError;
 
 #[derive(Debug, Default)]
 pub struct InMemoryIndex {
-    vocab: HashMap<String, TermId>,
+    vocab: FxHashMap<String, TermId>,
     /// Clé sans accents → termes qui la produisent. Permet de taper `donnee`
     /// pour trouver `données` (voir [`WordForms::unaccented`]). Le plus
     /// souvent un seul terme par clé.
-    unaccented: HashMap<String, Vec<TermId>>,
+    unaccented: FxHashMap<String, Vec<TermId>>,
+    /// Token brut → terme, une table par langue (jalon 7). Partagé par tous
+    /// les documents du lot : un mot déjà vu dans un autre document n'est pas
+    /// racinisé de nouveau. `None` : mot vide ou token trop long.
+    words: [FxHashMap<Box<str>, Option<TermId>>; 2],
     /// Indexé par `TermId`. Chaque liste est triée par `DocId` croissant.
     postings: Vec<Vec<Posting>>,
     /// Le terme de chaque `TermId` (inverse de `vocab`), pour l'écriture sur disque.
@@ -36,29 +40,33 @@ impl InMemoryIndex {
     ///
     /// L'analyse se fait **au fil de l'eau** : chaque token part directement
     /// dans l'index, sans liste intermédiaire de tous les tokens du document.
-    /// Un cache par document (token brut → terme) évite de raciniser plusieurs
-    /// fois le même mot : dans un texte, la plupart des occurrences sont des
-    /// répétitions.
+    /// Un cache (token brut → terme), partagé par tous les documents du lot,
+    /// évite de raciniser plusieurs fois le même mot : dans un texte, la
+    /// plupart des occurrences sont des répétitions, et d'un document à
+    /// l'autre aussi (jalon 7 : l'analyse en était deux fois plus lente).
     pub fn add_document(&mut self, path: PathBuf, stamp: FileStamp, extracted: &Extracted) -> DocId {
         let doc = DocId::try_from(self.docs.len()).expect("plus de 4 milliards de documents");
         let units = extracted.units();
         let language = analysis::detect_language(&units);
+        let lang = match language {
+            Language::French => 0,
+            Language::English => 1,
+        };
 
-        // Les clés du cache empruntent le texte extrait : aucune copie.
-        let mut cache: HashMap<&str, Option<TermId>> = HashMap::new();
         // Positions de chaque terme dans ce document.
-        let mut local: HashMap<TermId, Vec<u32>> = HashMap::new();
+        let mut local: FxHashMap<TermId, Vec<u32>> = FxHashMap::default();
         let mut unit_starts = Vec::with_capacity(units.len());
         let mut position: u32 = 0;
 
         for unit in &units {
             unit_starts.push(position);
             for token in tokenize(unit) {
-                let id = match cache.get(token.text) {
+                let id = match self.words[lang].get(token.text) {
                     Some(&id) => id,
                     None => {
                         let id = analysis::analyze_word(language, token.text).map(|f| self.intern(f));
-                        cache.insert(token.text, id);
+                        self.approx_bytes += 48 + token.text.len();
+                        self.words[lang].insert(token.text.into(), id);
                         id
                     }
                 };

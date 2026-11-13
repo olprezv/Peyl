@@ -20,7 +20,7 @@ use indexfiles_core::analysis::Language;
 use indexfiles_core::extract::ocr;
 use indexfiles_core::store::{Rebuild, default_index_dir};
 use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
-use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, SyncReport, search, sync};
+use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, SyncReport, search_top, sync};
 
 #[derive(Parser)]
 #[command(
@@ -109,6 +109,10 @@ struct SourceArgs {
     /// D:\Programs\Tesseract-OCR et C:\Program Files\Tesseract-OCR).
     #[arg(long, value_name = "EXE", requires = "ocr")]
     tesseract: Option<PathBuf>,
+    /// Threads qui lisent les fichiers en parallèle (par défaut : un quart des
+    /// cœurs, entre 1 et 4 ; 1 avec --ocr).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64))]
+    threads: Option<u16>,
     #[command(flatten)]
     store: StoreArgs,
 }
@@ -193,6 +197,9 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String
     let index_dir = source.store.dir();
     let mut options = BuildOptions::default();
     options.excludes.extend(source.excludes.iter().cloned());
+    if let Some(n) = source.threads {
+        options.threads = usize::from(n);
+    }
     if source.ocr {
         let exe =
             ocr::locate(source.tesseract.as_deref()).ok_or_else(|| ocr::OcrError::NotFound.to_string())?;
@@ -418,7 +425,7 @@ fn run_watch(source: &SourceArgs) -> Result<(), String> {
 fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) -> Result<(), String> {
     let (index, load_time) = open(index_dir)?;
     let start = Instant::now();
-    let outcome = search(&index, query).map_err(|e| e.to_string())?;
+    let outcome = search_top(&index, query, limit).map_err(|e| e.to_string())?;
     let search_time = start.elapsed();
 
     if outcome.only_stopwords {
@@ -453,7 +460,7 @@ fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) ->
             println!("{path}{location}");
         }
     }
-    let total = outcome.hits.len();
+    let total = outcome.total;
     if total > limit {
         println!("… et {} autre(s) (--limit pour en voir plus)", total - limit);
     }

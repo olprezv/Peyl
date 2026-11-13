@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod extract;
+pub mod hash;
 pub mod index;
 pub mod location;
 pub mod query;
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
-pub use query::{Hit, ParseError, SearchError, SearchOutcome, search};
+pub use query::{Hit, ParseError, SearchError, SearchOutcome, search, search_top};
 pub use store::{DiskIndex, Index, StoreError};
 pub use sync::{SyncReport, sync, sync_paths};
 
@@ -40,6 +41,24 @@ pub struct BuildOptions {
     /// deux fichiers (voir [`sync`]). Sert à arrêter vite une longue
     /// première indexation (fermeture de l'interface, changement de dossier).
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Nombre de threads qui lisent et extraient les fichiers en parallèle
+    /// (jalon 7). L'analyse et l'écriture restent sur le thread appelant,
+    /// dans l'ordre du parcours. 1 : tout sur le thread appelant. Ignoré
+    /// (1) quand l'OCR est activé : Tesseract occupe déjà tout un cœur.
+    pub threads: usize,
+    /// Passe les threads d'extraction en mode arrière-plan (CPU, disque et
+    /// mémoire en priorité basse). À activer quand le thread appelant l'est
+    /// lui-même (l'application) : un thread ne transmet pas sa priorité.
+    pub background: bool,
+}
+
+/// Nombre de threads d'extraction par défaut : un quart des cœurs logiques,
+/// entre 1 et 4. L'outil doit rester discret sur un portable modeste : sur 4
+/// cœurs, un seul ; sur 12, trois.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get() / 4)
+        .clamp(1, 4)
 }
 
 /// Budget mémoire par défaut des documents en attente d'écriture : 64 Mo.
@@ -53,6 +72,8 @@ impl Default for BuildOptions {
             ocr: None,
             memory_budget: DEFAULT_MEMORY_BUDGET,
             cancel: None,
+            threads: default_threads(),
+            background: false,
         }
     }
 }

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+use crate::index::FileStamp;
+
 /// Dossiers ignorés par défaut : dépôts, dépendances, artefacts de compilation.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
     ".git",
@@ -103,13 +105,41 @@ pub fn disk_case(root: &Path, path: &Path) -> PathBuf {
 /// Une erreur de lecture (accès refusé…) est renvoyée telle quelle sans
 /// interrompre le parcours.
 pub fn files(root: &Path, patterns: &[String]) -> impl Iterator<Item = Result<PathBuf, walkdir::Error>> {
+    listed(root, patterns).map(|entry| entry.map(|(path, _)| path))
+}
+
+/// Comme [`files`], avec la taille et la date **telles que les donne la
+/// liste du dossier** (jalon 7).
+///
+/// Sous Windows, l'énumération d'un dossier (`FindNextFileW`) renvoie déjà la
+/// taille et la date de chaque fichier : les relire fichier par fichier
+/// (`fs::metadata`) coûtait les trois quarts d'une passe sans changement.
+/// Ailleurs, la valeur est `None`.
+///
+/// Attention : NTFS ne met à jour l'entrée du dossier qu'à la fermeture du
+/// fichier. Pour un fichier en cours d'écriture, elle peut être en retard.
+/// L'appelant ne s'en sert donc que pour conclure « inchangé » lors d'un
+/// parcours complet, jamais pour enregistrer une date.
+pub fn listed(
+    root: &Path,
+    patterns: &[String],
+) -> impl Iterator<Item = Result<(PathBuf, Option<FileStamp>), walkdir::Error>> {
     let patterns = patterns.to_vec();
     WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(move |e| e.depth() == 0 || !is_excluded(&e.file_name().to_string_lossy(), &patterns))
         .filter_map(|entry| match entry {
-            Ok(e) if e.file_type().is_file() => Some(Ok(e.into_path())),
+            Ok(e) if e.file_type().is_file() => {
+                // Sous Windows, `metadata()` rend la valeur gardée par le parcours,
+                // sans appel système ; ailleurs, on ne l'appelle pas.
+                let stamp = if cfg!(windows) {
+                    e.metadata().ok().map(|m| FileStamp::from_metadata(&m))
+                } else {
+                    None
+                };
+                Some(Ok((e.into_path(), stamp)))
+            }
             Ok(_) => None,
             Err(e) => Some(Err(e)),
         })
