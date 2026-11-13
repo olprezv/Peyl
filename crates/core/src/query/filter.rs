@@ -97,7 +97,21 @@ pub fn split_at(input: &str, now: i64) -> Result<(String, Filters), FilterError>
     let mut word = String::new();
     let flush = |word: &mut String, rest: &mut String, filters: &mut Filters| -> Result<(), FilterError> {
         if !word.is_empty() {
-            if !apply(word, filters, now)? {
+            // `NOT type:pdf` veut dire `-type:pdf` : le NOT porte sur le filtre,
+            // il ne doit pas rester devant le mot suivant.
+            let trimmed = rest.trim_end();
+            let after_not = trimmed == "NOT" || trimmed.ends_with(" NOT") || trimmed.ends_with("(NOT");
+            let candidate = match (after_not, word.strip_prefix('-')) {
+                (true, Some(positive)) => positive.to_string(),
+                (true, None) => format!("-{word}"),
+                (false, _) => word.clone(),
+            };
+            if apply(&candidate, filters, now)? {
+                if after_not {
+                    let cut = trimmed.len() - 3;
+                    rest.truncate(cut);
+                }
+            } else {
                 rest.push_str(word);
             }
             word.clear();
@@ -120,7 +134,74 @@ pub fn split_at(input: &str, now: i64) -> Result<(String, Filters), FilterError>
         }
     }
     flush(&mut word, &mut rest, &mut filters)?;
+    if !filters.is_empty() {
+        rest = tidy(&rest);
+    }
     Ok((rest, filters))
+}
+
+/// Ce qui reste autour d'un filtre retiré : `fourier AND type:pdf` laisserait
+/// `fourier AND`, `(type:pdf)` laisserait `()`. On retire les opérateurs
+/// orphelins (au début, à la fin, contre une parenthèse ou un autre
+/// opérateur) et les parenthèses vides, jusqu'à ce que rien ne change.
+fn tidy(rest: &str) -> String {
+    // Lexèmes : phrase entre guillemets, parenthèse, mot.
+    let mut lexemes: Vec<String> = Vec::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '(' || c == ')' {
+            lexemes.push(c.to_string());
+            chars.next();
+        } else if c == '"' {
+            let mut phrase = String::from(chars.next().unwrap_or('"'));
+            for c in chars.by_ref() {
+                phrase.push(c);
+                if c == '"' {
+                    break;
+                }
+            }
+            lexemes.push(phrase);
+        } else {
+            let mut word = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || c == '(' || c == ')' || c == '"' {
+                    break;
+                }
+                word.push(c);
+                chars.next();
+            }
+            lexemes.push(word);
+        }
+    }
+    let is_op = |s: &str| matches!(s, "AND" | "OR" | "NOT");
+    loop {
+        let before = lexemes.len();
+        let mut kept: Vec<String> = Vec::with_capacity(lexemes.len());
+        for (i, lexeme) in lexemes.iter().enumerate() {
+            let next = lexemes.get(i + 1).map(String::as_str);
+            let prev = kept.last().map(String::as_str);
+            let orphan = is_op(lexeme)
+                && (lexeme != "NOT" || next.is_none_or(|n| n == ")" || n == "AND" || n == "OR"))
+                && (lexeme == "NOT"
+                    || prev.is_none_or(|p| p == "(" || is_op(p))
+                    || next.is_none_or(|n| n == ")" || n == "AND" || n == "OR"));
+            if orphan {
+                continue;
+            }
+            if lexeme == ")" && prev == Some("(") {
+                kept.pop();
+                continue;
+            }
+            kept.push(lexeme.clone());
+        }
+        lexemes = kept;
+        if lexemes.len() == before {
+            break;
+        }
+    }
+    lexemes.join(" ")
 }
 
 /// Si `word` est un filtre, l'ajoute et renvoie vrai.
@@ -315,10 +396,7 @@ mod tests {
     #[test]
     fn separe_les_filtres_des_mots() {
         let (rest, f) = split("fourier type:pdf,DOCX \"type:x\" -ext:md (a OR b)").unwrap();
-        assert_eq!(
-            rest.split_whitespace().collect::<Vec<_>>(),
-            ["fourier", "\"type:x\"", "(a", "OR", "b)"]
-        );
+        assert_eq!(rest, "fourier \"type:x\" ( a OR b )");
         assert_eq!(f.types, ["pdf", "docx"]);
         assert_eq!(f.not_types, ["md"]);
         // Pas des filtres : des mots avec deux-points.
@@ -332,6 +410,30 @@ mod tests {
         assert!(split("type:").is_err());
         assert!(split("modifié:hier").is_err());
         assert!(split("-modifié:2025").is_err());
+    }
+
+    #[test]
+    fn filtres_contre_un_operateur() {
+        let rest = |q: &str| split(q).unwrap().0;
+        assert_eq!(rest("fourier AND type:pdf"), "fourier");
+        assert_eq!(rest("fourier OR type:pdf"), "fourier");
+        assert_eq!(rest("(type:pdf)"), "");
+        assert_eq!(rest("a OR (type:pdf) OR b"), "a OR b");
+        assert_eq!(rest("NOT type:pdf fourier"), "fourier");
+        assert_eq!(
+            split("NOT type:pdf fourier").unwrap().1.not_types,
+            ["pdf"],
+            "NOT porte sur le filtre"
+        );
+        assert!(split("NOT modifié:2025").is_err());
+        assert_eq!(rest("(a OR type:pdf) b"), "( a ) b");
+        assert_eq!(
+            rest("a type:pdf -b \"x OR\""),
+            "a -b \"x OR\"",
+            "guillemets intacts"
+        );
+        // Sans filtre, la requête n'est pas touchée (ses erreurs restent les siennes).
+        assert_eq!(rest("fourier AND"), "fourier AND");
     }
 
     #[test]

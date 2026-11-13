@@ -81,8 +81,24 @@ watch(
   (i) => reveal(i),
 );
 
+// Appuyer sur une ligne d'une sélection multiple ne la réduit pas tout de
+// suite : c'est peut-être le début d'un glisser de toute la sélection. Le clic
+// (relâché sans glisser) la réduira à cette ligne.
+let pendingSingle = -1;
+
 function onClick(e: MouseEvent, index: number) {
+  const entry = props.entries[index];
+  if (!e.shiftKey && !e.ctrlKey && entry && props.selected.size > 1 && props.selected.has(entry.path)) {
+    pendingSingle = index;
+    return;
+  }
+  pendingSingle = -1;
   emit("pick", index, e.shiftKey ? "range" : e.ctrlKey ? "toggle" : "single");
+}
+
+function onRelease(index: number) {
+  if (pendingSingle === index) emit("pick", index, "single");
+  pendingSingle = -1;
 }
 
 function onMenu(e: MouseEvent, index: number) {
@@ -218,10 +234,12 @@ defineExpose({ reveal, toTop });
           :title="entry.path"
           :draggable="renaming !== entry.path && entry.valid"
           @mousedown.left="onClick($event, index)"
+          @mousedown.middle.prevent
+          @click="onRelease(index)"
           @auxclick="onAux($event, index)"
           @dblclick="emit('open', index)"
           @contextmenu="onMenu($event, index)"
-          @dragstart="emit('drag', index, $event)"
+          @dragstart="(pendingSingle = -1), emit('drag', index, $event)"
           @dragend="dnd.end()"
           @dragover="onOver($event, entry)"
           @dragleave="dropTarget = null"

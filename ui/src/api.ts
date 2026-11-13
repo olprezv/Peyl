@@ -253,6 +253,8 @@ export interface TransferView {
   cancelled: boolean;
   failures: Array<{ path: string; reason: string }>;
   linksSkipped: number;
+  /** Déjà dans la destination : rien à faire. */
+  unchanged: number;
   targets: string[];
 }
 

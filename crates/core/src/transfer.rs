@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::browse::{move_no_replace, unique_child};
+use crate::index::FileStamp;
 use crate::walk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +55,12 @@ pub struct ItemReport {
     pub unchanged: bool,
     /// Pourquoi l'élément n'a pas été (entièrement) transféré.
     pub error: Option<String>,
-    /// Déplacement : la source a été gardée (copie incomplète).
+    /// Déplacement : la source a été gardée (copie incomplète, ou modifiée
+    /// pendant la copie).
     pub source_kept: bool,
+    /// Les données ont été copiées (copie, ou déplacement vers un autre volume) ;
+    /// faux pour un déplacement sur le même volume (un simple renommage).
+    pub via_copy: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,6 +152,7 @@ fn failed(source: &Path, why: String) -> ItemReport {
         unchanged: false,
         error: Some(why),
         source_kept: false,
+        via_copy: false,
     }
 }
 
@@ -177,6 +183,7 @@ fn transfer_one(
             unchanged: true,
             error: None,
             source_kept: false,
+            via_copy: false,
         };
     }
     let mut target = dest.join(unique_child(dest, &name, is_dir));
@@ -197,6 +204,7 @@ fn transfer_one(
                         unchanged: false,
                         error: None,
                         source_kept: false,
+                        via_copy: false,
                     };
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -213,12 +221,13 @@ fn transfer_one(
     }
 
     // Copie (ou déplacement vers un autre volume : copie, puis suppression).
-    let mut complete = true;
+    let mut copied = Copied::default();
     let result = if is_dir {
-        copy_tree(source, &target, cancel, state, report, progress, &mut complete)
+        copy_tree(source, &target, cancel, state, report, progress, &mut copied)
     } else {
-        copy_one(source, &target, cancel, state, progress)
+        copy_one(source, &target, cancel, state, progress, &mut copied)
     };
+    let complete = copied.complete;
     match result {
         Ok(()) if cancel.load(Ordering::SeqCst) && is_dir => {
             // Arrêté pendant un dossier : ce qui est copié reste, la source aussi.
@@ -228,6 +237,7 @@ fn transfer_one(
                 unchanged: false,
                 error: Some("interrompu : copie partielle".into()),
                 source_kept: mode == Mode::Move,
+                via_copy: true,
             }
         }
         Ok(()) => {
@@ -237,21 +247,15 @@ fn transfer_one(
                 unchanged: false,
                 error: None,
                 source_kept: false,
+                via_copy: true,
             };
             if mode == Mode::Move {
                 if !complete {
                     item.error = Some("copie incomplète : la source est gardée".into());
                     item.source_kept = true;
-                } else {
-                    let removed = if is_dir {
-                        std::fs::remove_dir_all(source)
-                    } else {
-                        std::fs::remove_file(source)
-                    };
-                    if let Err(e) = removed {
-                        item.error = Some(format!("copié, mais la source n'a pas pu être retirée : {e}"));
-                        item.source_kept = true;
-                    }
+                } else if let Some(kept) = copied.remove_sources() {
+                    item.error = Some(kept);
+                    item.source_kept = true;
                 }
             } else if !complete {
                 item.error = Some("copie incomplète (voir les éléments ignorés)".into());
@@ -262,6 +266,7 @@ fn transfer_one(
             // Un fichier seul : Windows a déjà retiré le fichier commencé.
             let mut item = failed(source, e);
             item.source_kept = mode == Mode::Move;
+            item.via_copy = true;
             item
         }
     }
@@ -293,6 +298,52 @@ fn is_cross_device(e: &io::Error) -> bool {
     }
 }
 
+/// Ce qu'une copie a vraiment copié, pour ne retirer **que cela** de la source
+/// d'un déplacement entre volumes.
+struct Copied {
+    /// Chaque fichier copié, avec sa taille et sa date **avant** la copie.
+    files: Vec<(PathBuf, FileStamp)>,
+    /// Les dossiers parcourus, les plus profonds d'abord.
+    dirs: Vec<PathBuf>,
+    /// Rien d'ignoré, rien d'échoué, pas d'interruption.
+    complete: bool,
+}
+
+impl Default for Copied {
+    fn default() -> Self {
+        Copied {
+            files: Vec::new(),
+            dirs: Vec::new(),
+            complete: true,
+        }
+    }
+}
+
+impl Copied {
+    /// Retire de la source ce qui a été copié. Un fichier changé depuis sa
+    /// copie (taille ou date) est **gardé**, comme tout ce qui a été ajouté
+    /// pendant la copie : un dossier n'est retiré que s'il est vide
+    /// (`remove_dir`, jamais `remove_dir_all`). Rend la raison si quelque chose
+    /// est resté.
+    fn remove_sources(&self) -> Option<String> {
+        let mut kept = 0usize;
+        for (path, stamp) in &self.files {
+            let now = std::fs::symlink_metadata(path).map(|m| FileStamp::from_metadata(&m));
+            if now.ok() != Some(*stamp) || std::fs::remove_file(path).is_err() {
+                kept += 1;
+            }
+        }
+        for dir in &self.dirs {
+            if std::fs::remove_dir(dir).is_err() {
+                kept += 1;
+            }
+        }
+        (kept > 0).then(|| {
+            format!("copié ; {kept} élément(s) de la source gardé(s) (modifiés ou ajoutés pendant la copie)")
+        })
+    }
+}
+
 /// Copie un fichier, sans écraser, en tenant `state` à jour.
 fn copy_one(
     source: &Path,
@@ -300,16 +351,28 @@ fn copy_one(
     cancel: &AtomicBool,
     state: &mut Progress,
     progress: &mut dyn FnMut(&Progress),
+    copied: &mut Copied,
 ) -> Result<(), String> {
     state.current = source.to_path_buf();
+    // La taille et la date d'avant : un fichier modifié pendant sa copie ne
+    // sera pas retiré de la source.
+    let stamp = std::fs::metadata(source).map(|m| FileStamp::from_metadata(&m));
     let before = state.done_bytes;
     let mut on_bytes = |copied: u64| {
         state.done_bytes = before + copied;
         progress(state);
     };
-    match copy_file(source, target, cancel, &mut on_bytes) {
+    let result = copy_file(source, target, cancel, &mut on_bytes);
+    if result.is_err() {
+        copied.complete = false;
+    }
+    match result {
         Ok(()) => {
             state.done_files += 1;
+            match stamp {
+                Ok(stamp) => copied.files.push((source.to_path_buf(), stamp)),
+                Err(_) => copied.complete = false,
+            }
             Ok(())
         }
         Err(e) if cancel.load(Ordering::SeqCst) => {
@@ -345,8 +408,8 @@ fn copy_file(from: &Path, to: &Path, cancel: &AtomicBool, on_bytes: &mut dyn FnM
     Ok(())
 }
 
-/// Copie un dossier et son contenu. `complete` passe à faux si quelque chose
-/// est ignoré ou échoue (un déplacement garde alors la source).
+/// Copie un dossier et son contenu. `copied.complete` passe à faux si quelque
+/// chose est ignoré ou échoue (un déplacement garde alors la source).
 fn copy_tree(
     source: &Path,
     target: &Path,
@@ -354,41 +417,44 @@ fn copy_tree(
     state: &mut Progress,
     report: &mut Report,
     progress: &mut dyn FnMut(&Progress),
-    complete: &mut bool,
+    copied: &mut Copied,
 ) -> Result<(), String> {
     // `create_dir` (pas `create_dir_all`) : échoue si le dossier existe déjà.
     std::fs::create_dir(target).map_err(|e| format!("{} : {e}", target.display()))?;
     let entries = std::fs::read_dir(source).map_err(|e| format!("{} : {e}", source.display()))?;
     for entry in entries {
         if cancel.load(Ordering::SeqCst) {
-            *complete = false;
+            copied.complete = false;
             return Ok(());
         }
         let Ok(entry) = entry else {
-            *complete = false;
+            copied.complete = false;
             continue;
         };
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            *complete = false;
+            copied.complete = false;
             continue;
         };
         let to = target.join(entry.file_name());
         if is_dir_link(&meta) {
             report.links_skipped += 1;
-            *complete = false;
+            copied.complete = false;
         } else if meta.is_dir() {
-            if let Err(e) = copy_tree(&path, &to, cancel, state, report, progress, complete) {
-                *complete = false;
+            if let Err(e) = copy_tree(&path, &to, cancel, state, report, progress, copied) {
+                copied.complete = false;
                 report.items.push(failed(&path, e));
             }
-        } else if let Err(e) = copy_one(&path, &to, cancel, state, progress) {
-            *complete = false;
+        } else if let Err(e) = copy_one(&path, &to, cancel, state, progress, copied) {
+            copied.complete = false;
             if !cancel.load(Ordering::SeqCst) {
                 report.items.push(failed(&path, e));
             }
         }
     }
+    // Après ses enfants : la liste des dossiers va du plus profond au moins
+    // profond, l'ordre où les retirer.
+    copied.dirs.push(source.to_path_buf());
     Ok(())
 }
 

@@ -168,14 +168,41 @@ fn deplacer_vers_un_autre_volume() {
         !src.join("TD").exists() && !src.join("seul.txt").exists(),
         "sources retirées"
     );
-    if two_volumes {
-        assert_eq!(report.files, 3, "copiés octet par octet");
+    // La preuve que la branche « autre volume » a bien tourné sur cette machine
+    // (TEMP sur C:, dossier de compilation sur D:) : les données ont été copiées.
+    if !two_volumes {
+        eprintln!("un seul volume : la branche « autre volume » n'est pas testée sur cette machine");
+        return;
     }
+    assert!(report.items.iter().all(|i| i.via_copy), "{report:?}");
+    assert_eq!(report.files, 3, "copiés octet par octet");
+
+    // Un fichier ajouté à la source **pendant** la copie : il n'a pas été copié,
+    // donc il reste, et la source avec lui. Les fichiers copiés sont retirés.
+    fs::create_dir_all(src.join("vivant")).unwrap();
+    fs::write(src.join("vivant").join("a.txt"), "a").unwrap();
+    fs::write(src.join("vivant").join("b.txt"), "b").unwrap();
+    let mut added = false;
+    let report = transfer::transfer(&[src.join("vivant")], &dst, Mode::Move, &cancel, &mut |p| {
+        if !added && p.done_files > 0 {
+            added = true;
+            fs::write(src.join("vivant").join("nouveau.txt"), "écrit pendant la copie").unwrap();
+        }
+    });
+    assert!(added);
+    assert!(report.items[0].source_kept, "{report:?}");
+    assert_eq!(
+        fs::read_to_string(src.join("vivant").join("nouveau.txt")).unwrap(),
+        "écrit pendant la copie",
+        "rien de perdu"
+    );
+    assert!(!src.join("vivant").join("a.txt").exists() && !src.join("vivant").join("b.txt").exists());
+    assert!(dst.join("vivant").join("a.txt").exists() && dst.join("vivant").join("b.txt").exists());
 
     // Un lien vers un dossier dans la source : pas suivi, donc copie
     // incomplète, donc la source est gardée.
     #[cfg(windows)]
-    if two_volumes {
+    {
         fs::create_dir_all(src.join("avec-lien")).unwrap();
         fs::write(src.join("avec-lien").join("x.txt"), "x").unwrap();
         let made = std::process::Command::new("cmd")

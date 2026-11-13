@@ -21,6 +21,7 @@ function title(t: TransferView): string {
       return `${verb} de ${what} ${into}`;
     case "done":
       if (t.cancelled) return `${verb} interrompu : ce qui était fini reste en place`;
+      if (t.unchanged === t.items) return `Déjà dans « ${name(t.dest)} » : rien à déplacer`;
       if (t.failures.length) return `${verb} fini, ${t.failures.length} problème${t.failures.length > 1 ? "s" : ""}`;
       return `${verb} fini : ${what} ${into}`;
   }

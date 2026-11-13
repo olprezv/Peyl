@@ -438,6 +438,17 @@ mod tests {
             v
         };
         assert_eq!(names("fourier type:pdf"), ["a.pdf", "b.pdf"]);
+        assert_eq!(
+            names("fourier AND type:pdf"),
+            ["a.pdf", "b.pdf"],
+            "opérateur orphelin retiré"
+        );
+        assert_eq!(names("(type:pdf) fourier"), ["a.pdf", "b.pdf"]);
+        assert_eq!(
+            names("fourier NOT type:pdf"),
+            ["c.docx"],
+            "NOT porte sur le filtre"
+        );
         assert_eq!(names("fourier type:pdf modifié:2025"), ["a.pdf"]);
         assert_eq!(names("fourier -type:pdf"), ["c.docx"]);
         assert_eq!(names("fourier type:office"), ["c.docx"]);

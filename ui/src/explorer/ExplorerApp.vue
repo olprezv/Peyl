@@ -208,6 +208,13 @@ async function switchTab(index: number) {
   await load(t.dir, { push: false, select: t.cursorPath });
 }
 
+/** Va à l'onglet déjà ouvert sur `dir`, sinon en ouvre un. */
+function focusTab(dir: string) {
+  const i = tabs.value.findIndex((t) => t.dir.toLowerCase() === dir.toLowerCase());
+  if (i >= 0) void switchTab(i);
+  else newTab(dir);
+}
+
 function closeTab(index: number) {
   if (tabs.value.length <= 1) return;
   tabs.value.splice(index, 1);
@@ -465,14 +472,15 @@ function openMenu(index: number, x: number, y: number) {
 }
 
 /** Coller depuis le menu : dans le dossier visé, sinon dans le dossier affiché. */
-function pasteFromMenu() {
-  const entry = menu.value?.entry;
+function pasteFromMenu(entry: EntryView | null) {
   paste(entry?.dir ? entry.path : listing.value?.dir);
 }
 
-function menuAction(action: () => void) {
+/** L'élément visé est lu **avant** de fermer le menu : l'action le reçoit. */
+function menuAction(action: (entry: EntryView | null) => void) {
+  const entry = menu.value?.entry ?? null;
   menu.value = null;
-  action();
+  action(entry);
 }
 
 // --- Barre d'adresse
@@ -645,6 +653,8 @@ function onKey(e: KeyboardEvent) {
     if (e.altKey) return false;
     if (ctrl && e.shiftKey && (k === "N" || k === "n")) return void newFolder(), true;
     if (ctrl && e.shiftKey && (k === "C" || k === "c")) return void copyPaths(), true;
+    // Du texte est sélectionné (l'aperçu) : Ctrl+C le copie, comme partout.
+    if (ctrl && (k === "c" || k === "C") && window.getSelection()?.toString()) return false;
     if (ctrl && (k === "c" || k === "C")) return toClip("copy"), true;
     if (ctrl && (k === "x" || k === "X")) return toClip("move"), true;
     if (ctrl && (k === "v" || k === "V")) return paste(), true;
@@ -724,7 +734,7 @@ onMounted(async () => {
   unlisten.push(await onStatus((s) => (status.value = s)));
   // Déjà ouvert, et appelé depuis la fenêtre de recherche (Ctrl+E) : un
   // nouvel onglet, pour ne pas perdre le dossier en cours.
-  unlisten.push(await onExplore((path) => newTab(path)));
+  unlisten.push(await onExplore((path) => focusTab(path)));
   unlisten.push(await onTransfer(onTransferEvent));
   unlisten.push(
     await onDirChanged((dir) => {
@@ -746,8 +756,14 @@ onMounted(async () => {
   tabs.value = (saved?.dirs.length ? saved.dirs : start ? [start] : []).map(makeTab);
   active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
   if (target) {
-    tabs.value.push(makeTab(target));
-    active.value = tabs.value.length - 1;
+    // Un onglet déjà sur ce dossier sert ; sinon, un de plus. (Un fichier
+    // demandé ouvre un onglet de plus, sur son dossier, fichier sélectionné.)
+    const i = tabs.value.findIndex((t) => t.dir.toLowerCase() === target.toLowerCase());
+    if (i >= 0) active.value = i;
+    else {
+      tabs.value.push(makeTab(target));
+      active.value = tabs.value.length - 1;
+    }
   }
   if (tab.value) await load(tab.value.dir, { push: false });
   // Un dossier de la dernière fois a disparu : l'onglet repart du départ.
@@ -816,6 +832,7 @@ const searchPlaceholder = computed(() =>
         :title="t.dir"
         @mousedown.left="switchTab(i)"
         @auxclick.prevent="$event.button === 1 && closeTab(i)"
+        @mousedown.middle.prevent
         @dragover="dnd.over($event, t.dir)"
         @drop.prevent="onDrop(t.dir, $event)"
       >
@@ -991,7 +1008,7 @@ const searchPlaceholder = computed(() =>
       <template v-if="menu.entry">
         <li><button role="menuitem" @click="menuAction(() => openEntry(current))">Ouvrir <kbd>Entrée</kbd></button></li>
         <li v-if="menu.entry.dir">
-          <button role="menuitem" @click="menuAction(() => newTab(menu!.entry!.path))">
+          <button role="menuitem" @click="menuAction((e) => e && newTab(e.path))">
             Ouvrir dans un nouvel onglet
           </button>
         </li>
@@ -1006,17 +1023,17 @@ const searchPlaceholder = computed(() =>
         <li v-if="clip && menu.entry.dir">
           <button role="menuitem" @click="menuAction(pasteFromMenu)">Coller dans ce dossier</button>
         </li>
-        <li><button role="menuitem" @click="menuAction(copyPaths)">Copier le chemin <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>C</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => copyPaths())">Copier le chemin <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>C</kbd></button></li>
         <li class="sep" role="separator"></li>
-        <li><button role="menuitem" @click="menuAction(startRename)">Renommer <kbd>F2</kbd></button></li>
-        <li class="danger"><button role="menuitem" @click="menuAction(askRecycle)">Envoyer à la Corbeille <kbd>Suppr</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => startRename())">Renommer <kbd>F2</kbd></button></li>
+        <li class="danger"><button role="menuitem" @click="menuAction(() => askRecycle())">Envoyer à la Corbeille <kbd>Suppr</kbd></button></li>
       </template>
       <template v-else>
         <li>
           <button role="menuitem" :disabled="!clip" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl</kbd><kbd>V</kbd></button>
         </li>
-        <li><button role="menuitem" @click="menuAction(newFolder)">Nouveau dossier <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>N</kbd></button></li>
-        <li><button role="menuitem" @click="menuAction(refresh)">Actualiser <kbd>F5</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => newFolder())">Nouveau dossier <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>N</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => refresh())">Actualiser <kbd>F5</kbd></button></li>
       </template>
     </ul>
 

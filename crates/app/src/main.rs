@@ -578,7 +578,7 @@ fn quit_app(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         // Une copie en cours s'arrête proprement (Windows retire le fichier
         // commencé) ; ce qui est fini reste.
-        state.transfers.cancel_all();
+        state.transfers.shutdown(std::time::Duration::from_secs(5));
         state.engine.shutdown();
     }
     app.exit(0);
@@ -712,6 +712,7 @@ fn main() {
                 if code.is_none() {
                     api.prevent_exit();
                 } else if let Some(state) = app.try_state::<AppState>() {
+                    state.transfers.shutdown(std::time::Duration::from_secs(5));
                     state.engine.shutdown();
                 }
             }

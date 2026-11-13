@@ -729,6 +729,9 @@ pub struct TransferView {
     pub cancelled: bool,
     pub failures: Vec<Failure>,
     pub links_skipped: u64,
+    /// Éléments déjà dans la destination (déplacer dans son propre dossier) :
+    /// rien à faire.
+    pub unchanged: usize,
     /// Les chemins créés dans la destination, pour les sélectionner.
     pub targets: Vec<String>,
 }
@@ -757,6 +760,8 @@ pub struct Transfers {
     /// La file : un seul thread la vide, dans l'ordre d'arrivée. Créé à la
     /// première demande.
     queue: Mutex<Option<std::sync::mpsc::Sender<Box<Job>>>>,
+    /// Un transfert est en cours (le thread de la file y travaille).
+    busy: Arc<AtomicBool>,
     cancels: Cancels,
 }
 
@@ -790,6 +795,7 @@ impl Transfers {
             cancelled: false,
             failures: Vec::new(),
             links_skipped: 0,
+            unchanged: 0,
             targets: Vec::new(),
         };
         notify(&view);
@@ -805,7 +811,7 @@ impl Transfers {
         // Deux essais : le thread de la file a pu s'arrêter (panique).
         for _ in 0..2 {
             if queue.is_none() {
-                *queue = spawn_worker(self.cancels.clone());
+                *queue = spawn_worker(self.cancels.clone(), self.busy.clone());
             }
             match queue.as_ref().map(|q| q.send(job)) {
                 Some(Ok(())) => return id,
@@ -837,17 +843,36 @@ impl Transfers {
             flag.store(true, Ordering::SeqCst);
         }
     }
+
+    /// L'application se ferme : tout est annulé, la file est fermée, et on
+    /// attend (au plus `timeout`) que la copie en cours s'arrête. Windows
+    /// retire alors le fichier commencé ; un processus tué au milieu de
+    /// `CopyFileExW` pourrait laisser un fichier partiel. Rend vrai si tout
+    /// s'est arrêté à temps.
+    pub fn shutdown(&self, timeout: Duration) -> bool {
+        self.cancel_all();
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let deadline = Instant::now() + timeout;
+        while self.busy.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
 }
 
 type Cancels = Arc<Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>>;
 
 /// Le thread qui vide la file, un transfert après l'autre.
-fn spawn_worker(cancels: Cancels) -> Option<std::sync::mpsc::Sender<Box<Job>>> {
+fn spawn_worker(cancels: Cancels, busy: Arc<AtomicBool>) -> Option<std::sync::mpsc::Sender<Box<Job>>> {
     let (tx, rx) = std::sync::mpsc::channel::<Box<Job>>();
     std::thread::Builder::new()
         .name("indexfiles-transfer".into())
         .spawn(move || {
             for mut job in rx {
+                busy.store(true, Ordering::SeqCst);
                 job.view.state = "running";
                 (job.notify)(&job.view);
                 let mode = match job.mode {
@@ -871,6 +896,7 @@ fn spawn_worker(cancels: Cancels) -> Option<std::sync::mpsc::Sender<Box<Job>>> {
                 finish(view, &report);
                 notify(view);
                 cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&view.id);
+                busy.store(false, Ordering::SeqCst);
             }
         })
         .ok()
@@ -884,6 +910,7 @@ fn finish(view: &mut TransferView, report: &Report) {
     view.done_files = report.files;
     view.cancelled = report.cancelled;
     view.links_skipped = report.links_skipped;
+    view.unchanged = report.items.iter().filter(|i| i.unchanged).count();
     view.failures = report
         .items
         .iter()
@@ -1207,5 +1234,34 @@ mod tests {
             "le fichier existant a été déplacé, rien n'a été écrasé"
         );
         assert!(!transfers.cancel(a), "fini : plus rien à annuler");
+    }
+
+    #[test]
+    fn fermeture_pendant_une_copie() {
+        let (work, _) = workspace("fermeture");
+        let dest = work.join("Copie");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(work.join("gros.bin"), vec![1u8; 64 << 20]).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<TransferView>();
+        let tx = Mutex::new(tx);
+        let notify: TransferNotify = Arc::new(move |v: &TransferView| {
+            let _ = tx.lock().unwrap().send(v.clone());
+        });
+        let transfers = Transfers::default();
+        transfers.start(
+            vec![work.join("gros.bin")],
+            dest.clone(),
+            TransferMode::Copy,
+            notify,
+        );
+        // Attendre que la copie ait commencé, puis fermer.
+        while rx.recv_timeout(Duration::from_secs(10)).expect("début").state != "running" {}
+        assert!(transfers.shutdown(Duration::from_secs(5)), "arrêt à temps");
+        let left = std::fs::metadata(dest.join("gros.bin")).map(|m| m.len());
+        assert!(
+            left.is_err() || left.as_ref().is_ok_and(|&n| n == 64 << 20),
+            "pas de fichier partiel : {left:?}"
+        );
+        assert!(work.join("gros.bin").exists());
     }
 }

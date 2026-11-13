@@ -9,6 +9,10 @@ import { size } from "./format";
 const props = defineProps<{ node: TreeNode; current: string; depth: number }>();
 const emit = defineEmits<{ go: [path: string]; drop: [dest: string, e: DragEvent]; openTab: [path: string] }>();
 
+// L'arbre n'est pas virtuel (la liste l'est) : au-delà, un dossier comme WinSxS
+// (33 000 sous-dossiers) ferait des milliers de lignes. La liste les montre.
+const TREE_LIMIT = 500;
+
 const target = ref(false);
 
 function onOver(e: DragEvent) {
@@ -43,6 +47,7 @@ const active = () => props.current.toLowerCase().replace(/\\+$/, "") === props.n
       @dragleave="target = false"
       @drop="onDrop"
       @auxclick="onAux"
+      @mousedown.middle.prevent
     >
       <button class="chevron" :class="{ open: node.open }" :aria-label="node.open ? 'Replier' : 'Déplier'" @click="toggle(node)">
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
@@ -55,7 +60,7 @@ const active = () => props.current.toLowerCase().replace(/\\+$/, "") === props.n
     </div>
     <ul v-if="node.open && node.children?.length">
       <TreeItem
-        v-for="child in node.children"
+        v-for="child in node.children.slice(0, TREE_LIMIT)"
         :key="child.path"
         :node="child"
         :current="current"
@@ -64,6 +69,9 @@ const active = () => props.current.toLowerCase().replace(/\\+$/, "") === props.n
         @drop="(d, e) => emit('drop', d, e)"
         @open-tab="(p) => emit('openTab', p)"
       />
+      <li v-if="node.children.length > TREE_LIMIT" class="more" :style="{ paddingLeft: `${22 + (depth + 1) * 14}px` }">
+        et {{ (node.children.length - TREE_LIMIT).toLocaleString("fr-FR") }} autres : ouvrir le dossier pour les voir
+      </li>
     </ul>
   </li>
 </template>
@@ -144,6 +152,13 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.more {
+  padding: 3px 6px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--muted);
 }
 
 .free {
