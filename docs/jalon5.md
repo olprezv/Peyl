@@ -378,7 +378,8 @@ un lecteur plus lent que l'écrivain. Avec la nouvelle règle : 0 échec sur 80 
 la suite. En usage réel, `watch` attend 1,5 s de calme entre deux lots : un essai perdu
 est déjà rare. Les segments sont lus en entier puis fermés
 (pas de `mmap`, décision du jalon 2) : Windows laisse donc toujours supprimer un segment
-fusionné, même pendant une recherche.
+fusionné, même pendant une recherche. (Jalon 7 : les fichiers restent ouverts, en
+partage avec suppression, ce qui garde cette propriété.)
 
 ---
 
@@ -791,7 +792,8 @@ casse réelle et préfixes de chemins sans casse, curseur de table.
   reconstruction, testée au bit près sur le corpus, a donc cette exception.
 - **Les segments sont lus en entier en mémoire** (choix du jalon 2). La RAM de
   `search` et de `watch` est la taille de l'index sur disque. À mesurer au jalon 7, où
-  une lecture à la demande par blocs pourrait remplacer la lecture complète.
+  une lecture à la demande par blocs pourrait remplacer la lecture complète. **Fait au
+  jalon 7** (`jalon7.md`, section 8) : les postings sont lus à la demande.
 - **La première recherche approchée** après des suppressions décode les listes de
   documents de chaque segment concerné, une fois (table des termes vivants). Les
   fusions réduisent ce coût, puisqu'elles effacent les suppressions.
@@ -801,7 +803,7 @@ casse réelle et préfixes de chemins sans casse, curseur de table.
 - **Un seul dossier indexé par dossier d'index**, comme avant.
 - **Casse** : la conversion « sans casse » utilise `to_lowercase` de Rust, très proche
   mais pas identique à la table de NTFS pour quelques lettres exotiques.
-- **Chemins de plus de 260 caractères** : toujours pas testés (jalon 7).
+- **Chemins de plus de 260 caractères** : toujours pas testés (jalon 7). Testés au jalon 7 (`jalon7.md`, section 10).
 
 ---
 

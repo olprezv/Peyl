@@ -14,11 +14,11 @@ Windows 11, SSD, avec l'antivirus installé actif.
 |---|---|---|---|
 | première indexation, 20 003 fichiers (cache chaud) | 121 s | **39 s** | 3,1× |
 | passe sans changement, 20 003 fichiers | 3,6 s | **0,5 s** | 7× |
-| passe sans changement, doc Rust (65 910 fichiers) | 1,4 s | **0,87 s** | 1,6× |
+| passe sans changement, doc Rust (65 910 fichiers) | non mesuré | **0,9 à 1,4 s** | |
 | pic de mémoire de l'indexation (20 003 fichiers) | 400 Mo | **248 Mo** | −38 % |
 | mémoire après ouverture de l'index (19 226 documents) | 131 Mo | **30 Mo** | 4,4× |
 | mot très fréquent, 9 833 résultats (`cours`) | 3,3 ms | **0,47 ms** | 7× |
-| mot très fréquent, 37 317 résultats (doc Rust, `function`) | 59,8 ms | **2,0 ms** | 30× |
+| mot très fréquent, 37 317 résultats (doc Rust, `function`) | 59,8 ms (tout trier) | **2,0 ms** | 30× |
 | recherche approchée, 198 000 termes (doc Rust) | 20–22 ms | **4–5 ms** | 4,5× |
 | chemins de plus de 260 caractères | watcher en échec si le dossier indexé en a un | tout fonctionne | |
 
@@ -274,8 +274,10 @@ des fichiers qui viennent de changer, peut-être encore ouverts, et garde l'anci
 méthode. Le pire cas restant : un fichier modifié mais encore ouvert, vu « inchangé » au
 démarrage ; le watcher le relira à sa prochaine notification.
 
-**Effet** : passe sans changement **3,6 s → 0,5 s** (20 003 fichiers), **1,4 s → 0,87 s**
-(doc Rust, 65 910 fichiers, où le parcours lui-même domine).
+**Effet** : passe sans changement **3,6 s → 0,5 s** (20 003 fichiers). Sur la doc Rust
+(65 910 fichiers), 0,9 à 1,4 s selon les passages, dominés par le parcours lui-même ; il
+n'y a pas de mesure de départ sur ce corpus (les deux passes mesurées utilisaient déjà la
+liste du dossier).
 
 ---
 
@@ -329,6 +331,11 @@ struct Pool<'scope> {
   sont lus jusqu'au bout (au plus `2 × N`), puis tout se passe comme avant.
 - **`std::thread::scope`** : les threads empruntent les options sans `Arc`, et ne peuvent
   pas survivre à la passe. Une erreur referme le canal, les threads s'arrêtent d'eux-mêmes.
+- **Une panique dans un extracteur** (une bibliothèque de lecture de format, un fichier
+  piégé) tuerait un thread sans rendre de résultat ; la passe attendrait ce résultat pour
+  toujours, et l'application resterait « en cours d'indexation ». L'extraction est donc
+  protégée par `catch_unwind` (`without_panic`) : le fichier est noté illisible, puis
+  ignoré, comme toute autre erreur.
 
 ### 7.3 Combien de threads, et à quelle priorité
 
@@ -529,7 +536,7 @@ l'écran de l'auteur.
 | | première indexation, à froid | 300 à 425 s | limitée par l'antivirus |
 | | passe sans changement | **0,5 s** | 3,6 s au départ |
 | doc Rust, 65 910 fichiers | première indexation | 24 min | à froid, deux fois : antivirus |
-| | passe sans changement | **0,87 s** | 1,4 s au départ |
+| | passe sans changement | **0,9 à 1,4 s** | pas de mesure de départ |
 
 Pic de mémoire de l'indexation : **248 Mo** (synthétique, 400 Mo au départ) et **258 Mo**
 (doc Rust ; 516 Mo avec la lecture complète des segments en mémoire).
@@ -607,6 +614,8 @@ dernière page d'un PDF de 400 pages (le pire cas : tout le document est relu) p
 | `extraction_parallele_identique_a_la_sequentielle` | segments identiques octet pour octet avec 1, 2 et 4 threads, trois budgets mémoire |
 | `ancien_instantane_apres_suppression_de_ses_segments` | un instantané cherche encore après la suppression de ses fichiers par une fusion |
 | `meilleurs_resultats_identiques_au_debut_du_classement` | `search_top(k)` = les k premiers de `search`, pour tous les k |
+| `assert_same_as_fresh` (tests du jalon 5, complétés) | sur l'index disque à plusieurs segments, `search_top(1..3)` = début du classement complet |
+| `sync::panique_d_un_extracteur_devient_un_echec` | une panique d'extracteur devient un fichier illisible |
 | `long_paths::indexation_recherche_extraits_et_mises_a_jour` | chemins de plus de 300 caractères, de bout en bout |
 | `long_paths::watcher_sur_un_dossier_au_chemin_long` | watcher sur un dossier indexé au chemin long (échouait avant le correctif) |
 | `hash::deterministe_et_discriminant`, `crc32::par_morceaux` | FxHash, CRC incrémental |
@@ -615,7 +624,7 @@ dernière page d'un PDF de 400 pages (le pire cas : tout le document est relu) p
 Les tests existants comparaient déjà l'index sur disque à un index reconstruit de zéro
 (mêmes résultats, mêmes scores au bit près) : ils couvrent le cache de mots, la date de
 la liste du dossier, l'extraction parallèle (3 threads par défaut) et le vocabulaire mis à
-plat. **217 tests** au total.
+plat. **218 tests** au total.
 
 ---
 

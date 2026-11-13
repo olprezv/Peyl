@@ -66,7 +66,8 @@ choisir un autre.
    - un **cache par document** retient, pour chaque mot brut déjà vu, le terme qu'il
      donne. Dans un texte, la plupart des mots sont des répétitions : la
      racinisation, l'étape la plus chère, n'est faite qu'une fois par mot distinct.
-     C'est ce qui fait passer le `.log` de 16 s à 3 s.
+     C'est ce qui fait passer le `.log` de 16 s à 3 s. (Jalon 7 : le cache est
+     maintenant partagé par tous les documents du lot, voir `jalon7.md`, section 5.)
 4. **Encodage du segment** (`store/segment.rs`) : l'index en mémoire est traduit en
    un fichier compact (section 4).
 5. **Écriture sûre** (`store/mod.rs`) : segment, puis manifeste, puis ménage
@@ -369,6 +370,9 @@ ni remplacé** tant qu'il est ouvert. Une recherche en cours bloquerait alors le
 remplacement de l'index par l'indexeur, ce qui gênera le jalon 5. On lit donc le
 fichier en entier puis on le ferme : 14 Mo d'index occupent 14 Mo de RAM pendant une
 recherche, ce qui reste raisonnable. On pourra mesurer l'alternative au jalon 7.
+**Jalon 7** : seuls le vocabulaire et la table des documents restent en mémoire ; les
+postings sont lus à la demande dans le fichier, ouvert en partage avec suppression (voir
+`jalon7.md`, section 8).
 
 ### 6.6 Identifiant de terme = rang dans le vocabulaire trié
 

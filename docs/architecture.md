@@ -349,8 +349,11 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
 - **Résistance aux crashs** : segment `.tmp` → `fsync` → renommage, puis `MANIFEST.tmp` →
   `fsync` → renommage par-dessus `MANIFEST`, puis ménage. La lecture ne supprime jamais
   rien : c'est l'écriture suivante qui fait le ménage.
-- **Lecture** : le segment est lu en entier puis fermé, et décodé à la demande. On n'utilise
-  pas `mmap`, qui empêcherait sous Windows de remplacer le fichier pendant une recherche.
+- **Lecture** (jalon 7) : le vocabulaire, les clés sans accents et la table des documents
+  sont lus en mémoire ; les postings restent sur le disque et sont lus terme par terme
+  (lecture positionnée). Le fichier reste ouvert, en partage avec suppression : le ménage
+  peut supprimer un segment qu'une recherche lit encore. Toujours pas de `mmap`, qui
+  empêcherait sous Windows de supprimer le fichier. (Jusqu'au jalon 6 : lu en entier.)
 - **Concurrence entre processus** : si le segment disparaît pendant l'ouverture, on relit
   le manifeste ; « accès refusé » pendant un remplacement provoque un nouvel essai bref.
 - **Jalon 5 (réalisé)** : plusieurs segments par manifeste, documents supprimés notés
@@ -451,10 +454,12 @@ La surface d'attaque est donc surtout la lecture des formats.
 
 **Écarts du jalon 2 :**
 
-8. **Analyse au fil de l'eau** avec un cache par document, au lieu d'une liste complète
+8. **Analyse au fil de l'eau** avec un cache de mots (par document, puis partagé par le
+   lot depuis le jalon 7), au lieu d'une liste complète
    des tokens. Sur un `.log` de 40 Mo, on passe de 16 s et ~700 Mo à 3,5 s et ~240 Mo.
 9. **Un seul fichier par segment** au lieu de quatre (section 6).
-10. **Pas de `mmap`** : lecture complète du segment (section 6).
+10. **Pas de `mmap`** : lecture complète du segment au jalon 2, postings lus à la demande
+    depuis le jalon 7 (section 6).
 11. **Trait `IndexRead`** : les requêtes fonctionnent sur l'index en mémoire comme sur
     l'index disque.
 12. **Commandes** : `index`, `search` et `stats` travaillent sur l'index enregistré, au

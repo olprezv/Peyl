@@ -28,11 +28,14 @@
 //!
 //! # Lecture
 //!
-//! Chaque segment est lu **en entier en mémoire**, puis décodé à la
-//! demande : seule la table des documents est décodée à l'ouverture. On
+//! À l'ouverture d'un segment, tout est vérifié (CRC compris), mais seuls le
+//! vocabulaire, les clés sans accents et la table des documents (décodée)
+//! restent en mémoire. Les postings sont lus terme par terme dans le fichier,
+//! à la demande (jalon 7 ; jusqu'au jalon 6, le segment était lu en entier).
+//! Le fichier reste ouvert, en partage avec suppression : le ménage peut
+//! supprimer un segment fusionné pendant qu'une recherche le lit encore. On
 //! n'utilise pas `mmap` : sous Windows, un fichier projeté en mémoire ne peut
-//! être ni supprimé ni remplacé, ce qui bloquerait le ménage des segments
-//! fusionnés pendant qu'une recherche tourne.
+//! être ni supprimé ni remplacé.
 
 mod crc32;
 pub mod manifest;

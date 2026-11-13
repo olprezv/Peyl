@@ -127,7 +127,7 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
-(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités),
+(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités, mémoire du processus),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de

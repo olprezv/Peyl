@@ -2,7 +2,7 @@
 
 Jalon 7 **terminé et commité** : banc d'essai (`crates/bench`), optimisations de
 l'indexation, de la mémoire et de la recherche, chemins de plus de 260 caractères. Les
-217 tests passent. L'explication et toutes les mesures sont dans `docs/jalon7.md`. Rien
+218 tests passent. L'explication et toutes les mesures sont dans `docs/jalon7.md`. Rien
 n'est en cours. Les sept jalons prévus sont faits.
 
 ## À faire par l'auteur

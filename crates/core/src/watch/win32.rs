@@ -5,7 +5,7 @@
 //! exempté. Chaque bloc `unsafe` porte un commentaire `SAFETY` qui dit
 //! pourquoi l'appel est correct.
 //!
-//! Sept fonctions de `kernel32.dll` suffisent, déclarées ci-dessous avec les
+//! Huit fonctions de `kernel32.dll` suffisent, déclarées ci-dessous avec les
 //! types exacts de la documentation Microsoft (`HANDLE` = pointeur,
 //! `DWORD` = `u32`, `BOOL` = `i32`) :
 //!

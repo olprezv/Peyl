@@ -456,7 +456,7 @@ Version publiée, sur ce laptop, corpus de test (10 documents) :
 | `tauri build --no-bundle` (release) | 4 min 45 la première fois, ~40 s ensuite |
 
 La mémoire de l'index lui-même n'a pas changé : les segments sont lus en entier (limite
-du jalon 5, à revoir au jalon 7).
+du jalon 5, à revoir au jalon 7). Fait au jalon 7 : `jalon7.md`, section 8.
 
 ---
 
