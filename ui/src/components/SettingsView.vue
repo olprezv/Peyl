@@ -12,10 +12,21 @@ const error = ref<string | null>(null);
 const saved = ref(false);
 const confirming = ref(false);
 
+/** Copie de travail, clonée depuis la réponse brute. `structuredClone` refuse
+ * un proxy de Vue (le contenu d'un `ref`) : cloner `view.value.settings`
+ * échouait (DataCloneError), et le formulaire restait vide. */
+function apply(fresh: SettingsView) {
+  view.value = fresh;
+  draft.value = structuredClone(fresh.settings);
+  excludes.value = fresh.settings.excludes.join("\n");
+}
+
 async function load() {
-  view.value = await api.getSettings();
-  draft.value = structuredClone(view.value.settings);
-  excludes.value = view.value.settings.excludes.join("\n");
+  try {
+    apply(await api.getSettings());
+  } catch (e) {
+    error.value = `réglages illisibles : ${String(e)}`;
+  }
 }
 
 onMounted(load);
@@ -50,8 +61,7 @@ async function save(confirmed = false) {
       .filter((l) => l.length > 0),
   };
   try {
-    view.value = await api.saveSettings(settings);
-    draft.value = structuredClone(view.value.settings);
+    apply(await api.saveSettings(settings));
     saved.value = true;
   } catch (e) {
     error.value = String(e);
@@ -73,6 +83,8 @@ function onKey(e: KeyboardEvent) {
       <button class="back" @click="emit('back')">Retour à la recherche</button>
       <h1>Réglages</h1>
     </header>
+
+    <p v-if="!(draft && view) && error" class="error load-error" role="alert">{{ error }}</p>
 
     <form v-if="draft && view" class="form" @submit.prevent="save()">
       <p v-if="view.warning" class="warning">{{ view.warning }}</p>
@@ -318,5 +330,8 @@ code {
   font-size: var(--t-small);
   color: var(--muted);
   word-break: break-all;
+}
+.load-error {
+  margin: 18px 20px;
 }
 </style>

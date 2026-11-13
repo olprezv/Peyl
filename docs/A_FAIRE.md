@@ -9,6 +9,13 @@ passent (deux de plus, lancés à la main). Explications : `docs/jalon10.md`,
 `docs/jalon11.md`. Rien n'est en cours. **Tout le visuel reste à essayer** : c'est le
 prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »).
 
+## Prochaine session (demandé par l'auteur le 2026-11-13)
+- **Retravailler l'explorateur de fichiers en général** : premier essai réel de l'auteur,
+  « il va falloir refaire beaucoup de travail sur l'explorateur ». Commencer par lui
+  demander ce qui ne va pas (ergonomie, apparence, bugs), avec des captures s'il en a.
+- Corrigé juste avant : les réglages s'affichaient vides (bug présent depuis le jalon 6,
+  `structuredClone` sur un proxy de Vue). Installeur reconstruit avec la correction.
+
 ## À faire par l'auteur
 - **Installer l'application** : `docs/jalon12.md`, section 5 (choisir
   `D:\Programs\IndexFiles` sur la page du dossier ; SmartScreen peut prévenir : installeur
