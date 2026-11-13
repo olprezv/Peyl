@@ -1,9 +1,9 @@
 # Architecture
 
-Statut : **jalons 1 à 10 réalisés**. L'application (jalon 6) est expliquée dans
+Statut : **jalons 1 à 11 réalisés**. L'application (jalon 6) est expliquée dans
 [`jalon6.md`](jalon6.md), les mesures et optimisations dans [`jalon7.md`](jalon7.md),
 [`jalon8.md`](jalon8.md) et [`jalon9.md`](jalon9.md), l'explorateur de fichiers dans
-[`jalon10.md`](jalon10.md). Les sections 1 à 6 décrivent le code tel qu'il est,
+[`jalon10.md`](jalon10.md), sa deuxième passe dans [`jalon11.md`](jalon11.md). Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
 segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
@@ -21,6 +21,10 @@ IndexFiles/
 │   │       ├── lib.rs          build_index : parcours + extraction + indexation
 │   │       ├── browse.rs       explorateur : listing, tri naturel, renommage, Corbeille,
 │   │       │                   lecteurs, état d'index des fichiers (jalon 10)
+│   │       ├── transfer.rs     copier, déplacer sans écraser ni perdre (jalon 11)
+│   │       ├── icons.rs        icônes et noms de types de Windows (jalon 11)
+│   │       ├── png.rs          encodeur PNG écrit de zéro (jalon 11)
+│   │       ├── launch.rs       ouvrir à la bonne page ou ligne (jalon 11)
 │   │       ├── location.rs     Location, LocationMap (position → page/ligne)
 │   │       ├── hash.rs         FxHash écrit de zéro, pour les tables de l'analyse (jalon 7)
 │   │       ├── extract/        lecture des formats → texte + localisation
@@ -49,6 +53,7 @@ IndexFiles/
 │   │       │   ├── rank.rs        classement BM25 et localisation (jalon 3)
 │   │       │   ├── fuzzy.rs       automate de Levenshtein sur le vocabulaire (jalon 3)
 │   │       │   ├── names.rs       recherche par nom de fichier (jalon 10)
+│   │       │   ├── filter.rs      filtres type: et modifié: (jalon 11)
 │   │       │   └── mod.rs         search(), search_top_in() (dossier, jalon 10), highlights()
 │   │       ├── snippet.rs      extraits : relire, redécouper, surligner (jalon 6)
 │   │       ├── store/          ÉCRIT DE ZÉRO (jalon 2)
@@ -66,7 +71,7 @@ IndexFiles/
 │   │       │                   extraction (jalon 7) et analyse (jalon 8) en parallèle
 │   │       ├── watch/          surveillance des dossiers (jalon 5)
 │   │       │   ├── mod.rs      watcher, regroupement des rafales, boucle watch::run
-│   │       │   └── win32.rs    FFI kernel32/shell32 écrite à la main (seul code unsafe)
+│   │       │   └── win32.rs    FFI Windows écrite à la main (seul code unsafe)
 │   │       └── walk.rs         parcours des dossiers, exclusions, casse réelle
 │   │   └── tests/              intégration : corpus, Snowball, robustesse, stockage,
 │   │                           incrémental et watcher (jalon 5)
@@ -74,7 +79,8 @@ IndexFiles/
 │   ├── bench/ (indexfiles-bench : corpus synthétique, mesures, jalon 7)
 │   └── app/   (indexfiles-app, application Tauri, jalon 6)
 │       ├── src/engine.rs       moteur sans Tauri : écrivain, lecture seule, extraits
-│       ├── src/explorer.rs     explorateur sans Tauri : listing, aperçu, surveillance (jalon 10)
+│       ├── src/explorer.rs     explorateur sans Tauri : listing, aperçu, surveillance (jalon 10),
+│       │                       icônes, arbre, file de transferts (jalon 11)
 │       ├── src/settings.rs     réglages JSON
 │       ├── src/shell.rs        ouvrir, montrer dans l'Explorateur
 │       ├── src/main.rs         fenêtres (recherche, explorateur), raccourci, notification, commandes
@@ -412,8 +418,10 @@ Le moteur lit **tous** les fichiers de l'utilisateur, y compris des fichiers té
 La surface d'attaque est donc surtout la lecture des formats.
 
 - **Code du moteur** : aucun `unsafe`, sauf dans `watch/win32.rs` (jalon 5) : les appels à
-  `kernel32`, `shell32` et `ole32` (watcher, priorités, mémoire ; lecteurs, dossiers connus
-  et Corbeille au jalon 10), chacun avec un commentaire `SAFETY`. La crate est
+  `kernel32`, `shell32`, `ole32`, `user32`, `gdi32` et `shlwapi` (watcher, priorités,
+  mémoire ; lecteurs, dossiers connus et Corbeille au jalon 10 ; copie, déplacement,
+  icônes, dates locales, programme associé au jalon 11), chacun avec un commentaire
+  `SAFETY`. La crate est
   compilée avec `#![deny(unsafe_code)]`, qui l'interdit partout ailleurs. Les découpes de chaînes passent par des indices de
   caractères, jamais par des indices d'octets arbitraires, car une découpe au milieu
   d'un caractère UTF-8 fait paniquer. Tests de propriété : le tokenizer et les stemmers
@@ -549,6 +557,13 @@ La surface d'attaque est donc surtout la lecture des formats.
     dossier, Corbeille avec refus préalable et `FOF_WANTNUKEWARNING`). Logique dans le cœur
     (`browse`), recherche limitée au dossier avant le classement, recherche par nom sans
     index de plus, surveillance d'un seul dossier. Format sur disque inchangé.
+35. **Jalon 11** ([`jalon11.md`](jalon11.md)) : copier et déplacer par `CopyFileExW` et
+    `MoveFileExW` sans remplacement (le système refuse d'écraser), déplacement entre
+    volumes qui ne retire que les fichiers copiés et inchangés ; file de transferts unique,
+    arrêtée proprement à la fermeture. Filtres `type:` et `modifié:` (heure locale) retirés
+    avant l'analyse syntaxique, appliqués avant le classement. Ouverture à la bonne page
+    selon le programme associé. Icônes de Windows, encodeur PNG écrit de zéro. Onglets,
+    arbre, presse-papiers interne, glisser-déposer HTML. Format sur disque inchangé.
 
 ## 10. Environnement de développement
 

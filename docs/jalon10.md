@@ -131,8 +131,8 @@ d'abord que la cible n'existe pas. Exception : un changement de **casse seule**
 Limite assumée : entre la vérification et le renommage, un autre programme pourrait créer
 le même nom (une fenêtre de quelques microsecondes). Un renommage vraiment atomique sans
 remplacement existe (`MoveFileExW` sans le drapeau), mais demanderait une fonction de plus
-en FFI ; le cas est noté (section 13).
-
+en FFI ; le cas est noté (section 13). **Corrigé au jalon 11** : le renommage passe
+maintenant par `MoveFileExW` sans remplacement (`docs/jalon11.md`, section 3.3).
 ### 3.5 Nouveau dossier : `create_dir`, `unique_name`
 
 `std::fs::create_dir` échoue si le nom existe déjà : la création est atomique, rien à
@@ -493,8 +493,8 @@ dossier (navigation, changement de tri, F5).
   Corbeille désactivée. Elle n'a pas de fenêtre parente et pourrait s'ouvrir derrière
   l'explorateur.
 - **Course du renommage** (section 3.4) : un fichier créé par un autre programme entre la
-  vérification et le renommage serait écrasé. `MoveFileExW` sans
-  `MOVEFILE_REPLACE_EXISTING` fermerait cette fenêtre.
+  vérification et le renommage serait écrasé. **Corrigé au jalon 11** (`MoveFileExW` sans
+  `MOVEFILE_REPLACE_EXISTING`).
 - **Fenêtre de démarrage de la surveillance** (section 6).
 - **Corbeille désactivée ou élément trop gros sur un disque fixe** : la seule protection
   est alors `FOF_WANTNUKEWARNING`, dont le comportement vient de la documentation de

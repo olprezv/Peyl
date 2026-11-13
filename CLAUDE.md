@@ -55,8 +55,12 @@ est écrit de zéro.
     fichier, recherche dans le dossier affiché (nom et contenu), opérations sûres
     (renommer sans écraser, nouveau dossier, Corbeille, jamais de suppression définitive).
     **✔ terminé** (explication et mesures : `docs/jalon10.md`)
-   - La suite (pistes de `docs/jalon10.md` section 16) ne démarre que sur demande
-     explicite.
+11. Explorateur, deuxième passe : copier/couper/coller et glisser-déposer (jamais
+    d'écrasement, déplacement entre volumes sans perte), onglets, arbre, icônes de
+    Windows, filtres `type:` et `modifié:`, ouverture à la bonne page ou ligne.
+    **✔ terminé** (explication : `docs/jalon11.md`)
+   - La suite (pistes de `docs/jalon11.md` section 11, dont plusieurs dossiers indexés)
+     ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -94,6 +98,7 @@ cargo clippy --workspace --all-targets
 cargo run -q -p indexfiles-cli -- index <dossier> [--full] [--ocr [--tesseract EXE]] [--threads N] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- watch <dossier> [--ocr [--tesseract EXE]] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
+# requête : mots, "phrase", -exclu, OR, mot~, type:pdf, -type:md, modifié:2025-09, modifié:7j
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
 
@@ -143,8 +148,9 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
-(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI : watcher, priorités, mémoire du processus ;
-lecteurs, dossiers connus, Corbeille au jalon 10),
+(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32 et
+shlwapi : watcher, priorités, mémoire ; lecteurs, dossiers connus, Corbeille au jalon 10 ;
+copie, déplacement, dates locales, icônes, programme associé au jalon 11),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de

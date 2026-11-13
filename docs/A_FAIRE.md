@@ -1,15 +1,16 @@
 # À faire à la reprise (état au 2026-11-13, fin de journée)
 
-Jalon 10 **terminé et commité** : l'explorateur de fichiers. Une deuxième fenêtre parcourt
-tous les lecteurs, montre l'état d'index de chaque fichier, cherche dans le dossier affiché
-(par le nom et par le contenu), renomme sans écraser, crée des dossiers et envoie à la
-Corbeille (jamais de suppression définitive). Les 249 tests passent (un de plus, lancé à la
-main, utilise la vraie Corbeille). Explication et mesures : `docs/jalon10.md`. Rien n'est en
-cours.
+Jalons 10 et 11 **terminés et commités** : l'explorateur de fichiers, puis sa deuxième passe
+(copier/couper/coller et glisser-déposer sans jamais écraser, onglets, arbre, icônes de
+Windows, filtres `type:` et `modifié:`, ouverture à la bonne page ou ligne). Les 269 tests
+passent (deux de plus, lancés à la main). Explications : `docs/jalon10.md`,
+`docs/jalon11.md`. Rien n'est en cours. **Tout le visuel reste à essayer** : c'est le
+prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »).
 
 ## À faire par l'auteur
-- **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon10.md`, sections 13
-  et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
+- **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
+  sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
+  bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
   `indexfiles-app --explorer <dossier>`. À regarder : liste virtuelle, menu contextuel,
   renommage (F2), confirmation de la Corbeille (Suppr), « Copier le chemin » (Ctrl+Maj+C,
   non essayé dans WebView2).
@@ -27,10 +28,11 @@ cours.
   soi-même.
 - Ouvrir depuis l'application un fichier au chemin de plus de 260 caractères (non vérifié :
   `explorer.exe` a ses propres limites).
-- Dire quels lecteurs PDF et éditeurs tu utilises, si tu veux l'ouverture « à la bonne
-  page ou ligne ».
 
 ## Questions réglées
+- Jalon 11 : copier/coller, bonne page, filtres, onglets et arbre, icônes ; pas plusieurs
+  dossiers indexés. Programmes de « bonne page » détectés seuls (PDF : Chrome, `.md` : VS
+  Code sur ce portable). Conflits : jamais d'écrasement, `x (2)`. Format inchangé.
 - Jalon 10 : opérations sûres seulement (renommer, nouveau dossier, Corbeille ; pas de
   copier/coller) ; tous les lecteurs ; deuxième fenêtre. Format sur disque inchangé.
 - OCR désactivé par défaut : gardé. Watcher : FFI `kernel32` à la main.
@@ -45,9 +47,9 @@ cours.
   sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
-- Jalon 11 possible : `docs/jalon10.md`, section 16 (copier/coller et déplacer, ouvrir à
-  la bonne page, filtres `type:` et `modifié:`, onglets, icônes de Windows, plusieurs
-  dossiers indexés).
+- Jalon 12 possible : `docs/jalon11.md`, section 11 (plusieurs dossiers indexés,
+  presse-papiers de Windows, miniatures, transferts visibles après réouverture, filtres
+  `taille:` et `dans:`).
 - Pistes de performance restantes : `docs/jalon9.md`, section 8 (analyse hors découpage,
   extraction des PDF, taille/date sur le thread appelant, phrases à mots fréquents).
 - **Refaire les mesures sur une machine au repos** : les jalons 8 et 9 ont été mesurés sur
@@ -56,12 +58,15 @@ cours.
   au jalon 9) : `docs/jalon9.md`, section 8.
 
 ## Pistes notées (plus tard)
+- Jalon 11 (voir `jalon11.md`, section 8) : presse-papiers interne (pas `CF_HDROP`) ;
+  tri « Type » par extension ; transferts invisibles après réouverture de la fenêtre ;
+  arbre limité à 500 enfants affichés.
 - Jalon 10 :
-  - renommage : petite course entre la vérification et `rename` (`MoveFileExW` sans
-    remplacement la fermerait) ;
+  - renommage : course **corrigée au jalon 11** (`MoveFileExW` sans remplacement) ;
   - boîte « supprimer définitivement ? » de Windows sans fenêtre parente : peut s'ouvrir
     derrière l'explorateur ;
-  - taille de la fenêtre de l'explorateur non retenue ; icônes de Windows absentes.
+  - taille de la fenêtre de l'explorateur non retenue (icônes de Windows : faites au
+    jalon 11).
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
 - Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?) ; OCR des
   images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ; images à

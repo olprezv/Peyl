@@ -34,6 +34,7 @@
 //! | `CoInitializeEx`, `CoUninitialize` | `ole32` : COM, exigé par la précédente      |
 //! | `GetIconInfo`, `DestroyIcon`, `GetDC`, `ReleaseDC` | `user32` : lire l'icône (jalon 11) |
 //! | `GetObjectW`, `GetDIBits`, `DeleteObject` | `gdi32` : ses pixels (jalon 11)      |
+//! | `AssocQueryStringW`      | `shlwapi` : le programme qui ouvre un type (jalon 11) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
