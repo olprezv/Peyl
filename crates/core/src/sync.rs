@@ -42,6 +42,11 @@
 //! pas été parcouru n'a pas été vu : rien n'est supprimé, et ce qui a été lu
 //! est validé ([`SyncReport::interrupted`]). En reconstruction complète, rien
 //! n'est validé : l'ancien index reste entier.
+//!
+//! Les fichiers déjà envoyés aux threads d'extraction mais pas encore commencés
+//! ne sont pas lus (jalon 9 : la file en compte jusqu'à 64 par thread) : ils
+//! reviennent « non lus », et leur version indexée, s'il y en a une, est gardée.
+//! Seuls les fichiers en cours de lecture (un par thread) vont jusqu'au bout.
 
 use std::collections::HashSet;
 use std::fs;
@@ -270,8 +275,8 @@ pub fn sync_paths(
                 }
             }
         }
-        // Les fichiers déjà envoyés sont lus jusqu'au bout, même après une
-        // interruption : ils font partie de ce qui a été vu.
+        // Les fichiers déjà envoyés reviennent tous : lus s'ils l'étaient déjà,
+        // sinon rendus « non lus » après une interruption (jalon 9).
         pipeline.finish(&mut pass)
     })?;
     if pass.report.interrupted {
@@ -330,6 +335,8 @@ struct Done {
     analyzed_in: Duration,
     /// Temps passé par le thread à attendre ce fichier.
     idle: Duration,
+    /// Pas lu : la passe a été interrompue avant que le thread le commence.
+    skipped: bool,
 }
 
 /// Ce qu'un fichier lisible a donné.
@@ -370,6 +377,19 @@ fn extract_job(job: Job, extract_options: &ExtractOptions<'_>, analyzer: &mut An
         took,
         analyzed_in: start.elapsed(),
         idle: Duration::ZERO,
+        skipped: false,
+    }
+}
+
+/// Un fichier envoyé mais pas lu : la passe a été interrompue (jalon 9).
+fn skipped_job(job: Job) -> Done {
+    Done {
+        job,
+        result: Err(ExtractError::Unsupported),
+        took: Duration::ZERO,
+        analyzed_in: Duration::ZERO,
+        idle: Duration::ZERO,
+        skipped: true,
     }
 }
 
@@ -385,8 +405,9 @@ fn without_panic<T>(work: impl FnOnce() -> Result<T, ExtractError>) -> Result<T,
 /// Les résultats sont traités dans l'ordre : un gros fichier en tête de file
 // retient tous ceux qui le suivent, et les autres threads, une fois ces places
 /// remplies, attendent sans rien faire. 2 par thread au jalon 7, 8 au jalon 8 ;
-/// 64 depuis le jalon 9 (le thread appelant n'attendait plus que 0,05 s au lieu de
-/// 11 s). La mémoire reste bornée par la taille cumulée (`max_bytes`).
+/// 64 depuis le jalon 9 (inactivité des threads divisée par deux, passe 17 %
+/// plus courte). La mémoire reste bornée par la taille cumulée (`max_bytes`),
+/// et une interruption ne lit pas les fichiers encore en file (voir `skipped`).
 const IN_FLIGHT_PER_THREAD: usize = 64;
 
 /// L'extraction et l'analyse des fichiers, sur le thread appelant ou en
@@ -447,6 +468,7 @@ impl<'scope> Pipeline<'scope> {
             .map(|_| {
                 let jobs = jobs_rx.clone();
                 let (max_bytes, background) = (options.max_file_bytes, options.background);
+                let cancel = options.cancel.clone();
                 let done = done_tx.clone();
                 scope.spawn(move || {
                     if background {
@@ -462,8 +484,15 @@ impl<'scope> Pipeline<'scope> {
                         };
                         let Ok(job) = job else { return };
                         let idle = waiting.elapsed();
-                        let options = ExtractOptions { max_bytes, ocr: None };
-                        let mut result = extract_job(job, &options, &mut analyzer);
+                        let cancelled = cancel
+                            .as_ref()
+                            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+                        let mut result = if cancelled {
+                            skipped_job(job)
+                        } else {
+                            let options = ExtractOptions { max_bytes, ocr: None };
+                            extract_job(job, &options, &mut analyzer)
+                        };
                         result.idle = idle;
                         if done.send(result).is_err() {
                             return;
@@ -648,7 +677,14 @@ impl Pass<'_> {
             took,
             analyzed_in,
             idle,
+            skipped,
         } = done;
+        if skipped {
+            // Pas lu : comme un fichier que l'on n'aurait pas encore atteint, mais
+            // déjà vu (rien n'est supprimé, l'ancienne version reste).
+            self.report.interrupted = true;
+            return Ok(());
+        }
         let Job {
             path,
             stamp,

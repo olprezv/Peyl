@@ -886,3 +886,49 @@ fn ancien_instantane_apres_suppression_de_ses_segments() {
     assert_eq!(search(&*new, "quasimodo").unwrap().hits.len(), 1);
     assert_same_as_fresh(&*new, &work, "après la fusion");
 }
+
+/// Interruption **pendant** une passe à plusieurs threads (jalon 9) : les
+/// fichiers déjà envoyés aux threads mais pas commencés reviennent « non
+/// lus ». Quel que soit le moment exact de l'interruption : la passe se dit
+/// interrompue, rien n'est supprimé, ce qui est indexé correspond au disque, et
+/// la passe suivante termine le travail.
+#[test]
+fn interruption_pendant_une_passe_a_plusieurs_threads() {
+    let (work, dir) = workspace("interruption-threads");
+    let many = work.join("beaucoup");
+    fs::create_dir_all(&many).unwrap();
+    for i in 0..600 {
+        let text = format!("note {i} : transformée de Fourier, série {i}\n").repeat(40);
+        fs::write(many.join(format!("note{i:04}.txt")), text).unwrap();
+    }
+    let index = Index::open(&dir, &work, false).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let options = BuildOptions {
+        cancel: Some(cancel.clone()),
+        threads: 3,
+        ..BuildOptions::default()
+    };
+    let flag = cancel.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let report = sync(&index, &work, &options).unwrap();
+    stopper.join().unwrap();
+    assert_eq!(report.removed, 0);
+    if report.interrupted {
+        // Ce qui est indexé existe, avec le bon contenu.
+        let snapshot = index.snapshot();
+        for doc in snapshot.docs() {
+            assert!(doc.path.is_file(), "{}", doc.path.display());
+        }
+        assert!(snapshot.doc_count() as usize <= 600 + 20);
+    }
+    let report = sync(&index, &work, &BuildOptions::default()).unwrap();
+    assert!(!report.interrupted);
+    assert_same_as_fresh(
+        &*index.snapshot(),
+        &work,
+        "après interruption à plusieurs threads",
+    );
+}
