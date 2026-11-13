@@ -20,7 +20,7 @@ conditions le même jour. La machine était plus chargée qu'au jalon 7 : certai
 | indexation, 20 003 fichiers, **3 threads** (à chaud) | 26 à 37 s | **18 à 22 s** |
 | indexation, 20 003 fichiers, **1 thread** (à chaud) | 37 à 49 s | 38 à 48 s (inchangé) |
 | pic de mémoire de l'indexation, 1 thread | 250 Mo | **220 Mo** |
-| pic de mémoire de l'indexation, 3 threads | 250 à 259 Mo | 257 à 268 Mo (aucun gain, voir 2.4) |
+| pic de mémoire de l'indexation, 3 threads | 250 à 259 Mo | 257 à 268 Mo (légère hausse, voir 2.4) |
 | ouverture de l'index synthétique (101,7 Mo) | 267 ms | **97 ms** |
 | ouverture de l'index de la doc Rust (167,7 Mo) | 430 ms | **145 ms** |
 | négation seule `-cours` (9 393 résultats) | 2,3 à 2,5 ms | **0,2 ms** |
@@ -79,9 +79,13 @@ pub struct AnalyzedDoc {
     key_terms: Vec<u32>,        // clés sans accents : (terme i, clé),
     keys: String,               //   une par forme écrite distincte
     key_ends: Vec<u32>,
+    analyzer: u64,              // numéro de l'analyseur (un nouveau à chaque remise à zéro)
+    term_refs: Vec<u32>,        // numéro du terme i chez l'analyseur
+    form_refs: Vec<u32>,        // numéro de chaque forme chez l'analyseur
 }
 
 pub struct Analyzer {                                   // un par thread
+    id: u64,                                            // numéro unique (compteur global)
     words: [FxHashMap<Box<str>, Option<u32>>; 2],       // token brut → forme, par langue
     forms: Vec<Form>,                                   // forme → (terme, clé sans accents)
     term_ids: FxHashMap<Box<str>, u32>,                 // terme → numéro propre à l'analyseur
@@ -105,9 +109,21 @@ pub struct Analyzer {                                   // un par thread
   formes écrites (`form_seen`), qui décident quelles clés sans accents envoyer.
 - **Les termes voyagent en texte**, bout à bout dans une seule `String` : une allocation
   par document, pas une par terme.
-- **`InMemoryIndex::add_analyzed`**, sur le thread appelant, ne fait plus qu'**une
-  recherche dans le vocabulaire par terme distinct du document** (au lieu d'une par
-  token), puis range les listes de positions déjà prêtes.
+- **`InMemoryIndex::add_analyzed`**, sur le thread appelant, trouve l'identifiant de
+  chaque **terme distinct** du document (et non plus de chaque token), puis range les
+  listes de positions déjà prêtes. Pour éviter même ce hachage de texte, le lot garde,
+  par analyseur, une table `Link` :
+
+  ```rust
+  struct Link { terms: Vec<TermId>, forms: Vec<bool> }   // dans InMemoryIndex : links: FxHashMap<u64, Link>
+  ```
+
+  `terms[r]` est l'identifiant dans le lot du terme `r` de l'analyseur (ou « inconnu »),
+  `forms[f]` dit si la clé sans accents de la forme `f` est déjà enregistrée. Un terme déjà
+  vu coûte un accès à un tableau. Ce n'est qu'un raccourci : un nouveau lot ou un analyseur
+  remis à zéro (nouveau numéro) repart d'une table vide, et le texte du terme reste
+  envoyé pour ce cas. Ces tables (quelques octets par terme) ne comptent pas dans
+  l'estimation de la mémoire, qui ne doit dépendre que des documents (2.3).
 - **Le cache de l'analyseur est borné** (16 Mo estimés, `CACHE_BYTES`) et vidé entre deux
   documents s'il dépasse. Il n'est pas compté dans le budget du lot (voir 2.3). Le vider
   ne change pas le résultat, seulement le temps.
@@ -165,8 +181,9 @@ seulement répartie.
   gros fichier (un polycopié de 400 pages, un journal de 3 Mo) retient tous ceux qui le
   suivent. Avec 2 fichiers en cours par thread (jalon 7), les threads attendaient derrière
   lui : avec 3 threads, le thread appelant attendait 13 s, et les threads eux-mêmes
-  n'étaient occupés qu'à moitié. Avec 8 par thread (`IN_FLIGHT_PER_THREAD`), l'attente
-  tombe à 6 à 7 s et la passe passe de 26 s à 18 à 22 s. La borne en octets (la moitié du
+  n'étaient occupés qu'à moitié. On est passé à 8 par thread (`IN_FLIGHT_PER_THREAD`),
+  dans la même version que `Link` : avec les deux, l'attente tombe à 6 à 7 s et la passe
+  de 26 s à 18 à 22 s. La part de chacun dans ce gain n'a pas été mesurée séparément. La borne en octets (la moitié du
   budget mémoire) ne change pas : la mémoire en attente reste bornée.
 - **Essai écarté : un cache plus petit.** Avec 8 Mo de cache par analyseur au lieu de 16,
   et un quart du budget pour les fichiers en attente, le pic à 3 threads baissait (236 à
@@ -174,8 +191,9 @@ seulement répartie.
   l'attente doublait. On a gardé 16 Mo et la moitié du budget.
 
 **Le pic à 3 threads n'a pas baissé.** La fusion au fil de l'eau (section 5) gagne ~57 Mo,
-mais trois caches d'analyse (jusqu'à 16 Mo chacun) et une file plus profonde les
-reprennent. À 1 thread, le cas du portable modeste, le pic baisse bien de 250 à 220 Mo.
+mais il était déjà de 257 Mo avec 2 fichiers par thread, avant la file plus profonde :
+les trois caches d'analyse (jusqu'à 16 Mo chacun) suffisent à l'expliquer, et l'essai à
+8 Mo le confirme. C'est même une légère hausse par rapport au jalon 7 (250 à 259 Mo). À 1 thread, le cas du portable modeste, le pic baisse bien de 250 à 220 Mo.
 
 **Le résultat est le même.** Le test des segments identiques avec 1, 2 et 4 threads
 passe. Comme le cache de mots ne compte plus dans le budget du lot, les lots ne sont plus
@@ -220,8 +238,8 @@ path_ranks: OnceLock<Vec<u32>>,
   exactement les mêmes résultats, dans le même ordre, que l'index en mémoire (sans), pour
   plusieurs requêtes et plusieurs `limit`.
 
-Coût : la première recherche à plus de 1 000 résultats d'un instantané paie le tri (le prix
-d'une négation seule d'avant, une fois). Après une validation du watcher, le nouvel
+Coût : la première recherche à plus de 1 000 résultats d'un instantané paie le tri de tous les
+chemins, une fois (mesures en 3.3). Après une validation du watcher, le nouvel
 instantané le refait.
 
 ### 3.3 Effet
@@ -237,8 +255,9 @@ alternés de chaque binaire :
 | doc Rust | `struct OR enum`, tous triés | 33 469 | 84 à 92 ms | **9,6 à 10,3 ms** |
 
 Les autres requêtes ne bougent pas (moins de 1 000 résultats, ou peu d'égalités). La
-première recherche qui calcule les rangs coûte, une fois, environ ce que coûtait
-`-iterator` avant (19 ms sur la doc Rust).
+première recherche qui calcule les rangs les paie une fois par instantané : **6 à 7 ms**
+sur l'index synthétique, **31 ms** sur la doc Rust (mesuré à part par le banc, ligne
+« rang des chemins »).
 
 ---
 
@@ -376,9 +395,12 @@ Les chiffres du jalon 6 et la première colonne du jalon 7 viennent de `jalon7.m
 extraits et la recherche approchée n'ont pas changé : les tableaux de `jalon7.md`,
 sections 11.2 à 11.4, restent valables.
 
-**Non remesuré** : l'indexation de la doc Rust (66 000 fichiers HTML). Elle prenait 24 min
-à froid, limitée par l'antivirus (`jalon7.md`, section 3) ; l'analyse parallèle n'y change
-rien tant que la lecture des fichiers domine.
+**Non mesuré** : l'indexation de la doc Rust (66 000 fichiers HTML, 198 000 termes). Au
+jalon 7, elle prenait 24 min à froid, limitée par l'antivirus (`jalon7.md`, section 3),
+avec un pic de 258 Mo et 28 à 44 s d'analyse. La mesure du jalon 8 a été lancée, puis
+arrêtée parce que la machine manquait de mémoire (d'autres programmes en usage). C'est
+pourtant le corpus où le cache de l'analyseur (16 Mo) sera le plus souvent vidé, à cause
+de la taille du vocabulaire : son effet sur l'analyse et sur le pic reste à mesurer.
 
 ---
 
@@ -386,7 +408,7 @@ rien tant que la lecture des fichiers domine.
 
 | point | constat | piste |
 |---|---|---|
-| pic de mémoire à 3 threads | 257 à 268 Mo : les caches d'analyse (jusqu'à 3 × 16 Mo) reprennent ce que la fusion a gagné | un cache commun en lecture seule, figé après les premiers documents, plus un petit cache par thread ; ou compter les caches dans le budget |
+| pic de mémoire à 3 threads | 257 à 268 Mo : les caches d'analyse (jusqu'à 3 × 16 Mo) reprennent ce que la fusion a gagné | un cache commun en lecture seule, figé après les premiers documents, plus un petit cache par thread |
 | attente du thread appelant | 6 à 7 s sur 20 : les résultats sont traités dans l'ordre, et un gros fichier retient la file | mettre de côté les gros fichiers, ou découper un gros PDF en pages analysées par plusieurs threads |
 | taille/date sur le thread appelant | ~2 s de `fs::metadata` (fichiers nouveaux ou modifiés) | la faire dans les threads, avec l'extraction |
 | première recherche à plus de 1 000 résultats | calcule les rangs des chemins (19 ms sur la doc Rust), une fois par instantané | les calculer en arrière-plan après l'ouverture, dans l'application |
@@ -405,13 +427,14 @@ rien tant que la lecture des fichiers domine.
 | `analyzed::meme_resultat_avec_ou_sans_cache` | un analyseur qui a déjà servi (deux langues), ou vidé, donne le même résultat qu'un neuf |
 | `query::rang_des_chemins_meme_ordre_que_les_chemins` | 3 000 documents : l'index disque (rangs) classe comme l'index en mémoire (chemins), pour plusieurs `limit` |
 | `crc32::identique_a_la_version_octet_par_octet` | slicing-by-16 = version à une table, toutes longueurs, alignements et découpages |
+| `analyzed::meme_segment_quels_que_soient_les_analyseurs` | un analyseur neuf par document, un seul, ou deux en alternance dont un remis à zéro : même segment, même estimation de la mémoire (vérifie la table `Link`) |
 | `segment::ecrit_au_fil_de_l_eau_identique_a_la_memoire` | segment écrit dans un fichier au fil de l'eau = segment encodé en mémoire |
 
 Les tests existants couvrent le reste : `extraction_parallele_identique_a_la_sequentielle`
 (segments identiques octet pour octet avec 1, 2 et 4 threads, donc avec l'analyse
 parallèle), les comparaisons de l'index sur disque à un index reconstruit de zéro
 (jalon 5), et les tests de corruption (chaque octet abîmé est détecté, avec le nouveau
-CRC). **223 tests** au total (218 au jalon 7).
+CRC). **224 tests** au total (218 au jalon 7).
 
 ---
 
@@ -429,7 +452,9 @@ target\release\indexfiles-bench search --index-dir target\bench\idx-rust --suite
 target\release\indexfiles-bench compact --index-dir target\bench\idx-synth
 ```
 
-Le tableau de `index` a une colonne de plus, **ajout au lot** : le temps du thread appelant
+Le résumé de `search` a une ligne de plus, **rang des chemins** (premier calcul), et sa
+colonne « sélection+tri » mesure l'étape de classement du moteur (`query::best`), et non
+plus une copie de celle du jalon 7. Le tableau de `index` a une colonne de plus, **ajout au lot** : le temps du thread appelant
 pour ranger les documents analysés. **Analyse** est maintenant, comme **lecture+extraction**,
 la somme des temps des threads.
 

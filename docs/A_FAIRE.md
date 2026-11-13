@@ -2,7 +2,7 @@
 
 Jalon 8 **terminé et commité** : analyse dans les threads d'extraction, rang des chemins
 pour les égalités de score, CRC en slicing-by-16 (ouverture 2,8 fois plus rapide), postings
-écrits au fil de l'eau. Les 223 tests passent. L'explication et les mesures sont dans
+écrits au fil de l'eau. Les 224 tests passent. L'explication et les mesures sont dans
 `docs/jalon8.md` (le jalon 7 dans `docs/jalon7.md`). Rien n'est en cours.
 
 ## À faire par l'auteur
@@ -36,6 +36,8 @@ pour les égalités de score, CRC en slicing-by-16 (ouverture 2,8 fois plus rapi
 - Pistes de performance restantes : `docs/jalon8.md`, section 7 (pic de mémoire à 3
   threads dû aux caches d'analyse, file bloquée par un gros fichier, taille/date sur le
   thread appelant, rangs des chemins calculés en arrière-plan).
+- Mesurer l'indexation de la doc Rust avec le jalon 8 (arrêtée faute de mémoire) :
+  `docs/jalon8.md`, section 6.
 
 ## Pistes notées (plus tard)
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.

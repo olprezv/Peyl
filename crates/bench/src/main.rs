@@ -451,18 +451,7 @@ fn profiled(index: &DiskIndex, input: &str) -> (Phases, usize) {
     let scores = rank::scores(index, &plan, &docs).expect("index lisible");
     p.score = t.elapsed();
     let t = Instant::now();
-    let mut ranked: Vec<(u32, f64)> = docs.into_iter().zip(scores).collect();
-    let order = |a: &(u32, f64), b: &(u32, f64)| {
-        b.1.total_cmp(&a.1)
-            .then_with(|| index.doc(a.0).path.cmp(&index.doc(b.0).path))
-    };
-    if TOP < ranked.len() {
-        let mut scores: Vec<f64> = ranked.iter().map(|r| r.1).collect();
-        let (_, &mut threshold, _) = scores.select_nth_unstable_by(TOP - 1, |a, b| b.total_cmp(a));
-        ranked.retain(|r| r.1.total_cmp(&threshold).is_ge());
-    }
-    ranked.sort_by(order);
-    ranked.truncate(TOP);
+    let ranked = query::best(index, docs.into_iter().zip(scores).collect(), TOP);
     p.sort = t.elapsed();
     let t = Instant::now();
     let mut kept: Vec<u32> = ranked.iter().map(|r| r.0).collect();
@@ -505,6 +494,13 @@ fn run_search(index_dir: &Path, suite_name: &str, runs: usize) -> Result<(), Str
             mb(a.working_set as u64),
             mb(a.private as u64)
         );
+    }
+    // Le rang des chemins (jalon 8) : calculé à la première recherche à plus de
+    // 1 000 résultats ; on le chronomètre à part.
+    let start = Instant::now();
+    let ranked = index.path_ranks().is_some();
+    if ranked {
+        println!("- rang des chemins : {} la première fois", ms(start.elapsed()));
     }
     // Coût du simple parcours du vocabulaire (ce que fait la recherche approchée).
     // Le premier construit le vocabulaire à plat ; les suivants le parcourent.

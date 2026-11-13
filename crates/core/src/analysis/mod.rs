@@ -86,9 +86,10 @@ pub struct WordForms {
 /// Renvoie `None` pour un mot vide ou un token trop long : il occupe quand même
 /// une position, c'est à l'appelant de la compter.
 ///
-/// L'index appelle cette fonction une seule fois par mot distinct d'un
-/// document (il garde un cache) : la racinisation, l'étape la plus coûteuse,
-/// n'est pas répétée pour chaque occurrence.
+/// L'analyseur d'un thread ([`crate::index::Analyzer`]) appelle cette fonction
+/// une seule fois par forme écrite distincte (il garde un cache) : la
+/// racinisation, l'étape la plus coûteuse, n'est pas répétée pour chaque
+/// occurrence.
 pub fn analyze_word(language: Language, raw: &str) -> Option<WordForms> {
     let word = normalize::lowercase(raw);
     let term = index_term(language, &word)?;

@@ -516,7 +516,9 @@ fusion : 0   1                          2 3       remap[A] = [0, ✗, 1]
 Aucun fichier indexé n'est relu : tout vient des postings stockés. Le segment produit
 est écrit par le même `SegmentWriter` que l'indexation (l'encodage a été découpé pour
 cela : `encode` pour un index en mémoire, `push_term` / `push_unaccented` pour un
-flux de termes déjà triés).
+flux de termes déjà triés). Depuis le jalon 8, `push_term` est devenu `add_posting` +
+`finish_term`, et les postings partent dans le fichier au fil de l'eau (`jalon8.md`,
+section 5).
 
 ### 7.2 La politique : des niveaux
 

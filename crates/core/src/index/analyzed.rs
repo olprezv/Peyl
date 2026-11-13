@@ -15,9 +15,11 @@
 //! - [`Analyzer::analyze`] ne touche à aucun état partagé : il produit un
 //!   [`AnalyzedDoc`] autonome (les termes du document sous forme de texte, et
 //!   leurs positions). Chaque thread d'extraction a son propre `Analyzer`.
-//! - [`super::InMemoryIndex::add_analyzed`] ne fait plus qu'une recherche
-//!   dans le vocabulaire **par terme distinct du document** (et non plus par
-//!   token), puis range les positions déjà calculées.
+//! - [`super::InMemoryIndex::add_analyzed`] trouve l'identifiant de chaque
+//!   terme distinct du document (et non plus de chaque token), puis range les
+//!   positions déjà calculées. Les termes sont aussi numérotés par l'analyseur
+//!   (`term_refs`) : un terme que le même analyseur a déjà envoyé au lot est
+//!   retrouvé par un accès à un tableau, sans hachage de son texte.
 //!
 //! L'analyse d'un mot ne dépend que du mot et de la langue du document : le
 //! résultat est exactement celui de l'analyse en un seul morceau, quel que
@@ -302,5 +304,53 @@ mod tests {
         let extracted = from_string(texts[0].into());
         assert_eq!(shared.analyze(&extracted), Analyzer::new().analyze(&extracted));
         assert_eq!(shared.stamp, 1, "cache vidé");
+    }
+
+    /// Le raccourci du lot (`Link` : numéros de l'analyseur → identifiants du
+    /// lot) ne change rien au segment écrit : un analyseur neuf par document
+    /// (aucun raccourci), un seul analyseur, ou deux analyseurs en alternance
+    /// dont l'un est remis à zéro en cours de route (nouveau numéro, mêmes
+    /// textes de termes) donnent exactement les mêmes octets.
+    #[test]
+    fn meme_segment_quels_que_soient_les_analyseurs() {
+        use crate::index::{FileStamp, InMemoryIndex};
+        use std::path::{Path, PathBuf};
+        let texts = [
+            "Nous calculons la transformée de Fourier des Données.",
+            "We compute the Fourier transform of the data, computing again.",
+            "Les données diagonalisées ; calculons encore, calcul CALCUL.",
+            "",
+            "Théorème de Pythagore : le théorème, encore.",
+            "binary search tree; the tree, searching data",
+            "Données, donnees, DONNÉES : transformée, transformées.",
+        ];
+        const RESET_AT: usize = 10;
+        let docs: Vec<Extracted> = (0..3)
+            .flat_map(|_| texts.iter().map(|t| from_string(t.to_string())))
+            .collect();
+        type Analyze<'a> = Box<dyn FnMut(usize, &Extracted) -> AnalyzedDoc + 'a>;
+        let build = |mut analyze: Analyze| {
+            let mut index = InMemoryIndex::new();
+            for (i, doc) in docs.iter().enumerate() {
+                let path = PathBuf::from(format!("r/d{i:02}.txt"));
+                index.add_analyzed(path, FileStamp::default(), analyze(i, doc));
+            }
+            (
+                crate::store::segment::encode(&index, Path::new("r")),
+                index.approx_bytes(),
+            )
+        };
+        let fresh = build(Box::new(|_, d| Analyzer::new().analyze(d)));
+        let mut one = Analyzer::new();
+        let single = build(Box::new(move |_, d| one.analyze(d)));
+        let (mut a, mut b) = (Analyzer::new(), Analyzer::new());
+        let alternating = build(Box::new(move |i, d| {
+            if i == RESET_AT {
+                a.bytes = CACHE_BYTES + 1; // remis à zéro à la prochaine analyse
+            }
+            if i % 2 == 0 { a.analyze(d) } else { b.analyze(d) }
+        }));
+        assert_eq!(single, fresh);
+        assert_eq!(alternating, fresh);
     }
 }

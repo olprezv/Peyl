@@ -115,7 +115,35 @@ pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<S
     let total = docs.len();
 
     let scores = rank::scores(index, &plan, &docs)?;
-    let mut ranked: Vec<(DocId, f64)> = docs.into_iter().zip(scores).collect();
+    let ranked = best(index, docs.into_iter().zip(scores).collect(), limit);
+
+    // Localisation des seuls résultats gardés (il la faut triée par document).
+    let mut kept: Vec<DocId> = ranked.iter().map(|&(doc, _)| doc).collect();
+    kept.sort_unstable();
+    let first = rank::first_positions(index, &plan, &kept)?;
+    let hits = ranked
+        .into_iter()
+        .map(|(doc, score)| {
+            let i = kept.binary_search(&doc).expect("document gardé");
+            Hit {
+                doc,
+                score,
+                location: first[i].and_then(|pos| index.locate(doc, pos)),
+            }
+        })
+        .collect();
+    Ok(SearchOutcome {
+        hits,
+        total,
+        only_stopwords,
+        corrections: plan.corrections,
+    })
+}
+
+/// Les `limit` meilleurs de `ranked` (document, score), triés par score
+/// décroissant puis par chemin : l'étape de classement de [`search_top`],
+/// publique pour que le banc d'essai la chronomètre telle quelle.
+pub fn best(index: &impl IndexRead, mut ranked: Vec<(DocId, f64)>, limit: usize) -> Vec<(DocId, f64)> {
     // Beaucoup de résultats : le rang des chemins (calculé une fois par
     // instantané) remplace la comparaison des chemins (jalon 8). L'ordre est
     // le même.
@@ -152,28 +180,7 @@ pub fn search_top(index: &impl IndexRead, input: &str, limit: usize) -> Result<S
     // linéaire.
     ranked.sort_by(order);
     ranked.truncate(limit);
-
-    // Localisation des seuls résultats gardés (il la faut triée par document).
-    let mut kept: Vec<DocId> = ranked.iter().map(|&(doc, _)| doc).collect();
-    kept.sort_unstable();
-    let first = rank::first_positions(index, &plan, &kept)?;
-    let hits = ranked
-        .into_iter()
-        .map(|(doc, score)| {
-            let i = kept.binary_search(&doc).expect("document gardé");
-            Hit {
-                doc,
-                score,
-                location: first[i].and_then(|pos| index.locate(doc, pos)),
-            }
-        })
-        .collect();
-    Ok(SearchOutcome {
-        hits,
-        total,
-        only_stopwords,
-        corrections: plan.corrections,
-    })
+    ranked
 }
 
 /// Les positions à surligner dans chacun des documents `docs` (triés) :
