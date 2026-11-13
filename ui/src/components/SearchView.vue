@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from "vue";
-import { api, family, openExplorer, type Hit, type SearchResponse, type Snippet, type Status } from "../api";
+import { api, atOf, family, openExplorer, type Hit, type SearchResponse, type Snippet, type Status } from "../api";
 
 const props = defineProps<{ status: Status | null }>();
 const emit = defineEmits<{ settings: [] }>();
@@ -73,7 +73,7 @@ function move(delta: number) {
 async function open(hit: Hit | undefined, reveal: boolean) {
   if (!hit) return;
   try {
-    await api.open(hit.path, reveal);
+    await api.open(hit.path, reveal, reveal ? null : atOf(hit));
     actionError.value = null;
   } catch (e) {
     actionError.value = String(e);
@@ -195,6 +195,10 @@ defineExpose({ focus });
           <dd>l'un ou l'autre</dd>
           <dt><code>fourrier</code>, <code>fourier~</code></dt>
           <dd>les fautes de frappe sont tolérées ; <code>~</code> force la recherche approchée</dd>
+          <dt><code>type:pdf</code>, <code>type:office</code></dt>
+          <dd>seulement ces formats ; <code>-type:md</code> pour les exclure</dd>
+          <dt><code>modifié:2025-09</code>, <code>modifié:7j</code></dt>
+          <dd>modifiés ce mois-là, ou ces sept derniers jours ; aussi <code>&gt;2025</code>, <code>2025-01..2025-06</code></dd>
         </dl>
       </div>
 

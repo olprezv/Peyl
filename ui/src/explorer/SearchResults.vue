@@ -4,6 +4,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import type { ExplorerSearch, Hit, Snippet } from "../api";
 import { family } from "../api";
+import { icons, keyOfPath, want } from "./icons";
 
 const props = defineProps<{
   response: ExplorerSearch | null;
@@ -15,6 +16,9 @@ const emit = defineEmits<{ pick: [index: number]; open: [index: number]; show: [
 
 const names = computed(() => props.response?.names ?? []);
 const hits = computed(() => props.response?.hits ?? []);
+
+watch([names, hits], ([n, h]) => want([...n, ...h].map((x) => keyOfPath(x.path))), { immediate: true });
+const iconOf = (hit: Hit) => icons.get(keyOfPath(hit.path))?.image ?? null;
 
 const root = ref<HTMLElement | null>(null);
 watch(
@@ -66,6 +70,7 @@ const corrections = computed(() =>
           @dblclick="emit('open', i)"
         >
           <div class="head">
+            <img v-if="iconOf(hit)" class="ico" :src="iconOf(hit)!" alt="" />
             <span class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
             <span class="name">{{ hit.name }}</span>
             <span class="where">{{ hit.folder }}</span>
@@ -87,6 +92,7 @@ const corrections = computed(() =>
           @dblclick="emit('open', names.length + i)"
         >
           <div class="head">
+            <img v-if="iconOf(hit)" class="ico" :src="iconOf(hit)!" alt="" />
             <span class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
             <span class="name">{{ hit.name }}</span>
             <span class="where">{{ where(hit) }}</span>
@@ -157,6 +163,13 @@ ol {
   align-items: baseline;
   gap: 10px;
   min-width: 0;
+}
+
+.ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  align-self: center;
 }
 
 .tag {

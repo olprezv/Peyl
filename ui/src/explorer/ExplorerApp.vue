@@ -1,13 +1,17 @@
 <script setup lang="ts">
 // L'explorateur de fichiers (jalon 10) : une fenêtre ordinaire, qui parcourt
 // tous les lecteurs et cherche dans le dossier affiché quand il est indexé.
+// Jalon 11 : onglets, arbre, copier/couper/coller, glisser-déposer, transferts,
+// ouverture à la bonne page.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   api,
+  atOf,
   explorer,
   onDirChanged,
   onExplore,
   onStatus,
+  onTransfer,
   type EntryView,
   type ExplorerSearch,
   type Hit,
@@ -18,11 +22,16 @@ import {
   type Snippet,
   type SortBy,
   type Status,
+  type TransferMode,
+  type TransferView,
 } from "../api";
 import FileList from "./FileList.vue";
 import PreviewPane from "./PreviewPane.vue";
 import SearchResults from "./SearchResults.vue";
 import Sidebar from "./Sidebar.vue";
+import TransferPanel from "./TransferPanel.vue";
+import * as dnd from "./dnd";
+import * as tree from "./tree";
 import { size } from "./format";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
@@ -56,8 +65,22 @@ const selected = ref(new Set<string>());
 const cursor = ref(-1);
 let anchor = -1;
 const renaming = ref<string | null>(null);
-const back: string[] = reactive([]);
-const forward: string[] = reactive([]);
+// Les onglets (jalon 11) : chacun garde son dossier et son historique ; la
+// liste affichée est celle de l'onglet actif, relue en changeant d'onglet.
+interface Tab {
+  id: number;
+  dir: string;
+  back: string[];
+  forward: string[];
+  /** L'élément sous le curseur quand on a quitté l'onglet. */
+  cursorPath: string | null;
+}
+let tabSeq = 0;
+const tabs = ref<Tab[]>([]);
+const active = ref(0);
+const tab = computed<Tab | undefined>(() => tabs.value[active.value]);
+const back = computed(() => tab.value?.back ?? []);
+const forward = computed(() => tab.value?.forward ?? []);
 const notice = ref<{ text: string; error: boolean } | null>(null);
 const loading = ref(false);
 const list = ref<InstanceType<typeof FileList> | null>(null);
@@ -90,10 +113,11 @@ async function load(path: string, how: LoadOptions = {}) {
     if (mine !== listSeq) return;
     const previous = listing.value;
     const same = previous?.dir === next.dir;
-    if (how.push !== false && previous && !same) {
-      back.push(previous.dir);
-      forward.length = 0;
+    if (how.push !== false && previous && !same && tab.value) {
+      tab.value.back.push(previous.dir);
+      tab.value.forward = [];
     }
+    if (tab.value) tab.value.dir = next.dir;
     const keep = same ? [...selected.value] : [];
     const cursorPath = same ? current.value?.path : undefined;
     listing.value = next;
@@ -141,16 +165,16 @@ function refresh() {
 }
 
 function goBack() {
-  const dir = back.pop();
+  const dir = tab.value?.back.pop();
   if (!dir || !listing.value) return;
-  forward.push(listing.value.dir);
+  tab.value?.forward.push(listing.value.dir);
   void load(dir, { push: false, select: listing.value.dir });
 }
 
 function goForward() {
-  const dir = forward.pop();
+  const dir = tab.value?.forward.pop();
   if (!dir || !listing.value) return;
-  back.push(listing.value.dir);
+  tab.value?.back.push(listing.value.dir);
   void load(dir, { push: false });
 }
 
@@ -161,6 +185,135 @@ function goUp() {
 
 function go(path: string) {
   void load(path);
+}
+
+// --- Onglets (jalon 11)
+function makeTab(dir: string): Tab {
+  return { id: ++tabSeq, dir, back: [], forward: [], cursorPath: null };
+}
+
+/** Ouvre `dir` dans un nouvel onglet ; en arrière-plan si `activate` est faux
+ * (clic du milieu, comme un navigateur). */
+function newTab(dir: string, activate = true) {
+  tabs.value.splice(active.value + 1, 0, makeTab(dir));
+  if (activate) void switchTab(active.value + 1);
+}
+
+async function switchTab(index: number) {
+  if (index < 0 || index >= tabs.value.length) return;
+  if (tab.value && index !== active.value) tab.value.cursorPath = current.value?.path ?? null;
+  active.value = index;
+  query.value = "";
+  const t = tabs.value[index];
+  await load(t.dir, { push: false, select: t.cursorPath });
+}
+
+function closeTab(index: number) {
+  if (tabs.value.length <= 1) return;
+  tabs.value.splice(index, 1);
+  if (index < active.value || active.value >= tabs.value.length) active.value = Math.max(0, active.value - 1);
+  if (index <= active.value || index === tabs.value.length) void switchTab(active.value);
+}
+
+function tabName(t: Tab): string {
+  const parts = t.dir.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? t.dir;
+}
+
+// Les onglets ouverts sont gardés d'une ouverture à l'autre (confort seulement).
+const TABS = "indexfiles.explorer.tabs";
+watch(
+  () => [tabs.value.map((t) => t.dir), active.value] as const,
+  ([dirs, index]) => {
+    try {
+      localStorage.setItem(TABS, JSON.stringify({ dirs, active: index }));
+    } catch {
+      // Stockage indisponible.
+    }
+  },
+  { deep: true },
+);
+
+function savedTabs(): { dirs: string[]; active: number } | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TABS) ?? "null");
+    if (saved && Array.isArray(saved.dirs) && saved.dirs.every((d: unknown) => typeof d === "string")) return saved;
+  } catch {
+    // Rien de lisible : un seul onglet.
+  }
+  return null;
+}
+
+// --- Presse-papiers de l'explorateur (jalon 11) : copier/couper puis coller.
+// Interne à IndexFiles : le presse-papiers de Windows (CF_HDROP) n'est pas
+// branché, voir docs/jalon11.md.
+const clip = ref<{ paths: string[]; mode: TransferMode } | null>(null);
+const cutSet = computed(() => new Set(clip.value?.mode === "move" ? clip.value.paths : []));
+
+function toClip(mode: TransferMode) {
+  const paths = targets().map((e) => e.path);
+  if (!paths.length) return;
+  clip.value = { paths, mode };
+  const n = paths.length;
+  say(`${n} élément${n > 1 ? "s" : ""} ${mode === "copy" ? "copié" : "coupé"}${n > 1 ? "s" : ""} : Ctrl+V pour coller.`);
+}
+
+function paste(dest = listing.value?.dir) {
+  if (!clip.value || !dest) return;
+  void startTransfer(clip.value.paths, dest, clip.value.mode);
+  // Couper puis coller : une seule fois (les fichiers ont changé de place).
+  if (clip.value.mode === "move") clip.value = null;
+}
+
+// --- Transferts (jalon 11)
+const transfers = ref<TransferView[]>([]);
+
+async function startTransfer(sources: string[], dest: string, mode: TransferMode) {
+  try {
+    await explorer.transfer(sources, dest, mode);
+  } catch (e) {
+    say(String(e), true);
+  }
+}
+
+function onTransferEvent(t: TransferView) {
+  const i = transfers.value.findIndex((x) => x.id === t.id);
+  if (i >= 0) transfers.value[i] = t;
+  else transfers.value.push(t);
+  if (t.state !== "done") return;
+  // Le dossier visé est affiché : le relire en sélectionnant ce qui est arrivé.
+  const shown = listing.value?.dir.toLowerCase();
+  if (shown && t.dest.toLowerCase() === shown && t.targets.length) {
+    void load(listing.value!.dir, { push: false, select: t.targets[0] });
+  }
+  void tree.refresh(t.dest);
+  // Un succès sans histoire disparaît seul ; un problème reste affiché.
+  if (!t.failures.length && !t.cancelled) {
+    window.setTimeout(() => dismissTransfer(t.id), 4000);
+  }
+}
+
+function dismissTransfer(id: number) {
+  transfers.value = transfers.value.filter((t) => t.id !== id);
+}
+
+// --- Glisser-déposer (jalon 11)
+function onDrag(index: number, e: DragEvent) {
+  const entry = entries.value[index];
+  if (!entry) return;
+  const paths = selected.value.has(entry.path) ? targets().map((x) => x.path) : [entry.path];
+  dnd.start(e, paths);
+}
+
+function onDrop(dest: string, e: DragEvent) {
+  const sources = dnd.read(e);
+  dnd.end();
+  if (!sources.length) return;
+  void startTransfer(sources, dest, dnd.mode(e, sources, dest));
+}
+
+function onCrumbOver(e: DragEvent, path: string) {
+  dnd.over(e, path);
 }
 
 // --- Sélection
@@ -290,16 +443,31 @@ function sortBy(key: SortBy) {
 function toggleHidden() {
   options.showHidden = !options.showHidden;
   refresh();
+  void tree.reload(options.showHidden);
 }
 
+// L'arbre suit le dossier affiché.
+watch(
+  () => listing.value?.dir,
+  (dir) => dir && void tree.reveal(dir),
+);
+
 // --- Menu contextuel (le menu de WebView2 n'a rien d'utile ici)
-const menu = ref<{ x: number; y: number } | null>(null);
+/** `entry` : l'élément visé ; `null` : le fond de la liste (le dossier affiché). */
+const menu = ref<{ x: number; y: number; entry: EntryView | null } | null>(null);
 
 function openMenu(index: number, x: number, y: number) {
-  const entry = entries.value[index];
+  const entry = entries.value[index] ?? null;
   if (entry && !selected.value.has(entry.path)) pick(index, "single");
-  else cursor.value = index;
-  menu.value = { x: Math.min(x, window.innerWidth - 230), y: Math.min(y, window.innerHeight - 250) };
+  else if (entry) cursor.value = index;
+  const height = entry ? 340 : 150;
+  menu.value = { x: Math.min(x, window.innerWidth - 250), y: Math.min(y, window.innerHeight - height), entry };
+}
+
+/** Coller depuis le menu : dans le dossier visé, sinon dans le dossier affiché. */
+function pasteFromMenu() {
+  const entry = menu.value?.entry;
+  paste(entry?.dir ? entry.path : listing.value?.dir);
 }
 
 function menuAction(action: () => void) {
@@ -386,7 +554,7 @@ async function openHit(index: number, inFolder: boolean) {
     return void load(hit.path);
   }
   try {
-    await explorer.open(hit.path, false);
+    await explorer.open(hit.path, false, atOf(hit));
   } catch (e) {
     say(String(e), true);
   }
@@ -477,6 +645,15 @@ function onKey(e: KeyboardEvent) {
     if (e.altKey) return false;
     if (ctrl && e.shiftKey && (k === "N" || k === "n")) return void newFolder(), true;
     if (ctrl && e.shiftKey && (k === "C" || k === "c")) return void copyPaths(), true;
+    if (ctrl && (k === "c" || k === "C")) return toClip("copy"), true;
+    if (ctrl && (k === "x" || k === "X")) return toClip("move"), true;
+    if (ctrl && (k === "v" || k === "V")) return paste(), true;
+    if (ctrl && (k === "t" || k === "T")) return listing.value && newTab(listing.value.dir), true;
+    if (ctrl && (k === "w" || k === "W")) return closeTab(active.value), true;
+    if (ctrl && k === "Tab") {
+      const n = tabs.value.length;
+      return void switchTab((active.value + (e.shiftKey ? n - 1 : 1)) % n), true;
+    }
     if (ctrl && (k === "l" || k === "L")) return editAddress(), true;
     if ((ctrl && (k === "f" || k === "F")) || k === "F3") return searchInput.value?.focus(), true;
     if (ctrl && (k === "h" || k === "H")) return toggleHidden(), true;
@@ -545,9 +722,13 @@ onMounted(async () => {
   window.addEventListener("mousedown", onDocMouseDown);
   window.addEventListener("contextmenu", (e) => e.preventDefault());
   unlisten.push(await onStatus((s) => (status.value = s)));
-  unlisten.push(await onExplore((path) => void load(path)));
+  // Déjà ouvert, et appelé depuis la fenêtre de recherche (Ctrl+E) : un
+  // nouvel onglet, pour ne pas perdre le dossier en cours.
+  unlisten.push(await onExplore((path) => newTab(path)));
+  unlisten.push(await onTransfer(onTransferEvent));
   unlisten.push(
     await onDirChanged((dir) => {
+      void tree.refresh(dir);
       if (dir !== listing.value?.dir || renaming.value) return;
       window.clearTimeout(changeTimer);
       changeTimer = window.setTimeout(refresh, 50);
@@ -556,9 +737,24 @@ onMounted(async () => {
   const [target, s, p] = await Promise.all([explorer.target(), api.status(), explorer.places()]);
   status.value = s;
   places.value = p;
+  tree.setRoots(p.drives);
+  if (options.showHidden) void tree.reload(true);
   const home = p.places.find((x) => x.kind === "home")?.path;
-  const start = target ?? s.root ?? home ?? p.drives[0]?.path;
-  if (start) await load(start);
+  const start = s.root ?? home ?? p.drives[0]?.path;
+  // Les onglets de la dernière fois, plus celui demandé (Ctrl+E, --explorer).
+  const saved = savedTabs();
+  tabs.value = (saved?.dirs.length ? saved.dirs : start ? [start] : []).map(makeTab);
+  active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
+  if (target) {
+    tabs.value.push(makeTab(target));
+    active.value = tabs.value.length - 1;
+  }
+  if (tab.value) await load(tab.value.dir, { push: false });
+  // Un dossier de la dernière fois a disparu : l'onglet repart du départ.
+  if (!listing.value && start && tab.value) {
+    tab.value.dir = start;
+    await load(start, { push: false });
+  }
 });
 
 onUnmounted(() => {
@@ -609,6 +805,41 @@ const searchPlaceholder = computed(() =>
 
 <template>
   <div class="explorer">
+    <nav class="tabs" role="tablist" aria-label="Onglets">
+      <div
+        v-for="(t, i) in tabs"
+        :key="t.id"
+        class="tab"
+        role="tab"
+        :class="{ on: i === active }"
+        :aria-selected="i === active"
+        :title="t.dir"
+        @mousedown.left="switchTab(i)"
+        @auxclick.prevent="$event.button === 1 && closeTab(i)"
+        @dragover="dnd.over($event, t.dir)"
+        @drop.prevent="onDrop(t.dir, $event)"
+      >
+        <span class="tab-name">{{ tabName(t) }}</span>
+        <button
+          v-if="tabs.length > 1"
+          class="tab-close"
+          title="Fermer l'onglet (Ctrl+W)"
+          aria-label="Fermer l'onglet"
+          @mousedown.stop
+          @click="closeTab(i)"
+        >
+          ×
+        </button>
+      </div>
+      <button
+        class="tab-new"
+        title="Nouvel onglet (Ctrl+T)"
+        aria-label="Nouvel onglet"
+        @click="listing && newTab(listing.dir)"
+      >
+        +
+      </button>
+    </nav>
     <header class="toolbar">
       <div class="nav">
         <button class="icon" title="Précédent (Alt+←)" aria-label="Précédent" :disabled="!back.length" @click="goBack">
@@ -639,7 +870,15 @@ const searchPlaceholder = computed(() =>
         <template v-else-if="listing">
           <template v-for="(c, i) in listing.crumbs" :key="c.path">
             <span v-if="i > 0" class="sep" aria-hidden="true">›</span>
-            <button class="crumb" :title="c.path" @click="go(c.path)">{{ c.name }}</button>
+            <button
+              class="crumb"
+              :title="c.path"
+              @click="go(c.path)"
+              @dragover="onCrumbOver($event, c.path)"
+              @drop.prevent="onDrop(c.path, $event)"
+            >
+              {{ c.name }}
+            </button>
           </template>
           <span class="grow" @click="editAddress"></span>
         </template>
@@ -696,7 +935,13 @@ const searchPlaceholder = computed(() =>
     </header>
 
     <div class="main">
-      <Sidebar :places="places" :current="listing?.dir ?? ''" @go="go" />
+      <Sidebar
+        :places="places"
+        :current="listing?.dir ?? ''"
+        @go="go"
+        @drop="onDrop"
+        @open-tab="(p) => newTab(p, false)"
+      />
 
       <SearchResults
         v-if="searching"
@@ -717,7 +962,12 @@ const searchPlaceholder = computed(() =>
         :renaming="renaming"
         :sort="options.sort"
         :descending="options.descending"
+        :cut="cutSet"
+        :dir="listing?.dir ?? ''"
         @pick="pick"
+        @drag="onDrag"
+        @drop="onDrop"
+        @open-tab="(i) => entries[i] && newTab(entries[i].path, false)"
         @open="(i) => openEntry(entries[i] ?? null)"
         @menu="openMenu"
         @sort="sortBy"
@@ -729,6 +979,8 @@ const searchPlaceholder = computed(() =>
       <PreviewPane v-if="showPreview && !searching" :entry="current" :preview="preview" :count="entries.length" />
     </div>
 
+    <TransferPanel :transfers="transfers" @cancel="(id) => explorer.cancelTransfer(id)" @dismiss="dismissTransfer" />
+
     <footer class="status">
       <span v-if="notice" class="notice" :class="{ error: notice.error }" role="status">{{ notice.text }}</span>
       <span v-else class="line">{{ statusLine }}</span>
@@ -736,16 +988,36 @@ const searchPlaceholder = computed(() =>
     </footer>
 
     <ul v-if="menu" class="menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
-      <li><button role="menuitem" @click="menuAction(() => openEntry(current))">Ouvrir <kbd>Entrée</kbd></button></li>
-      <li>
-        <button role="menuitem" @click="menuAction(() => openEntry(current, true))">
-          Montrer dans l'Explorateur Windows <kbd>Ctrl</kbd><kbd>Entrée</kbd>
-        </button>
-      </li>
-      <li><button role="menuitem" @click="menuAction(copyPaths)">Copier le chemin <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>C</kbd></button></li>
-      <li><button role="menuitem" @click="menuAction(startRename)">Renommer <kbd>F2</kbd></button></li>
-      <li><button role="menuitem" @click="menuAction(newFolder)">Nouveau dossier</button></li>
-      <li class="danger"><button role="menuitem" @click="menuAction(askRecycle)">Envoyer à la Corbeille <kbd>Suppr</kbd></button></li>
+      <template v-if="menu.entry">
+        <li><button role="menuitem" @click="menuAction(() => openEntry(current))">Ouvrir <kbd>Entrée</kbd></button></li>
+        <li v-if="menu.entry.dir">
+          <button role="menuitem" @click="menuAction(() => newTab(menu!.entry!.path))">
+            Ouvrir dans un nouvel onglet
+          </button>
+        </li>
+        <li>
+          <button role="menuitem" @click="menuAction(() => openEntry(current, true))">
+            Montrer dans l'Explorateur Windows <kbd>Ctrl</kbd><kbd>Entrée</kbd>
+          </button>
+        </li>
+        <li class="sep" role="separator"></li>
+        <li><button role="menuitem" @click="menuAction(() => toClip('copy'))">Copier <kbd>Ctrl</kbd><kbd>C</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => toClip('move'))">Couper <kbd>Ctrl</kbd><kbd>X</kbd></button></li>
+        <li v-if="clip && menu.entry.dir">
+          <button role="menuitem" @click="menuAction(pasteFromMenu)">Coller dans ce dossier</button>
+        </li>
+        <li><button role="menuitem" @click="menuAction(copyPaths)">Copier le chemin <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>C</kbd></button></li>
+        <li class="sep" role="separator"></li>
+        <li><button role="menuitem" @click="menuAction(startRename)">Renommer <kbd>F2</kbd></button></li>
+        <li class="danger"><button role="menuitem" @click="menuAction(askRecycle)">Envoyer à la Corbeille <kbd>Suppr</kbd></button></li>
+      </template>
+      <template v-else>
+        <li>
+          <button role="menuitem" :disabled="!clip" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl</kbd><kbd>V</kbd></button>
+        </li>
+        <li><button role="menuitem" @click="menuAction(newFolder)">Nouveau dossier <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>N</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(refresh)">Actualiser <kbd>F5</kbd></button></li>
+      </template>
     </ul>
 
     <div v-if="confirming" class="veil" @mousedown.self="confirming = null">
@@ -773,6 +1045,79 @@ const searchPlaceholder = computed(() =>
   display: flex;
   flex-direction: column;
   position: relative;
+}
+
+.tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  padding: 5px 8px 5px 12px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+  cursor: default;
+}
+
+.tab:hover {
+  color: var(--graphite);
+}
+
+.tab.on {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--graphite);
+  font-weight: 600;
+  margin-bottom: -1px;
+  padding-bottom: 6px;
+}
+
+.tab-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-close,
+.tab-new {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.tab-close {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+}
+
+.tab-new {
+  align-self: center;
+  width: 26px;
+  height: 24px;
+  font-size: 16px;
+}
+
+.tab-close:hover,
+.tab-new:hover {
+  background: var(--row-active);
+  color: var(--graphite);
 }
 
 .toolbar {
@@ -1019,6 +1364,17 @@ const searchPlaceholder = computed(() =>
 
 .menu kbd + kbd {
   margin-left: 2px;
+}
+
+.menu .sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .menu .danger button {

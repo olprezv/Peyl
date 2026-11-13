@@ -359,13 +359,25 @@ fn open_path(path: String, reveal: bool, at: Option<At>) -> Result<(), String> {
 /// Les icônes de Windows de ces clés (`dir`, `.pdf`, chemin d'un `.exe`).
 #[tauri::command(async)]
 fn explorer_icons(state: State<'_, AppState>, keys: Vec<String>) -> Vec<IconView> {
-    state.icons.get(&keys)
+    let icons = state.icons.get(&keys);
+    trace(format_args!(
+        "explorer_icons : {} demandée(s), {} image(s)",
+        keys.len(),
+        icons.iter().filter(|i| i.image.is_some()).count()
+    ));
+    icons
 }
 
 /// Les sous-dossiers, pour le volet d'arbre.
 #[tauri::command(async)]
 fn explorer_subdirs(path: String, show_hidden: bool) -> Result<Vec<Crumb>, String> {
-    explorer::subdirs(&explorer::parse_location(&path)?, show_hidden)
+    let dirs = explorer::subdirs(&explorer::parse_location(&path)?, show_hidden);
+    trace(format_args!(
+        "explorer_subdirs {path} : {}",
+        dirs.as_ref()
+            .map_or_else(Clone::clone, |d| format!("{} dossier(s)", d.len()))
+    ));
+    dirs
 }
 
 /// Copier ou déplacer (coller, glisser-déposer) : mis en file, la

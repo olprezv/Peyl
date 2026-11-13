@@ -21,6 +21,9 @@ export interface Hit {
   folder: string;
   ext: string;
   location: string | null;
+  /** Jalon 11 : page (PDF) ou ligne (texte), pour ouvrir au bon endroit. */
+  page: number | null;
+  line: number | null;
   score: number;
 }
 
@@ -77,7 +80,7 @@ export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
-  open: (path: string, reveal: boolean) => invoke<void>("open_file", { path, reveal }),
+  open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_file", { path, reveal, at }),
   hide: () => invoke<void>("hide_window"),
 };
 
@@ -123,6 +126,8 @@ export interface EntryView {
   link: boolean;
   valid: boolean;
   index: { state: IndexStateName; reason: string | null };
+  /** Clé de son icône de Windows : `dir`, `.pdf`, ou le chemin d'un `.exe`. */
+  icon: string;
 }
 
 export interface Crumb {
@@ -194,7 +199,12 @@ export const explorer = {
   newFolder: (dir: string) => invoke<string>("explorer_new_folder", { dir }),
   recycle: (paths: string[]) => invoke<void>("explorer_recycle", { paths }),
   target: () => invoke<string | null>("explorer_target"),
-  open: (path: string, reveal: boolean) => invoke<void>("open_path", { path, reveal }),
+  open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_path", { path, reveal, at }),
+  icons: (keys: string[]) => invoke<IconView[]>("explorer_icons", { keys }),
+  subdirs: (path: string, showHidden: boolean) => invoke<Crumb[]>("explorer_subdirs", { path, showHidden }),
+  transfer: (sources: string[], dest: string, mode: TransferMode) =>
+    invoke<number>("explorer_transfer", { sources, dest, mode }),
+  cancelTransfer: (id: number) => invoke<boolean>("explorer_cancel_transfer", { id }),
 };
 
 /** Depuis la fenêtre de recherche : ouvrir l'explorateur sur ce chemin. */
@@ -207,3 +217,45 @@ export const onExplore = (f: (path: string) => void): Promise<UnlistenFn> =>
 /** Le dossier affiché a changé sur le disque. */
 export const onDirChanged = (f: (dir: string) => void): Promise<UnlistenFn> =>
   listen<string>("dir-changed", (e) => f(e.payload));
+
+// ---------------------------------------------------------------------------
+// Jalon 11
+// ---------------------------------------------------------------------------
+
+/** Où ouvrir un document : la page d'un PDF, la ligne d'un texte. */
+export interface At {
+  page: number | null;
+  line: number | null;
+}
+
+export const atOf = (hit: Hit): At | null =>
+  hit.page != null || hit.line != null ? { page: hit.page, line: hit.line } : null;
+
+export interface IconView {
+  key: string;
+  image: string | null;
+  typeName: string | null;
+}
+
+export type TransferMode = "copy" | "move";
+
+export interface TransferView {
+  id: number;
+  mode: TransferMode;
+  state: "queued" | "running" | "done";
+  dest: string;
+  items: number;
+  doneBytes: number;
+  totalBytes: number;
+  doneFiles: number;
+  totalFiles: number;
+  current: string | null;
+  cancelled: boolean;
+  failures: Array<{ path: string; reason: string }>;
+  linksSkipped: number;
+  targets: string[];
+}
+
+/** Un transfert a avancé (ou s'est fini). */
+export const onTransfer = (f: (t: TransferView) => void): Promise<UnlistenFn> =>
+  listen<TransferView>("transfer", (e) => f(e.payload));

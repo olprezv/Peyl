@@ -1,44 +1,68 @@
 <script setup lang="ts">
-// Le volet de gauche : dossier indexé, dossiers connus, lecteurs.
+// Le volet de gauche : dossier indexé et dossiers connus, puis l'arbre des
+// dossiers (jalon 11), avec les lecteurs comme racines.
+import { ref } from "vue";
 import type { Places, PlaceView } from "../api";
-import { size } from "./format";
+import * as dnd from "./dnd";
+import { icons, want } from "./icons";
+import TreeItem from "./TreeItem.vue";
+import { roots } from "./tree";
 
 defineProps<{ places: Places | null; current: string }>();
-const emit = defineEmits<{ go: [path: string] }>();
+const emit = defineEmits<{ go: [path: string]; drop: [dest: string, e: DragEvent]; openTab: [path: string] }>();
 
-/** Le dossier affiché est-il celui-ci (ou dedans, pour les lecteurs) ? */
+want(["dir"]);
+
 function active(place: PlaceView, current: string): boolean {
   return current.toLowerCase() === place.path.toLowerCase();
 }
 
-function usage(d: PlaceView): number | null {
-  if (d.total == null || d.free == null || d.total === 0) return null;
-  return (d.total - d.free) / d.total;
+const target = ref<string | null>(null);
+
+function onOver(e: DragEvent, path: string) {
+  if (dnd.over(e, path)) target.value = path;
+}
+
+function onDrop(e: DragEvent, path: string) {
+  target.value = null;
+  if (!dnd.ours(e)) return;
+  e.preventDefault();
+  emit("drop", path, e);
 }
 </script>
 
 <template>
   <nav class="side" aria-label="Emplacements">
     <template v-if="places">
-      <ul>
+      <ul class="places">
         <li v-for="p in places.places" :key="p.path">
-          <button :class="{ on: active(p, current), indexed: p.kind === 'indexed' }" :title="p.path" @click="emit('go', p.path)">
-            <span class="mark" :data-kind="p.kind" aria-hidden="true"></span>{{ p.name }}
+          <button
+            :class="{ on: active(p, current), indexed: p.kind === 'indexed', target: target === p.path }"
+            :title="p.path"
+            @click="emit('go', p.path)"
+            @auxclick.prevent="$event.button === 1 && emit('openTab', p.path)"
+            @dragover="onOver($event, p.path)"
+            @dragleave="target = null"
+            @drop="onDrop($event, p.path)"
+          >
+            <span v-if="p.kind === 'indexed'" class="mark" aria-hidden="true"></span>
+            <img v-else-if="icons.get('dir')?.image" class="ico" :src="icons.get('dir')!.image!" alt="" />
+            {{ p.name }}
           </button>
         </li>
       </ul>
-      <h3>Lecteurs</h3>
-      <ul>
-        <li v-for="d in places.drives" :key="d.path">
-          <button :class="{ on: active(d, current) }" :title="d.path" @click="emit('go', d.path)">
-            <span class="mark" data-kind="drive" aria-hidden="true"></span>
-            <span class="drive">
-              <span>{{ d.name }}</span>
-              <span v-if="usage(d) != null" class="meter"><span :style="{ width: `${usage(d)! * 100}%` }"></span></span>
-              <span v-if="d.free != null" class="free">{{ size(d.free) }} libres</span>
-            </span>
-          </button>
-        </li>
+      <h3>Dossiers</h3>
+      <ul class="tree">
+        <TreeItem
+          v-for="node in roots"
+          :key="node.path"
+          :node="node"
+          :current="current"
+          :depth="0"
+          @go="(p) => emit('go', p)"
+          @drop="(d, e) => emit('drop', d, e)"
+          @open-tab="(p) => emit('openTab', p)"
+        />
       </ul>
     </template>
   </nav>
@@ -46,9 +70,9 @@ function usage(d: PlaceView): number | null {
 
 <style scoped>
 .side {
-  width: 210px;
+  width: 230px;
   flex: none;
-  overflow-y: auto;
+  overflow: auto;
   border-right: 1px solid var(--line);
   background: var(--paper);
   padding: 10px 8px;
@@ -67,80 +91,54 @@ h3 {
   color: var(--muted);
 }
 
-button {
+.places button {
   width: 100%;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 9px;
   border: 0;
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   background: transparent;
   text-align: left;
   cursor: pointer;
 }
 
-button:hover {
+.places button:hover,
+.places button.on {
   background: var(--row-active);
 }
 
-button.on {
-  background: var(--row-active);
+.places button.on {
   font-weight: 600;
 }
 
-button.indexed {
+.places button.target {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+.places button.indexed {
   margin-bottom: 6px;
 }
 
 .mark {
   flex: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 6px;
-  border-radius: 2px;
-  background: var(--line);
-}
-
-.mark[data-kind="indexed"] {
-  background: var(--amber);
+  width: 9px;
+  height: 9px;
+  margin: 0 3px;
   border-radius: 50%;
+  background: var(--amber);
 }
 
-.mark[data-kind="drive"] {
-  background: var(--muted);
-  opacity: 0.5;
-}
-
-.drive {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.meter {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.meter > span {
-  display: block;
-  height: 100%;
-  background: var(--muted);
-}
-
-.free {
-  font-size: 11px;
-  color: var(--muted);
+.ico {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 @media (max-width: 820px) {
   .side {
-    width: 160px;
+    width: 170px;
   }
 }
 </style>

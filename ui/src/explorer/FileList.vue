@@ -1,10 +1,13 @@
 <script setup lang="ts">
 // La liste d'un dossier. Virtuelle : seules les lignes visibles (plus une
 // marge) existent dans la page, ce qui garde un dossier de 20 000 fichiers
-// (WinSxS) aussi fluide qu'un dossier de 20.
+// (WinSxS) aussi fluide qu'un dossier de 20. Jalon 11 : icônes de Windows,
+// glisser-déposer, clic du milieu (nouvel onglet).
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { EntryView, SortBy } from "../api";
+import * as dnd from "./dnd";
 import { date, indexLabel, kind, size } from "./format";
+import { icons, want } from "./icons";
 
 const props = defineProps<{
   entries: EntryView[];
@@ -13,15 +16,25 @@ const props = defineProps<{
   renaming: string | null;
   sort: SortBy;
   descending: boolean;
+  /** Éléments coupés (Ctrl+X), en attente d'être collés : affichés pâles. */
+  cut: Set<string>;
+  /** Le dossier affiché : la cible d'un dépôt sur le fond de la liste. */
+  dir: string;
 }>();
 
 const emit = defineEmits<{
   pick: [index: number, mode: "single" | "toggle" | "range"];
   open: [index: number];
+  /** -1 : menu du fond de la liste. */
   menu: [index: number, x: number, y: number];
   sort: [key: SortBy];
   rename: [path: string, name: string];
   cancelRename: [];
+  /** Commence à glisser la ligne `index` (et la sélection si elle en fait partie). */
+  drag: [index: number, e: DragEvent];
+  /** Dépôt dans le dossier `dest`. */
+  drop: [dest: string, e: DragEvent];
+  openTab: [index: number];
 }>();
 
 const ROW = 30;
@@ -47,6 +60,9 @@ const visible = computed(() =>
   props.entries.slice(first.value, last.value).map((entry, i) => ({ entry, index: first.value + i })),
 );
 
+// Les icônes des lignes visibles seulement : une par extension, groupées.
+watch(visible, (rows) => want(rows.map((r) => r.entry.icon)), { immediate: true });
+
 /** Garde la ligne du curseur visible (clavier). */
 function reveal(index: number) {
   const el = body.value;
@@ -71,7 +87,37 @@ function onClick(e: MouseEvent, index: number) {
 
 function onMenu(e: MouseEvent, index: number) {
   e.preventDefault();
+  e.stopPropagation();
   emit("menu", index, e.clientX, e.clientY);
+}
+
+function onAux(e: MouseEvent, index: number) {
+  if (e.button === 1 && props.entries[index]?.dir) {
+    e.preventDefault();
+    emit("openTab", index);
+  }
+}
+
+// Survol pendant un glisser : le dossier visé est mis en évidence.
+const dropTarget = ref<string | null>(null);
+
+function onOver(e: DragEvent, entry: EntryView | null) {
+  const dest = entry ? entry.path : props.dir;
+  if (entry && !entry.dir) return;
+  if (dnd.over(e, dest)) {
+    e.stopPropagation();
+    dropTarget.value = dest;
+  }
+}
+
+function onDrop(e: DragEvent, entry: EntryView | null) {
+  const dest = entry ? entry.path : props.dir;
+  if (entry && !entry.dir) return;
+  dropTarget.value = null;
+  if (!dnd.ours(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  emit("drop", dest, e);
 }
 
 // Renommage dans la ligne : le nom sans l'extension est sélectionné, comme
@@ -115,6 +161,12 @@ function onEditKey(e: KeyboardEvent, path: string) {
   }
 }
 
+/** Le type : le nom de Windows s'il est connu (« Document texte »). */
+function typeOf(entry: EntryView): string {
+  if (entry.dir) return entry.link ? "Lien vers un dossier" : "Dossier";
+  return icons.get(entry.icon)?.typeName ?? kind(entry);
+}
+
 const columns: Array<{ key: SortBy; label: string; cls: string }> = [
   { key: "name", label: "Nom", cls: "c-name" },
   { key: "modified", label: "Modifié", cls: "c-date" },
@@ -139,23 +191,45 @@ defineExpose({ reveal, toTop });
         {{ c.label }}<span v-if="sort === c.key" class="arrow" aria-hidden="true">{{ descending ? "↓" : "↑" }}</span>
       </button>
     </div>
-    <div ref="body" class="body" @scroll="scrollTop = ($event.target as HTMLElement).scrollTop">
+    <div
+      ref="body"
+      class="body"
+      :class="{ target: dropTarget === dir }"
+      @scroll="scrollTop = ($event.target as HTMLElement).scrollTop"
+      @contextmenu.prevent="emit('menu', -1, $event.clientX, $event.clientY)"
+      @dragover="onOver($event, null)"
+      @dragleave.self="dropTarget = null"
+      @drop="onDrop($event, null)"
+    >
       <div :style="{ height: `${entries.length * ROW}px`, position: 'relative' }">
         <div
           v-for="{ entry, index } in visible"
           :key="entry.path"
           class="row"
           role="row"
-          :class="{ sel: selected.has(entry.path), cur: index === cursor, dim: entry.hidden || entry.system }"
+          :class="{
+            sel: selected.has(entry.path),
+            cur: index === cursor,
+            dim: entry.hidden || entry.system || cut.has(entry.path),
+            target: dropTarget === entry.path,
+          }"
           :style="{ transform: `translateY(${index * ROW}px)` }"
           :aria-selected="selected.has(entry.path)"
           :title="entry.path"
+          :draggable="renaming !== entry.path && entry.valid"
           @mousedown.left="onClick($event, index)"
+          @auxclick="onAux($event, index)"
           @dblclick="emit('open', index)"
           @contextmenu="onMenu($event, index)"
+          @dragstart="emit('drag', index, $event)"
+          @dragend="dnd.end()"
+          @dragover="onOver($event, entry)"
+          @dragleave="dropTarget = null"
+          @drop="onDrop($event, entry)"
         >
           <span class="c-name">
-            <svg v-if="entry.dir" class="ico folder" viewBox="0 0 20 20" aria-hidden="true">
+            <img v-if="icons.get(entry.icon)?.image" class="ico img" :src="icons.get(entry.icon)!.image!" alt="" />
+            <svg v-else-if="entry.dir" class="ico folder" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
             </svg>
             <span v-else class="ico ext" :data-ext="entry.ext">{{ entry.ext.slice(0, 4) || "·" }}</span>
@@ -181,7 +255,7 @@ defineExpose({ reveal, toTop });
             ></span>
           </span>
           <span class="c-date">{{ date(entry.modified) }}</span>
-          <span class="c-kind">{{ kind(entry) }}</span>
+          <span class="c-kind">{{ typeOf(entry) }}</span>
           <span class="c-size">{{ entry.dir ? "" : size(entry.size) }}</span>
         </div>
       </div>
@@ -242,6 +316,10 @@ defineExpose({ reveal, toTop });
   padding: 0 8px;
 }
 
+.body.target {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
 .row {
   position: absolute;
   left: 0;
@@ -267,7 +345,12 @@ defineExpose({ reveal, toTop });
 }
 
 .row.dim {
-  opacity: 0.6;
+  opacity: 0.55;
+}
+
+.row.target {
+  background: var(--row-active);
+  box-shadow: inset 0 0 0 2px var(--focus);
 }
 
 .c-name {
@@ -296,6 +379,13 @@ defineExpose({ reveal, toTop });
 
 .ico {
   flex: none;
+}
+
+/* Les icônes de Windows arrivent en 32 px (plus à grande échelle) : affichées
+   en 18 px, nettes sur un écran à 150 % ou 200 %. */
+.img {
+  width: 18px;
+  height: 18px;
 }
 
 .folder {
