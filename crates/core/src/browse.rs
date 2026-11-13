@@ -437,9 +437,9 @@ fn exists(path: &Path) -> bool {
 /// `std::fs::rename` remplacerait un fichier existant sans rien dire. Un
 /// changement de casse seule (`cours.pdf` → `Cours.pdf`) est permis.
 ///
-/// Entre la vérification et le renommage, un autre programme pourrait créer
-/// le même nom : ce cas (une fenêtre de quelques microsecondes) n'est pas
-/// couvert.
+/// Sous Windows (jalon 11), le renommage lui-même refuse de remplacer
+/// (`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING`) : un fichier créé par un
+/// autre programme entre la vérification et le renommage n'est pas écrasé.
 pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, OpError> {
     validate_name(new_name)?;
     let (Some(parent), Some(old_name)) = (path.parent(), path.file_name()) else {
@@ -456,8 +456,31 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, OpError> {
     if !same_file && exists(&target) {
         return Err(OpError::Exists(target));
     }
-    std::fs::rename(path, &target)?;
+    move_no_replace(path, &target).map_err(|e| already_exists(e, &target))?;
     Ok(target)
+}
+
+/// Déplace sans jamais remplacer, sur le même volume.
+#[cfg(windows)]
+pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    crate::watch::win32::move_no_replace(from, to)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if exists(to) {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    std::fs::rename(from, to)
+}
+
+/// Une erreur « existe déjà » du système devient [`OpError::Exists`].
+fn already_exists(e: io::Error, target: &Path) -> OpError {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        OpError::Exists(target.to_path_buf())
+    } else {
+        OpError::Io(e)
+    }
 }
 
 /// Crée le dossier `parent\name`. Échoue s'il existe déjà (la création est
@@ -470,6 +493,23 @@ pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf, OpError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(OpError::Exists(target)),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Un nom libre dans `parent` pour y copier `name` : `name`, sinon
+/// `rapport (2).pdf`, `rapport (3).pdf`… (le numéro avant l'extension d'un
+/// fichier ; un dossier garde son nom entier).
+pub fn unique_child(parent: &Path, name: &str, is_dir: bool) -> String {
+    if !exists(&parent.join(name)) {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if !is_dir && i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| format!("{stem} ({n}){ext}"))
+        .find(|candidate| !exists(&parent.join(candidate)))
+        .expect("un nom libre finit par exister")
 }
 
 /// Un nom libre dans `parent` : `base`, sinon `base (2)`, `base (3)`…

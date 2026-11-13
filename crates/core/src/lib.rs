@@ -10,12 +10,15 @@ pub mod analysis;
 pub mod browse;
 pub mod extract;
 pub mod hash;
+pub mod icons;
 pub mod index;
 pub mod location;
+pub mod png;
 pub mod query;
 pub mod snippet;
 pub mod store;
 pub mod sync;
+pub mod transfer;
 pub mod walk;
 pub mod watch;
 

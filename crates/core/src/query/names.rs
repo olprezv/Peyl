@@ -37,7 +37,12 @@ pub fn by_name(
     scope: Option<&Path>,
     limit: usize,
 ) -> (Vec<DocId>, usize) {
-    let words = words(input);
+    // Les filtres `type:` et `modifié:` s'appliquent aussi aux noms (jalon 11) ;
+    // un filtre mal écrit ne donne rien ici (la recherche par contenu dit pourquoi).
+    let Ok((rest, filters)) = super::filter::split(input) else {
+        return (Vec::new(), 0);
+    };
+    let words = words(&rest);
     if words.is_empty() {
         return (Vec::new(), 0);
     }
@@ -48,7 +53,7 @@ pub fn by_name(
     let mut folded;
     for doc in 0..index.doc_count() {
         let path = &index.doc(doc).path;
-        if scope.is_some_and(|s| !in_scope(path, s)) {
+        if scope.is_some_and(|s| !in_scope(path, s)) || !filters.matches(index.doc(doc)) {
             continue;
         }
         let Some(name) = path.file_name() else { continue };

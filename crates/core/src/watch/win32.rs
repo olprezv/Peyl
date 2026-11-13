@@ -27,6 +27,13 @@
 //! | `SHFileOperationW`       | `shell32` : envoyer à la Corbeille (jalon 10)         |
 //! | `SHGetKnownFolderPath`   | `shell32` : Bureau, Documents, Téléchargements (jalon 10) |
 //! | `CoTaskMemFree`          | `ole32` : libérer le chemin rendu par la précédente   |
+//! | `TzSpecificLocalTimeToSystemTime`, `SystemTimeToFileTime` | minuit local des filtres `modifié:` (jalon 11) |
+//! | `CopyFileExW`            | copier sans écraser, avec progression (jalon 11)      |
+//! | `MoveFileExW`            | déplacer ou renommer sans remplacer (jalon 11)        |
+//! | `SHGetFileInfoW`         | `shell32` : icône et nom de type (jalon 11)           |
+//! | `CoInitializeEx`, `CoUninitialize` | `ole32` : COM, exigé par la précédente      |
+//! | `GetIconInfo`, `DestroyIcon`, `GetDC`, `ReleaseDC` | `user32` : lire l'icône (jalon 11) |
+//! | `GetObjectW`, `GetDIBits`, `DeleteObject` | `gdi32` : ses pixels (jalon 11)      |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -134,6 +141,25 @@ unsafe extern "system" {
     ) -> i32;
 
     fn SetThreadErrorMode(new_mode: u32, old_mode: *mut u32) -> i32;
+
+    fn CopyFileExW(
+        existing_file_name: *const u16,
+        new_file_name: *const u16,
+        progress_routine: Option<ProgressRoutine>,
+        data: *mut c_void,
+        cancel: *mut i32,
+        copy_flags: u32,
+    ) -> i32;
+
+    fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+
+    fn TzSpecificLocalTimeToSystemTime(
+        time_zone: *const c_void,
+        local_time: *const SystemTime,
+        universal_time: *mut SystemTime,
+    ) -> i32;
+
+    fn SystemTimeToFileTime(system_time: *const SystemTime, file_time: *mut FileTime) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -146,6 +172,49 @@ unsafe extern "system" {
 #[link(name = "ole32")]
 unsafe extern "system" {
     fn CoTaskMemFree(memory: *mut c_void);
+
+    fn CoInitializeEx(reserved: *mut c_void, co_init: u32) -> i32;
+
+    fn CoUninitialize();
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetFileInfoW(
+        path: *const u16,
+        file_attributes: u32,
+        info: *mut ShFileInfo,
+        info_size: u32,
+        flags: u32,
+    ) -> usize;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn DestroyIcon(icon: Handle) -> i32;
+
+    fn GetIconInfo(icon: Handle, info: *mut IconInfo) -> i32;
+
+    fn GetDC(window: Handle) -> Handle;
+
+    fn ReleaseDC(window: Handle, dc: Handle) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn GetObjectW(object: Handle, size: i32, out: *mut c_void) -> i32;
+
+    fn GetDIBits(
+        dc: Handle,
+        bitmap: Handle,
+        start: u32,
+        lines: u32,
+        bits: *mut c_void,
+        info: *mut BitmapInfo,
+        usage: u32,
+    ) -> i32;
+
+    fn DeleteObject(object: Handle) -> i32;
 }
 
 /// `PROCESS_MEMORY_COUNTERS_EX` de la documentation Microsoft (`SIZE_T` =
@@ -588,4 +657,420 @@ pub fn recycle(paths: &[&Path]) -> RecycleOutcome {
     } else {
         RecycleOutcome::Done
     }
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : dates locales des filtres `modifié:`.
+// ---------------------------------------------------------------------------
+
+/// `SYSTEMTIME` de la documentation Microsoft : huit `WORD`.
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+/// `FILETIME` : centaines de nanosecondes depuis le 1er janvier 1601 (UTC).
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+/// Centaines de nanosecondes entre 1601 et 1970.
+const EPOCH_1601_TO_1970: i64 = 116_444_736_000_000_000;
+
+/// Minuit (heure locale, avec l'heure d'été du jour) du jour donné, en
+/// nanosecondes UTC depuis 1970. `None` pour une date que Windows refuse.
+pub fn local_midnight_utc_ns(year: i32, month: u32, day: u32) -> Option<i64> {
+    let local = SystemTime {
+        year: u16::try_from(year).ok()?,
+        month: u16::try_from(month).ok()?,
+        day: u16::try_from(day).ok()?,
+        ..SystemTime::default()
+    };
+    let mut utc = SystemTime::default();
+    let mut file = FileTime::default();
+    // SAFETY: `local`, `utc` et `file` sont des structures `repr(C)` conformes,
+    // vivantes pendant les appels ; un fuseau nul désigne le fuseau courant
+    // (documenté). Les deux fonctions ne font qu'écrire dans leurs sorties.
+    let ok = unsafe {
+        TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut utc) != 0
+            && SystemTimeToFileTime(&utc, &mut file) != 0
+    };
+    if !ok {
+        return None;
+    }
+    let ticks = (i64::from(file.high) << 32) | i64::from(file.low);
+    (ticks - EPOCH_1601_TO_1970).checked_mul(100)
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : copier et déplacer sans jamais écraser.
+// ---------------------------------------------------------------------------
+
+/// `LPPROGRESS_ROUTINE` : appelée par `CopyFileExW` au fil de la copie.
+type ProgressRoutine = unsafe extern "system" fn(
+    total_file_size: i64,
+    total_bytes_transferred: i64,
+    stream_size: i64,
+    stream_bytes_transferred: i64,
+    stream_number: u32,
+    callback_reason: u32,
+    source_file: Handle,
+    destination_file: Handle,
+    data: *mut c_void,
+) -> u32;
+
+const PROGRESS_CONTINUE: u32 = 0;
+const PROGRESS_CANCEL: u32 = 1;
+/// La copie échoue si la destination existe : **jamais d'écrasement**, et sans
+/// course (c'est le système qui le vérifie, au moment de créer le fichier).
+const COPY_FILE_FAIL_IF_EXISTS: u32 = 0x0000_0001;
+/// Le déplacement demande une copie (autre volume).
+pub const ERROR_NOT_SAME_DEVICE: i32 = 17;
+
+/// Ce que la routine de progression reçoit par `data`.
+struct CopyContext<'a> {
+    cancel: &'a std::sync::atomic::AtomicBool,
+    on_bytes: &'a mut dyn FnMut(u64),
+}
+
+unsafe extern "system" fn copy_progress(
+    _total_file_size: i64,
+    total_bytes_transferred: i64,
+    _stream_size: i64,
+    _stream_bytes_transferred: i64,
+    _stream_number: u32,
+    _callback_reason: u32,
+    _source_file: Handle,
+    _destination_file: Handle,
+    data: *mut c_void,
+) -> u32 {
+    // SAFETY: `data` est le `CopyContext` passé par `copy_file`, qui vit
+    // jusqu'au retour de `CopyFileExW` ; la routine est appelée sur le thread
+    // de l'appel, jamais après son retour : l'emprunt exclusif est respecté.
+    let context = unsafe { &mut *data.cast::<CopyContext<'_>>() };
+    (context.on_bytes)(u64::try_from(total_bytes_transferred).unwrap_or(0));
+    if context.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        PROGRESS_CANCEL
+    } else {
+        PROGRESS_CONTINUE
+    }
+}
+
+/// Copie un fichier (attributs, dates et flux secondaires compris, comme
+/// l'Explorateur), en refusant d'écraser. `on_bytes` reçoit le nombre
+/// d'octets copiés de ce fichier ; `cancel` interrompt la copie, et Windows
+/// supprime alors le fichier commencé. Chemins longs acceptés.
+pub fn copy_file(
+    from: &Path,
+    to: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut from = verbatim(from)?;
+    from.push(0);
+    let mut to = verbatim(to)?;
+    to.push(0);
+    let mut context = CopyContext { cancel, on_bytes };
+    // SAFETY: chemins UTF-16 terminés par un zéro, vivants pendant l'appel ;
+    // `context` vit pendant tout l'appel (synchrone) et n'est lu que par
+    // `copy_progress`, sur ce thread. Pas de drapeau d'annulation partagé
+    // (pointeur nul, permis) : l'annulation passe par la routine.
+    let ok = unsafe {
+        CopyFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            Some(copy_progress),
+            (&raw mut context).cast(),
+            null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renomme ou déplace **sur le même volume**, sans jamais remplacer : échoue
+/// avec `ERROR_ALREADY_EXISTS` si la cible existe (vérifié par le système,
+/// sans course), et avec `ERROR_NOT_SAME_DEVICE` s'il faudrait copier.
+pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut from = verbatim(from)?;
+    from.push(0);
+    let mut to = verbatim(to)?;
+    to.push(0);
+    // SAFETY: chemins UTF-16 terminés par un zéro, vivants pendant l'appel.
+    // Drapeaux 0 : ni remplacement, ni copie entre volumes.
+    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 11 : icônes et noms de types de Windows.
+// ---------------------------------------------------------------------------
+
+/// `SHFILEINFOW` (696 octets en 64 bits, vérifié ci-dessous).
+#[repr(C)]
+struct ShFileInfo {
+    icon: Handle,
+    icon_index: i32,
+    attributes: u32,
+    display_name: [u16; 260],
+    type_name: [u16; 80],
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ShFileInfo>() == 696);
+
+/// `ICONINFO` (32 octets en 64 bits).
+#[repr(C)]
+struct IconInfo {
+    is_icon: i32,
+    hotspot_x: u32,
+    hotspot_y: u32,
+    mask: Handle,
+    color: Handle,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<IconInfo>() == 32);
+
+/// `BITMAP` (32 octets en 64 bits) : seules la largeur et la hauteur servent.
+#[repr(C)]
+struct Bitmap {
+    kind: i32,
+    width: i32,
+    height: i32,
+    width_bytes: i32,
+    planes: u16,
+    bits_pixel: u16,
+    bits: *mut c_void,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Bitmap>() == 32);
+
+/// `BITMAPINFOHEADER` (40 octets) suivi de place pour trois masques de
+/// couleur, au cas où le pilote en écrirait.
+#[repr(C)]
+struct BitmapInfo {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    clr_used: u32,
+    clr_important: u32,
+    masks: [u32; 3],
+}
+
+const SHGFI_ICON: u32 = 0x0000_0100;
+const SHGFI_TYPENAME: u32 = 0x0000_0400;
+const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x0080;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const DIB_RGB_COLORS: u32 = 0;
+/// Plus grande icône acceptée (une « grande » icône fait 32 à 64 pixels
+/// selon l'échelle de l'écran).
+const MAX_ICON: i32 = 256;
+
+/// Une icône de Windows, prête à encoder.
+pub struct ShellIcon {
+    pub width: u32,
+    pub height: u32,
+    /// Pixels RVBA, lignes de haut en bas.
+    pub rgba: Vec<u8>,
+    /// Nom du type dans la langue de Windows (« Dossier de fichiers »…).
+    pub type_name: String,
+}
+
+/// COM initialisé pour ce thread le temps d'un appel (`SHGetFileInfoW` le
+/// demande), et seulement s'il ne l'était pas déjà.
+struct ComScope(bool);
+
+impl ComScope {
+    fn new() -> ComScope {
+        // SAFETY: argument réservé nul (exigé). S_OK (0) et S_FALSE (1)
+        // demandent un `CoUninitialize` ; un autre mode déjà choisi pour ce
+        // thread (RPC_E_CHANGED_MODE, négatif) n'en demande pas.
+        let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
+        ComScope(hr >= 0)
+    }
+}
+
+impl Drop for ComScope {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: équilibre le `CoInitializeEx` réussi de `new`, sur ce thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// L'icône et le nom de type de `path`. Avec `generic`, d'après le seul nom
+/// (`x.pdf`, ou un dossier si `is_dir`), sans lire le disque : une icône par
+/// extension. Sans, l'icône propre au fichier (`.exe`, `.lnk`, `.ico`).
+pub fn shell_icon(path: &Path, generic: bool, is_dir: bool) -> Option<ShellIcon> {
+    let _com = ComScope::new();
+    let wide = wide_nul(path.as_os_str());
+    // SAFETY: `ShFileInfo` est `repr(C)`, de taille vérifiée ; les zéros sont
+    // une valeur valide pour tous ses champs (entiers, pointeur nul).
+    let mut info: ShFileInfo = unsafe { std::mem::zeroed() };
+    let (attributes, flags) = if generic {
+        let attributes = if is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        (attributes, SHGFI_ICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES)
+    } else {
+        (0, SHGFI_ICON | SHGFI_TYPENAME)
+    };
+    // SAFETY: `wide` est terminé par un zéro ; `info` vit pendant l'appel et
+    // sa taille exacte est passée. L'icône rendue nous appartient : elle est
+    // détruite plus bas dans tous les cas.
+    let ok = unsafe {
+        SHGetFileInfoW(
+            wide.as_ptr(),
+            attributes,
+            &mut info,
+            std::mem::size_of::<ShFileInfo>() as u32,
+            flags,
+        )
+    };
+    if ok == 0 || info.icon.is_null() {
+        return None;
+    }
+    let len = info.type_name.iter().position(|&c| c == 0).unwrap_or(80);
+    let type_name = String::from_utf16_lossy(&info.type_name[..len]);
+    let pixels = icon_pixels(info.icon);
+    // SAFETY: `info.icon` vient de `SHGetFileInfoW` avec SHGFI_ICON :
+    // l'appelant doit la détruire, une fois.
+    unsafe { DestroyIcon(info.icon) };
+    let (width, height, rgba) = pixels?;
+    Some(ShellIcon {
+        width,
+        height,
+        rgba,
+        type_name,
+    })
+}
+
+/// Les pixels RVBA d'une icône en couleurs.
+fn icon_pixels(icon: Handle) -> Option<(u32, u32, Vec<u8>)> {
+    // SAFETY: zéros valides pour `IconInfo` (entiers et pointeurs nuls).
+    let mut info: IconInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `icon` est valide (vient d'être obtenue) ; `info` vit pendant
+    // l'appel. Les deux bitmaps rendues sont à nous : supprimées plus bas.
+    if unsafe { GetIconInfo(icon, &mut info) } == 0 {
+        return None;
+    }
+    let result = if info.color.is_null() {
+        None
+    } else {
+        read_icon(&info)
+    };
+    // SAFETY: bitmaps créées par `GetIconInfo` pour nous, supprimées une fois
+    // (un handle nul est refusé sans dommage).
+    unsafe {
+        DeleteObject(info.color);
+        DeleteObject(info.mask);
+    }
+    result
+}
+
+fn read_icon(info: &IconInfo) -> Option<(u32, u32, Vec<u8>)> {
+    // SAFETY: zéros valides pour `Bitmap`.
+    let mut bitmap: Bitmap = unsafe { std::mem::zeroed() };
+    // SAFETY: `info.color` est une bitmap valide ; `bitmap` vit pendant
+    // l'appel et sa taille exacte est passée.
+    let got = unsafe {
+        GetObjectW(
+            info.color,
+            std::mem::size_of::<Bitmap>() as i32,
+            (&raw mut bitmap).cast(),
+        )
+    };
+    let (w, h) = (bitmap.width, bitmap.height);
+    if got == 0 || w <= 0 || h <= 0 || w > MAX_ICON || h > MAX_ICON {
+        return None;
+    }
+    let size = (w * h * 4) as usize;
+    let mut color = vec![0u8; size];
+    let mut mask = vec![0u8; size];
+    // SAFETY: le DC de l'écran (fenêtre nulle) est toujours disponible ; il
+    // est rendu par `ReleaseDC` ci-dessous.
+    let dc = unsafe { GetDC(null_mut()) };
+    if dc.is_null() {
+        return None;
+    }
+    let read = |bitmap: Handle, out: &mut [u8]| -> bool {
+        let mut header = BitmapInfo {
+            size: 40,
+            width: w,
+            // Négatif : lignes de haut en bas.
+            height: -h,
+            planes: 1,
+            bit_count: 32,
+            compression: 0,
+            size_image: 0,
+            x_pels_per_meter: 0,
+            y_pels_per_meter: 0,
+            clr_used: 0,
+            clr_important: 0,
+            masks: [0; 3],
+        };
+        // SAFETY: `out` fait exactement `w × h × 4` octets, ce qu'écrit un
+        // en-tête 32 bits de `w × h` ; `header` a la place de ses masques ;
+        // `bitmap` n'est sélectionnée dans aucun DC (exigé par GetDIBits).
+        let lines = unsafe {
+            GetDIBits(
+                dc,
+                bitmap,
+                0,
+                h as u32,
+                out.as_mut_ptr().cast(),
+                &mut header,
+                DIB_RGB_COLORS,
+            )
+        };
+        lines == h
+    };
+    let ok = read(info.color, &mut color);
+    let has_mask = !info.mask.is_null() && read(info.mask, &mut mask);
+    // SAFETY: rend le DC obtenu par `GetDC(null)`.
+    unsafe { ReleaseDC(null_mut(), dc) };
+    if !ok {
+        return None;
+    }
+    // BGRA → RVBA. Une icône ancienne n'a pas d'alpha (tout à 0) : la
+    // transparence vient alors du masque (noir = opaque).
+    let no_alpha = color.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+    for (i, pixel) in color.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        pixel.swap(0, 2);
+        if no_alpha {
+            let transparent = has_mask && mask[i * 4] != 0;
+            pixel[3] = if transparent { 0 } else { 255 };
+        }
+    }
+    Some((w as u32, h as u32, color))
 }

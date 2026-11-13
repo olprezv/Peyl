@@ -37,7 +37,7 @@
 //! n'utilise pas `mmap` : sous Windows, un fichier projeté en mémoire ne peut
 //! être ni supprimé ni remplacé.
 
-mod crc32;
+pub(crate) mod crc32;
 pub mod manifest;
 pub mod merge;
 pub mod reader;

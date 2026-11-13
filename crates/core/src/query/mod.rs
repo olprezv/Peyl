@@ -9,6 +9,7 @@
 //! ```
 
 pub mod boolean;
+pub mod filter;
 pub mod fuzzy;
 pub mod names;
 pub mod parser;
@@ -32,6 +33,8 @@ use boolean::Eval;
 pub enum SearchError {
     Parse(ParseError),
     Store(StoreError),
+    /// Un filtre `type:` ou `modifié:` mal écrit (jalon 11).
+    Filter(filter::FilterError),
 }
 
 impl fmt::Display for SearchError {
@@ -39,6 +42,7 @@ impl fmt::Display for SearchError {
         match self {
             SearchError::Parse(e) => write!(f, "erreur de requête : {e}"),
             SearchError::Store(e) => write!(f, "erreur de lecture de l'index : {e}"),
+            SearchError::Filter(e) => write!(f, "{e}"),
         }
     }
 }
@@ -48,6 +52,12 @@ impl std::error::Error for SearchError {}
 impl From<ParseError> for SearchError {
     fn from(e: ParseError) -> Self {
         SearchError::Parse(e)
+    }
+}
+
+impl From<filter::FilterError> for SearchError {
+    fn from(e: filter::FilterError) -> Self {
+        SearchError::Filter(e)
     }
 }
 
@@ -128,14 +138,40 @@ pub fn search_top_in(
     limit: usize,
     scope: Option<&Path>,
 ) -> Result<SearchOutcome, SearchError> {
-    let query = parse(input)?;
+    let (words, filters) = filter::split(input)?;
+    let accept = |doc: DocId| {
+        let meta = index.doc(doc);
+        scope.is_none_or(|s| in_scope(&meta.path, s)) && filters.matches(meta)
+    };
+    // Seulement des filtres (jalon 11) : tous les documents qui y répondent,
+    // à égalité (score 0), par chemin.
+    if words.trim().is_empty() && !filters.is_empty() {
+        let mut docs: Vec<DocId> = (0..index.doc_count()).collect();
+        docs.retain(|&d| accept(d));
+        let total = docs.len();
+        let ranked = best(index, docs.into_iter().map(|d| (d, 0.0)).collect(), limit);
+        return Ok(SearchOutcome {
+            hits: ranked
+                .into_iter()
+                .map(|(doc, score)| Hit {
+                    doc,
+                    score,
+                    location: None,
+                })
+                .collect(),
+            total,
+            only_stopwords: false,
+            corrections: Vec::new(),
+        });
+    }
+    let query = parse(&words)?;
     let plan = plan::build(index, &query)?;
     let (mut docs, only_stopwords) = match boolean::evaluate(index, &plan.root, &plan.leaves) {
         Eval::Unconstrained => (Vec::new(), true),
         Eval::Docs(docs) => (docs, false),
     };
-    if let Some(scope) = scope {
-        docs.retain(|&doc| in_scope(&index.doc(doc).path, scope));
+    if scope.is_some() || !filters.is_empty() {
+        docs.retain(|&d| accept(d));
     }
     let total = docs.len();
 
@@ -250,7 +286,13 @@ pub fn highlights(
     input: &str,
     docs: &[DocId],
 ) -> Result<Vec<Vec<(u32, u32)>>, SearchError> {
-    let query = parse(input)?;
+    // Les filtres ne surlignent rien ; une requête faite seulement de filtres
+    // n'a rien à surligner.
+    let (words, _) = filter::split(input)?;
+    if words.trim().is_empty() {
+        return Ok(vec![Vec::new(); docs.len()]);
+    }
+    let query = parse(&words)?;
     let plan = plan::build(index, &query)?;
     let mut out: Vec<Vec<(u32, u32)>> = vec![Vec::new(); docs.len()];
     for leaf in plan.positive_leaves() {
@@ -368,6 +410,53 @@ mod tests {
             assert!(!in_scope(Path::new(r"D:\Cours\a"), Path::new(r"C:\")));
         }
         assert_eq!(search_top(&index, "fourier", 10).unwrap().total, 4);
+    }
+
+    #[test]
+    fn filtres_type_et_date() {
+        let mut index = InMemoryIndex::new();
+        let day = 86_400 * 1_000_000_000u64;
+        // 2025-06-15 et 2024-06-15, minuit UTC (milieu de journée partout).
+        let (recent, old) = (20_254 * day + day / 2, 19_889 * day + day / 2);
+        for (path, text, modified_ns) in [
+            ("a.pdf", "fourier série", recent),
+            ("b.pdf", "fourier", old),
+            ("c.docx", "fourier", recent),
+            ("d.md", "laplace", recent),
+        ] {
+            let stamp = FileStamp { size: 1, modified_ns };
+            index.add_document(PathBuf::from(path), stamp, &from_string(text.into()));
+        }
+        let names = |q: &str| -> Vec<String> {
+            let mut v: Vec<String> = search(&index, q)
+                .unwrap()
+                .hits
+                .iter()
+                .map(|h| index.doc(h.doc).path.display().to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names("fourier type:pdf"), ["a.pdf", "b.pdf"]);
+        assert_eq!(names("fourier type:pdf modifié:2025"), ["a.pdf"]);
+        assert_eq!(names("fourier -type:pdf"), ["c.docx"]);
+        assert_eq!(names("fourier type:office"), ["c.docx"]);
+        // Seulement des filtres : tous les documents qui y répondent.
+        assert_eq!(names("modifié:2025"), ["a.pdf", "c.docx", "d.md"]);
+        assert_eq!(names("type:pdf modifié:<2025"), ["b.pdf"]);
+        // Le filtre s'applique à toute la requête, même avec OR.
+        assert_eq!(names("fourier OR laplace type:md"), ["d.md"]);
+        assert!(matches!(
+            search(&index, "fourier modifié:2025-13"),
+            Err(SearchError::Filter(_))
+        ));
+        // Les filtres ne sont pas surlignés.
+        let hl = highlights(&index, "fourier type:pdf", &[0]).unwrap();
+        assert_eq!(hl[0].len(), 1);
+        assert_eq!(
+            highlights(&index, "type:pdf", &[0]).unwrap(),
+            vec![Vec::<(u32, u32)>::new()]
+        );
     }
 
     #[test]

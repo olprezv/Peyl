@@ -92,7 +92,8 @@ const TEXT_EXTENSIONS: &[&str] = &[
 ];
 
 /// Images passées à l'OCR (formats lus par Tesseract).
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "jfif", "tif", "tiff", "bmp", "webp", "gif"];
+pub(crate) const IMAGE_EXTENSIONS: &[&str] =
+    &["png", "jpg", "jpeg", "jfif", "tif", "tiff", "bmp", "webp", "gif"];
 
 /// Le format d'un fichier, d'après son extension.
 pub fn file_kind(path: &Path) -> Option<FileKind> {

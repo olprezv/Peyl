@@ -128,3 +128,68 @@ fn surveillance_d_un_seul_dossier() {
         "sous-dossier non surveillé : {seen:?}"
     );
 }
+
+/// Jalon 11 : déplacer vers un **autre volume** = copier, puis retirer la
+/// source, seulement si tout a été copié. Le dossier temporaire de Windows
+/// (C:) et le dossier de compilation (D: sur cette machine) donnent deux
+/// volumes ; sinon le test ne vérifie que le cas d'un seul volume.
+#[test]
+fn deplacer_vers_un_autre_volume() {
+    use indexfiles_core::transfer::{self, Mode};
+    use std::sync::atomic::AtomicBool;
+
+    let src = std::env::temp_dir()
+        .join("indexfiles-core-tests")
+        .join("autre-volume");
+    let _ = fs::remove_dir_all(&src);
+    fs::create_dir_all(src.join("TD").join("sous")).unwrap();
+    fs::write(src.join("TD").join("a.txt"), "a").unwrap();
+    fs::write(src.join("TD").join("sous").join("b.txt"), "bb").unwrap();
+    fs::write(src.join("seul.txt"), "s").unwrap();
+    let dst = scratch("autre-volume");
+    let drive = |p: &std::path::Path| p.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
+    let two_volumes = drive(&src) != drive(&dst);
+
+    let cancel = AtomicBool::new(false);
+    let report = transfer::transfer(
+        &[src.join("TD"), src.join("seul.txt")],
+        &dst,
+        Mode::Move,
+        &cancel,
+        &mut |_| {},
+    );
+    assert_eq!(report.failed(), 0, "{report:?}");
+    assert_eq!(
+        fs::read_to_string(dst.join("TD").join("sous").join("b.txt")).unwrap(),
+        "bb"
+    );
+    assert_eq!(fs::read_to_string(dst.join("seul.txt")).unwrap(), "s");
+    assert!(
+        !src.join("TD").exists() && !src.join("seul.txt").exists(),
+        "sources retirées"
+    );
+    if two_volumes {
+        assert_eq!(report.files, 3, "copiés octet par octet");
+    }
+
+    // Un lien vers un dossier dans la source : pas suivi, donc copie
+    // incomplète, donc la source est gardée.
+    #[cfg(windows)]
+    if two_volumes {
+        fs::create_dir_all(src.join("avec-lien")).unwrap();
+        fs::write(src.join("avec-lien").join("x.txt"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(src.join("avec-lien").join("jonction"))
+            .arg(src.join("avec-lien"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J");
+        let report = transfer::transfer(&[src.join("avec-lien")], &dst, Mode::Move, &cancel, &mut |_| {});
+        assert_eq!(report.links_skipped, 1);
+        assert!(report.items[0].source_kept, "{report:?}");
+        assert!(src.join("avec-lien").join("x.txt").exists(), "source gardée");
+        assert!(dst.join("avec-lien").join("x.txt").exists(), "le reste est copié");
+        assert!(!dst.join("avec-lien").join("jonction").exists());
+    }
+}
