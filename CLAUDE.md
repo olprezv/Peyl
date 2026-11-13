@@ -46,8 +46,10 @@ est écrit de zéro.
    - Question ouverte : WebView2 contacte Microsoft (voir `docs/jalon6.md`, section 9.3).
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
    **✔ terminé** (explication et mesures : `docs/jalon7.md`)
-   - Tous les jalons prévus sont faits. La suite (explorateur de fichiers, pistes de
-     `docs/jalon7.md` section 12) ne démarre que sur demande explicite.
+8. Performance, suite : analyse en parallèle, rang des chemins, CRC rapide, fusion au
+   fil de l'eau. **✔ terminé** (explication et mesures : `docs/jalon8.md`)
+   - La suite (explorateur de fichiers, pistes de `docs/jalon8.md` section 7) ne démarre
+     que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -99,6 +101,7 @@ target\release\indexfiles-bench corpus target\bench\synth --files 20000
 target\release\indexfiles-bench index target\bench\synth --index-dir target\bench\idx-synth [--threads N]
 target\release\indexfiles-bench extract target\bench\synth [--every N]
 target\release\indexfiles-bench search --index-dir target\bench\idx-synth --suite synth|rust
+target\release\indexfiles-bench compact --index-dir target\bench\idx-synth   # un seul segment (jalon 8)
 ```
 
 Application (depuis `ui/`, après `npm install`) :

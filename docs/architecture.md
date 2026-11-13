@@ -1,7 +1,8 @@
 # Architecture
 
-Statut : **jalons 1 à 7 réalisés**. L'application (jalon 6) est expliquée dans
-[`jalon6.md`](jalon6.md), les mesures et optimisations (jalon 7) dans [`jalon7.md`](jalon7.md). Les sections 1 à 6 décrivent le code tel qu'il est,
+Statut : **jalons 1 à 8 réalisés**. L'application (jalon 6) est expliquée dans
+[`jalon6.md`](jalon6.md), les mesures et optimisations dans [`jalon7.md`](jalon7.md) et
+[`jalon8.md`](jalon8.md). Les sections 1 à 6 décrivent le code tel qu'il est,
 et les écarts avec la proposition initiale sont listés en section 9. Le format sur disque
 est détaillé octet par octet, avec un exemple réel, dans [`jalon2.md`](jalon2.md) (les
 segments) et [`jalon5.md`](jalon5.md) (le manifeste v2, l'écriture incrémentale).
@@ -35,7 +36,8 @@ IndexFiles/
 │   │       │   └── mod.rs         pipeline complet, détection de langue
 │   │       ├── index/          ÉCRIT DE ZÉRO
 │   │       │   ├── mod.rs         Posting, DocMeta, FileStamp, trait IndexRead
-│   │       │   └── memory.rs      InMemoryIndex (analyse au fil de l'eau + cache)
+│   │       │   ├── analyzed.rs    Analyzer, AnalyzedDoc : analyse d'un document, par thread (jalon 8)
+│   │       │   └── memory.rs      InMemoryIndex : ajout des documents analysés
 │   │       ├── query/          ÉCRIT DE ZÉRO
 │   │       │   ├── parser.rs      requête texte → AST (mots, mot~, "phrases")
 │   │       │   ├── plan.rs        résolution des feuilles : termes, phrases, mots approchés
@@ -46,16 +48,17 @@ IndexFiles/
 │   │       ├── snippet.rs      extraits : relire, redécouper, surligner (jalon 6)
 │   │       ├── store/          ÉCRIT DE ZÉRO (jalon 2)
 │   │       │   ├── varint.rs      entiers à longueur variable, lecture bornée
-│   │       │   ├── crc32.rs       somme de contrôle
+│   │       │   ├── crc32.rs       somme de contrôle (slicing-by-16, jalon 8)
 │   │       │   ├── strtable.rs    table de chaînes triées, préfixes partagés, blocs
-│   │       │   ├── segment.rs     format du segment ; postings lus à la demande (jalon 7)
+│   │       │   ├── segment.rs     format du segment ; postings lus à la demande (jalon 7),
+│   │       │   │                  écrits au fil de l'eau (jalon 8)
 │   │       │   ├── manifest.rs    MANIFEST v2 : segments, suppressions, échecs (jalon 5)
 │   │       │   ├── reader.rs      DiskIndex : plusieurs segments lus comme un seul (jalon 5)
 │   │       │   ├── writer.rs      Index : écrivain unique, validations, instantanés (jalon 5)
 │   │       │   ├── merge.rs       fusion de segments, politique par niveaux (jalon 5)
 │   │       │   └── mod.rs         erreurs, enregistrement complet, ménage
 │   │       ├── sync.rs         réconciliation disque ↔ index, incrémentale, interruptible,
-│   │       │                   extraction en parallèle (jalon 7)
+│   │       │                   extraction (jalon 7) et analyse (jalon 8) en parallèle
 │   │       ├── watch/          surveillance des dossiers (jalon 5)
 │   │       │   ├── mod.rs      watcher, regroupement des rafales, boucle watch::run
 │   │       │   └── win32.rs    FFI kernel32 écrite à la main (seul code unsafe)
@@ -354,6 +357,11 @@ mises à jour incrémentales et la recherche concurrente (jalon 5).
   (lecture positionnée). Le fichier reste ouvert, en partage avec suppression : le ménage
   peut supprimer un segment qu'une recherche lit encore. Toujours pas de `mmap`, qui
   empêcherait sous Windows de supprimer le fichier. (Jusqu'au jalon 6 : lu en entier.)
+  Le CRC des postings est toujours vérifié à l'ouverture, 16 octets à la fois depuis le
+  jalon 8 (ouverture 2,8 à 3 fois plus rapide).
+- **Écriture** (jalon 8) : les postings d'un nouveau segment (lot ou fusion) partent dans
+  le fichier temporaire terme par terme ; seuls le vocabulaire, les clés sans accents et
+  la table des documents restent en mémoire jusqu'au pied.
 - **Concurrence entre processus** : si le segment disparaît pendant l'ouverture, on relit
   le manifeste ; « accès refusé » pendant un remplacement provoque un nouvel essai bref.
 - **Jalon 5 (réalisé)** : plusieurs segments par manifeste, documents supprimés notés
@@ -513,6 +521,12 @@ La surface d'attaque est donc surtout la lecture des formats.
     (fichiers ouverts en partage avec suppression). `search_top` : seuls les meilleurs
     sont triés et localisés. Vocabulaire mis à plat par instantané pour la recherche
     approchée. Format sur disque inchangé.
+32. **Jalon 8** ([`jalon8.md`](jalon8.md)) : analyse dans les threads d'extraction
+    (`Analyzer`, un par thread ; le thread appelant ne fait que l'ajout au lot, dans
+    l'ordre du parcours : segments toujours identiques). Rang des chemins par instantané
+    pour les égalités de score. CRC en slicing-by-16, vérification complète gardée à
+    l'ouverture (le report en arrière-plan aurait affaibli la garantie). Postings écrits au
+    fil de l'eau. Format sur disque inchangé.
 
 ## 10. Environnement de développement
 

@@ -594,6 +594,9 @@ dernière page d'un PDF de 400 pages (le pire cas : tout le document est relu) p
 
 ## 12. Ce qui reste lent, et les pistes
 
+> Jalon 8 : l'analyse en parallèle, la négation seule, l'ouverture et la fusion au fil de
+> l'eau ont été traitées ; voir [`jalon8.md`](jalon8.md).
+
 | point | mesure | piste |
 |---|---|---|
 | première indexation à froid | 24 min pour 66 000 fichiers | limite du disque et de l'antivirus ; rien à gagner dans le code |

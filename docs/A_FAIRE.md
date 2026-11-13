@@ -1,9 +1,9 @@
 # À faire à la reprise (état au 2026-11-13)
 
-Jalon 7 **terminé et commité** : banc d'essai (`crates/bench`), optimisations de
-l'indexation, de la mémoire et de la recherche, chemins de plus de 260 caractères. Les
-218 tests passent. L'explication et toutes les mesures sont dans `docs/jalon7.md`. Rien
-n'est en cours. Les sept jalons prévus sont faits.
+Jalon 8 **terminé et commité** : analyse dans les threads d'extraction, rang des chemins
+pour les égalités de score, CRC en slicing-by-16 (ouverture 2,8 fois plus rapide), postings
+écrits au fil de l'eau. Les 223 tests passent. L'explication et les mesures sont dans
+`docs/jalon8.md` (le jalon 7 dans `docs/jalon7.md`). Rien n'est en cours.
 
 ## À faire par l'auteur
 - **Essayer la fenêtre** (rien de visuel n'a pu être vérifié, l'écran était utilisé) :
@@ -27,11 +27,15 @@ n'est en cours. Les sept jalons prévus sont faits.
   démarrage en option, désactivé par défaut.
 - Jalon 7 : pas de profileur ni de dépendance nouvelle ; threads d'extraction = un quart
   des cœurs (1 à 4), 1 avec l'OCR ; format sur disque inchangé.
+- Jalon 8 : vérification du CRC gardée complète à l'ouverture (pas de report en
+  arrière-plan) ; analyse dans les threads d'extraction, résultats toujours remis dans
+  l'ordre ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
 - Objectif long terme : un **explorateur de fichiers**, pas seulement un moteur.
-- Pistes de performance restantes : `docs/jalon7.md`, section 12 (analyse en parallèle,
-  négation seule, ouverture sans relire tout le fichier, fusion au fil de l'eau).
+- Pistes de performance restantes : `docs/jalon8.md`, section 7 (pic de mémoire à 3
+  threads dû aux caches d'analyse, file bloquée par un gros fichier, taille/date sur le
+  thread appelant, rangs des chemins calculés en arrière-plan).
 
 ## Pistes notées (plus tard)
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
