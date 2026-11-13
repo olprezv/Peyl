@@ -315,14 +315,29 @@ struct Done {
     took: Duration,
 }
 
+/// Extrait le fichier d'un `Job`. Une panique dans un extracteur (bibliothèque
+/// de lecture d'un format, fichier piégé) devient un échec ordinaire : le
+/// fichier est noté illisible puis ignoré. Sans cela, dans un thread
+/// d'extraction, la panique tuerait le thread sans rendre de résultat, et la
+/// passe attendrait ce résultat pour toujours.
 fn extract_job(job: Job, extract_options: &ExtractOptions<'_>) -> Done {
     let start = Instant::now();
-    let result = extract::extract_file(&job.path, extract_options);
+    let result = without_panic(|| extract::extract_file(&job.path, extract_options));
     Done {
         job,
         result,
         took: start.elapsed(),
     }
+}
+
+fn without_panic(
+    extract: impl FnOnce() -> Result<extract::Extracted, ExtractError>,
+) -> Result<extract::Extracted, ExtractError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract)).unwrap_or_else(|_| {
+        Err(ExtractError::Io(std::io::Error::other(
+            "erreur interne pendant la lecture du fichier",
+        )))
+    })
 }
 
 /// L'extraction des fichiers, sur le thread appelant ou en parallèle
@@ -683,5 +698,21 @@ impl Pass<'_> {
             self.report.generation = report.generation;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une panique dans un extracteur devient un échec ordinaire (fichier
+    /// noté illisible), au lieu de tuer un thread d'extraction et de bloquer
+    /// la passe qui attend son résultat.
+    #[test]
+    fn panique_d_un_extracteur_devient_un_echec() {
+        let result = without_panic(|| panic!("extracteur piégé"));
+        assert!(matches!(result, Err(ExtractError::Io(_))));
+        let ok = without_panic(|| Ok(extract::text::from_string("ok".into())));
+        assert!(ok.is_ok());
     }
 }

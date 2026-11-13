@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use indexfiles_core::store::Commit;
 use indexfiles_core::watch::{self, WatchOptions};
 use indexfiles_core::{
-    BuildOptions, DiskIndex, InMemoryIndex, Index, IndexRead, StoreError, build_index, search, sync,
+    BuildOptions, DiskIndex, InMemoryIndex, Index, IndexRead, StoreError, build_index, search, search_top,
+    sync,
 };
 
 fn corpus_dir() -> PathBuf {
@@ -133,6 +134,18 @@ fn assert_same_as_fresh(index: &impl IndexRead, root: &Path, context: &str) {
             results(&fresh, root, query),
             "{context} : requête {query}"
         );
+        // Jalon 7 : les k meilleurs (tri et localisation partiels, segments
+        // multiples) sont exactement le début du classement complet.
+        let all = search(index, query).unwrap();
+        for k in 1..=3 {
+            let top = search_top(index, query, k).unwrap();
+            assert_eq!(top.total, all.hits.len(), "{context} : total de {query}");
+            assert_eq!(
+                top.hits,
+                all.hits[..k.min(all.hits.len())],
+                "{context} : {k} meilleurs de {query}"
+            );
+        }
     }
 }
 
