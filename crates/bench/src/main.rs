@@ -17,6 +17,7 @@
 
 mod corpus;
 mod formats;
+mod profile;
 mod suite;
 
 use std::path::{Path, PathBuf};
@@ -77,6 +78,14 @@ enum Command {
         #[arg(long)]
         stat_first: bool,
     },
+    /// Chronomètre l'analyse étape par étape, sur des textes déjà extraits
+    /// (jalon 9).
+    Analyze {
+        corpus: PathBuf,
+        /// Ne garde qu'un fichier sur N (les textes restent en mémoire).
+        #[arg(long, default_value_t = 8)]
+        every: usize,
+    },
     /// Fusionne tout l'index en un seul segment (jalon 8 : comparer deux
     /// index octet pour octet, quel que soit leur découpage en segments).
     Compact {
@@ -117,6 +126,7 @@ fn main() {
             stat_first,
         } => run_extract(&corpus, every, stat_first),
         Command::Compact { index_dir } => run_compact(&index_dir),
+        Command::Analyze { corpus, every } => profile::run_analyze(&corpus, every),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");

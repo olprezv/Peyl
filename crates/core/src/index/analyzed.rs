@@ -25,13 +25,13 @@
 //! résultat est exactement celui de l'analyse en un seul morceau, quel que
 //! soit le thread qui a analysé le document.
 
+use super::strmap::StrMap;
 use crate::analysis::{self, Language, WordForms, tokenizer::tokenize};
 use crate::extract::Extracted;
-use crate::hash::FxHashMap;
 use crate::location::LocationMap;
 
-/// Au-delà de cette estimation de sa mémoire, un [`Analyzer`] vide son cache
-/// entre deux documents. Le cache n'est qu'un raccourci : le vider ne change
+/// Au-delà de cette mémoire (capacités réelles de ses tables depuis le jalon 9,
+/// une estimation avant), un [`Analyzer`] vide son cache entre deux documents. Le cache n'est qu'un raccourci : le vider ne change
 /// pas le résultat, seulement le temps (les mots sont racinisés de nouveau).
 const CACHE_BYTES: usize = 16 << 20;
 
@@ -97,29 +97,30 @@ impl AnalyzedDoc {
     }
 }
 
-/// Une forme écrite d'un mot (`Théorème`, dans une langue), analysée.
-#[derive(Debug)]
-struct Form {
-    /// Le terme, dans la numérotation propre à l'`Analyzer`.
-    term: u32,
-    unaccented: Box<str>,
-}
+/// Valeur du cache de mots pour un mot vide ou un token trop long.
+const STOPWORD: (u32, u32) = (u32::MAX, u32::MAX);
 
 /// L'analyseur d'un thread : un cache des mots déjà analysés, et de quoi
 /// regrouper les positions par terme sans table de hachage par token.
+///
+/// Toutes les chaînes du cache sont rangées bout à bout ([`StrMap`],
+/// jalon 9) : 2,5 fois moins de mémoire qu'avec une `HashMap<Box<str>, _>`
+/// par table, et sa taille est mesurée sur les capacités réelles.
 #[derive(Debug)]
 pub struct Analyzer {
     /// Numéro unique de ce cache (un nouveau à chaque remise à zéro) : l'index
     /// en mémoire y rattache sa correspondance entre les numéros de termes de
     /// l'analyseur et les siens.
     id: u64,
-    /// Token brut → forme (`None` : mot vide ou trop long), une table par
-    /// langue (le même mot n'a pas la même racine en français et en anglais).
-    words: [FxHashMap<Box<str>, Option<u32>>; 2],
-    forms: Vec<Form>,
-    /// Terme → numéro propre à l'analyseur, et texte de chaque numéro.
-    term_ids: FxHashMap<Box<str>, u32>,
-    term_text: Vec<Box<str>>,
+    /// Token brut → (forme, terme) ([`STOPWORD`] : mot vide ou trop long), une
+    /// table par langue (le même mot n'a pas la même racine en français et en
+    /// anglais). Le terme est rangé avec la forme : pas d'accès de plus.
+    words: [StrMap<(u32, u32)>; 2],
+    /// Clé sans accents de chaque forme : (début, longueur) dans `unaccented`.
+    forms: Vec<(u32, u32)>,
+    unaccented: String,
+    /// Les termes ; le numéro d'un terme est son numéro d'entrée.
+    terms: StrMap<()>,
     /// Pour chaque terme : (numéro du document en cours, rang du terme dans
     /// ce document). Un numéro de document ancien veut dire « pas encore vu
     /// dans ce document » : rien à remettre à zéro entre deux documents.
@@ -128,8 +129,6 @@ pub struct Analyzer {
     form_seen: Vec<u32>,
     /// Numéro du document en cours (commence à 1 : 0 veut dire « jamais »).
     stamp: u32,
-    /// Estimation de la mémoire du cache.
-    bytes: usize,
 }
 
 impl Default for Analyzer {
@@ -139,12 +138,11 @@ impl Default for Analyzer {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             words: Default::default(),
             forms: Vec::new(),
-            term_ids: FxHashMap::default(),
-            term_text: Vec::new(),
+            unaccented: String::new(),
+            terms: StrMap::default(),
             term_slot: Vec::new(),
             form_seen: Vec::new(),
             stamp: 0,
-            bytes: 0,
         }
     }
 }
@@ -154,13 +152,29 @@ impl Analyzer {
         Self::default()
     }
 
+    /// Mémoire du cache (capacités réservées, comparée à `CACHE_BYTES`).
+    fn bytes(&self) -> usize {
+        self.words[0].bytes()
+            + self.words[1].bytes()
+            + self.forms.capacity() * 8
+            + self.unaccented.capacity()
+            + self.terms.bytes()
+            + self.term_slot.capacity() * 8
+            + self.form_seen.capacity() * 4
+    }
+
+    /// Mémoire du cache, et nombre de formes écrites qu'il contient.
+    pub fn cache_stats(&self) -> (usize, usize) {
+        (self.bytes(), self.forms.len())
+    }
+
     /// Analyse un document : langue, positions de chaque terme, débuts
     /// d'unité (pages, lignes…).
     ///
     /// Un mot vide ou un token trop long ne produit pas de terme mais occupe
     /// une position, comme à la requête.
     pub fn analyze(&mut self, extracted: &Extracted) -> AnalyzedDoc {
-        if self.bytes > CACHE_BYTES || self.stamp == u32::MAX {
+        if self.bytes() > CACHE_BYTES || self.stamp == u32::MAX {
             *self = Analyzer::default();
         }
         self.stamp += 1;
@@ -192,23 +206,23 @@ impl Analyzer {
         for unit in &units {
             unit_starts.push(position);
             for token in tokenize(unit) {
-                let form = match self.words[lang].get(token.text) {
-                    Some(&form) => form,
+                let (form, term) = match self.words[lang].get(token.text) {
+                    Some(entry) => entry,
                     None => {
-                        let form = analysis::analyze_word(language, token.text).map(|f| self.add_form(f));
-                        self.bytes += 48 + token.text.len();
-                        self.words[lang].insert(token.text.into(), form);
-                        form
+                        let entry = analysis::analyze_word(language, token.text)
+                            .map_or(STOPWORD, |f| self.add_form(f));
+                        self.words[lang].insert_new(token.text, entry);
+                        entry
                     }
                 };
-                if let Some(form) = form {
-                    let term = self.forms[form as usize].term as usize;
+                if form != STOPWORD.0 {
+                    let term = term as usize;
                     let (seen, slot) = self.term_slot[term];
                     let slot = if seen == stamp {
                         slot as usize
                     } else {
                         let slot = doc.positions.len();
-                        doc.terms.push_str(&self.term_text[term]);
+                        doc.terms.push_str(self.terms.key(term as u32));
                         doc.ends.push(doc.terms.len() as u32);
                         doc.positions.push(Vec::new());
                         doc.term_refs.push(term as u32);
@@ -218,8 +232,10 @@ impl Analyzer {
                     doc.positions[slot].push(position);
                     if self.form_seen[form as usize] != stamp {
                         self.form_seen[form as usize] = stamp;
+                        let (start, len) = self.forms[form as usize];
                         doc.key_terms.push(slot as u32);
-                        doc.keys.push_str(&self.forms[form as usize].unaccented);
+                        doc.keys
+                            .push_str(&self.unaccented[start as usize..(start + len) as usize]);
                         doc.key_ends.push(doc.keys.len() as u32);
                         doc.form_refs.push(form);
                     }
@@ -232,27 +248,20 @@ impl Analyzer {
         doc
     }
 
-    /// Enregistre une forme nouvelle ; renvoie son numéro.
-    fn add_form(&mut self, forms: WordForms) -> u32 {
-        let term = match self.term_ids.get(forms.term.as_str()) {
-            Some(&id) => id,
+    /// Enregistre une forme nouvelle ; renvoie son numéro et celui de son terme.
+    fn add_form(&mut self, forms: WordForms) -> (u32, u32) {
+        let term = match self.terms.position(&forms.term) {
+            Some(id) => id,
             None => {
-                let id = self.term_text.len() as u32;
-                self.bytes += 64 + 2 * forms.term.len();
-                let text: Box<str> = forms.term.into();
-                self.term_ids.insert(text.clone(), id);
-                self.term_text.push(text);
                 self.term_slot.push((0, 0));
-                id
+                self.terms.insert_new(&forms.term, ())
             }
         };
-        self.bytes += 32 + forms.unaccented.len();
-        self.forms.push(Form {
-            term,
-            unaccented: forms.unaccented.into(),
-        });
+        let start = u32::try_from(self.unaccented.len()).expect("cache de mots trop grand");
+        self.unaccented.push_str(&forms.unaccented);
+        self.forms.push((start, forms.unaccented.len() as u32));
         self.form_seen.push(0);
-        (self.forms.len() - 1) as u32
+        ((self.forms.len() - 1) as u32, term)
     }
 }
 
@@ -300,7 +309,7 @@ mod tests {
                 assert_eq!(shared.analyze(&extracted), Analyzer::new().analyze(&extracted));
             }
         }
-        shared.bytes = CACHE_BYTES + 1;
+        shared.stamp = u32::MAX; // remis à zéro à la prochaine analyse
         let extracted = from_string(texts[0].into());
         assert_eq!(shared.analyze(&extracted), Analyzer::new().analyze(&extracted));
         assert_eq!(shared.stamp, 1, "cache vidé");
@@ -346,7 +355,7 @@ mod tests {
         let (mut a, mut b) = (Analyzer::new(), Analyzer::new());
         let alternating = build(Box::new(move |i, d| {
             if i == RESET_AT {
-                a.bytes = CACHE_BYTES + 1; // remis à zéro à la prochaine analyse
+                a.stamp = u32::MAX; // remis à zéro à la prochaine analyse
             }
             if i % 2 == 0 { a.analyze(d) } else { b.analyze(d) }
         }));

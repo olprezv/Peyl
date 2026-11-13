@@ -50,11 +50,13 @@ pub fn stem(language: Language, word: &str) -> String {
 pub fn detect_language(units: &[&str]) -> Language {
     let (mut french, mut english) = (0usize, 0usize);
     let tokens = units.iter().flat_map(|u| tokenize(u)).take(DETECTION_SAMPLE);
+    // Un seul tampon pour les minuscules, une seule recherche par token (jalon 9).
+    let mut word = String::new();
     for token in tokens {
-        let word = normalize::lowercase(token.text);
-        match (stopwords::is_french(&word), stopwords::is_english(&word)) {
-            (true, false) => french += 1,
-            (false, true) => english += 1,
+        normalize::lowercase_into(token.text, &mut word);
+        match stopwords::flags(&word) {
+            stopwords::FR => french += 1,
+            stopwords::EN => english += 1,
             _ => {}
         }
     }

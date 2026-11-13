@@ -5,8 +5,9 @@
 //! isolées issues des élisions (l', d', qu'…) et des contractions anglaises
 //! (it's, don't…) y sont.
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
+
+use crate::hash::FxHashMap;
 
 const FRENCH: &[&str] = &[
     "a", "à", "ai", "au", "aux", "avec", "c", "ça", "car", "ce", "ceci", "cela", "celle", "celles", "celui",
@@ -26,24 +27,42 @@ const ENGLISH: &[&str] = &[
     "where", "which", "who", "whom", "will", "with", "would", "you", "your",
 ];
 
-fn set(
-    cell: &'static OnceLock<HashSet<&'static str>>,
-    words: &'static [&'static str],
-) -> &'static HashSet<&'static str> {
-    cell.get_or_init(|| words.iter().copied().collect())
+/// Le mot est un mot vide français.
+pub const FR: u8 = 1;
+/// Le mot est un mot vide anglais.
+pub const EN: u8 = 2;
+
+/// Mot vide → langues ([`FR`], [`EN`], ou les deux). Une seule table, hachée
+/// par FxHash (jalon 9) : la détection de la langue en fait une recherche par
+/// token sur les 2 000 premiers de chaque document, et deux `HashSet` à
+/// SipHash y coûtaient plus que le découpage en tokens lui-même.
+fn table() -> &'static FxHashMap<&'static str, u8> {
+    static TABLE: OnceLock<FxHashMap<&'static str, u8>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = FxHashMap::default();
+        for (words, flag) in [(FRENCH, FR), (ENGLISH, EN)] {
+            for &word in words {
+                *table.entry(word).or_insert(0) |= flag;
+            }
+        }
+        table
+    })
 }
 
-static FRENCH_SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-static ENGLISH_SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+/// Les langues dont `word` (en minuscules, accents conservés) est un mot vide :
+/// 0, [`FR`], [`EN`] ou `FR | EN`.
+pub fn flags(word: &str) -> u8 {
+    table().get(word).copied().unwrap_or(0)
+}
 
 /// Mot vide français ? (`word` en minuscules, accents conservés)
 pub fn is_french(word: &str) -> bool {
-    set(&FRENCH_SET, FRENCH).contains(word)
+    flags(word) & FR != 0
 }
 
 /// Mot vide anglais ? (`word` en minuscules)
 pub fn is_english(word: &str) -> bool {
-    set(&ENGLISH_SET, ENGLISH).contains(word)
+    flags(word) & EN != 0
 }
 
 /// Mot vide dans l'une ou l'autre langue.
@@ -51,7 +70,7 @@ pub fn is_english(word: &str) -> bool {
 /// L'index et les requêtes utilisent la même liste combinée : un mot retiré à
 /// l'indexation l'est aussi dans la requête, quelle que soit la langue.
 pub fn is_stopword(word: &str) -> bool {
-    is_french(word) || is_english(word)
+    flags(word) != 0
 }
 
 #[cfg(test)]
@@ -71,8 +90,18 @@ mod tests {
 
     #[test]
     fn listes_sans_doublon() {
-        assert_eq!(set(&FRENCH_SET, FRENCH).len(), FRENCH.len());
-        assert_eq!(set(&ENGLISH_SET, ENGLISH).len(), ENGLISH.len());
+        for list in [FRENCH, ENGLISH] {
+            let distinct: std::collections::HashSet<&str> = list.iter().copied().collect();
+            assert_eq!(distinct.len(), list.len());
+        }
+        // La table combinée contient chaque mot des deux listes, avec ses langues.
+        assert_eq!(flags("le"), FR);
+        assert_eq!(flags("the"), EN);
+        let both = FRENCH.iter().filter(|w| ENGLISH.contains(w)).count();
+        assert_eq!(table().len(), FRENCH.len() + ENGLISH.len() - both);
+        for w in FRENCH.iter().filter(|w| ENGLISH.contains(w)) {
+            assert_eq!(flags(w), FR | EN, "{w}");
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@
 
 mod analyzed;
 mod memory;
+mod strmap;
 
 pub use analyzed::{AnalyzedDoc, Analyzer};
 pub use memory::InMemoryIndex;

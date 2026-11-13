@@ -9,6 +9,19 @@ use super::tokenizer::is_combining_mark;
 /// raciniseurs travaillent sur des lettres accentuées précomposées.
 pub fn lowercase(token: &str) -> String {
     let mut out = String::with_capacity(token.len());
+    lowercase_into(token, &mut out);
+    out
+}
+
+/// Comme [`lowercase`], dans `out` (vidé d'abord) : sans allocation quand le
+/// tampon est réutilisé (jalon 9). Un token ASCII (le cas le plus courant) est
+/// converti octet par octet ; il ne peut pas contenir de marque combinante.
+pub fn lowercase_into(token: &str, out: &mut String) {
+    out.clear();
+    if token.is_ascii() {
+        out.extend(token.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+        return;
+    }
     for c in token.chars().flat_map(char::to_lowercase) {
         if is_combining_mark(c)
             && let Some(prev) = out.pop()
@@ -24,7 +37,6 @@ pub fn lowercase(token: &str) -> String {
         }
         out.push(c);
     }
-    out
 }
 
 /// Compose une lettre de base minuscule et une marque combinante.
