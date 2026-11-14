@@ -35,6 +35,10 @@
 //! | `GetIconInfo`, `DestroyIcon`, `GetDC`, `ReleaseDC` | `user32` : lire l'icône (jalon 11) |
 //! | `GetObjectW`, `GetDIBits`, `DeleteObject` | `gdi32` : ses pixels (jalon 11)      |
 //! | `AssocQueryStringW`      | `shlwapi` : le programme qui ouvre un type (jalon 11) |
+//! | `SHCreateItemFromParsingName` + `IShellItemImageFactory::GetImage` | `shell32` : vignettes (jalon 14) |
+//! | `GetFileAttributesW`     | fichiers dans le nuage, à ne pas télécharger (jalon 14) |
+//! | `RoActivateInstance`, `RoGetActivationFactory`, `WindowsCreateString` | `runtimeobject` : WinRT, pour `Windows.Data.Pdf` (jalon 14) |
+//! | `CreateRandomAccessStreamOnFile`, `CreateStreamOverRandomAccessStream` | `shcore` : flux pour le moteur PDF de Windows (jalon 14) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -1121,4 +1125,643 @@ pub fn associated_executable(ext: &str) -> Option<std::path::PathBuf> {
     }
     let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
     (end > 0).then(|| std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end])))
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 14 : les vignettes de Windows (`IShellItemImageFactory`).
+// ---------------------------------------------------------------------------
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHCreateItemFromParsingName(
+        path: *const u16,
+        bind_context: *mut c_void,
+        riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileAttributesW(path: *const u16) -> u32;
+}
+
+/// `{BCC18B79-BA16-442F-80C4-8A59C30C463B}` (`ShObjIdl_core.h`).
+const IID_ISHELLITEMIMAGEFACTORY: Guid = Guid {
+    data1: 0xbcc1_8b79,
+    data2: 0xba16,
+    data3: 0x442f,
+    data4: [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b],
+};
+
+/// `SIIGBF_*` (`ShObjIdl_core.h`).
+const SIIGBF_RESIZETOFIT: u32 = 0x0;
+const SIIGBF_BIGGERSIZEOK: u32 = 0x1;
+const SIIGBF_ICONONLY: u32 = 0x4;
+const SIIGBF_THUMBNAILONLY: u32 = 0x8;
+
+/// Fichiers « dans le nuage » (OneDrive…) : lire leur contenu les
+/// téléchargerait. On n'en demande que l'icône.
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+
+/// Plus grande vignette acceptée (côté, en pixels).
+pub const MAX_THUMBNAIL: u32 = 1024;
+
+/// `SIZE` (`windef.h`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Size {
+    cx: i32,
+    cy: i32,
+}
+
+/// La table de méthodes d'`IShellItemImageFactory`, dans l'ordre du SDK :
+/// les trois d'`IUnknown`, puis `GetImage`. Seules `release` et `GetImage`
+/// servent ; les autres gardent les places.
+#[repr(C)]
+#[allow(dead_code)]
+struct ImageFactoryVtbl {
+    query_interface: unsafe extern "system" fn(*mut ImageFactory, *const Guid, *mut *mut c_void) -> i32,
+    add_ref: unsafe extern "system" fn(*mut ImageFactory) -> u32,
+    release: unsafe extern "system" fn(*mut ImageFactory) -> u32,
+    get_image: unsafe extern "system" fn(*mut ImageFactory, Size, u32, *mut Handle) -> i32,
+}
+
+#[repr(C)]
+struct ImageFactory {
+    vtbl: *const ImageFactoryVtbl,
+}
+
+/// Une vignette, prête à encoder.
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    /// Pixels RVBA, lignes de haut en bas, alpha non prémultiplié.
+    pub rgba: Vec<u8>,
+    /// Vraie vignette (le contenu du fichier) ; sinon, une grande icône.
+    pub real: bool,
+}
+
+/// L'objet `IShellItemImageFactory` d'un chemin, relâché à la fin.
+struct Factory(*mut ImageFactory);
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` vient d'un `SHCreateItemFromParsingName` réussi, qui
+        // nous en a donné une référence ; elle est rendue une fois.
+        unsafe { ((*(*self.0).vtbl).release)(self.0) };
+    }
+}
+
+/// La vignette de `path` que montre l'Explorateur, dans un carré de `size`
+/// pixels au plus : la première page d'un PDF ou d'un document Office, une
+/// image réduite, l'image d'une vidéo… selon les modules installés. Sans
+/// vignette (ou pour un fichier dans le nuage), sa grande icône, avec
+/// `real = false`.
+pub fn shell_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
+    let size = size.clamp(16, MAX_THUMBNAIL) as i32;
+    let _com = ComScope::new();
+    let wide = wide_nul(path.as_os_str());
+    // SAFETY: `wide` est terminé par un zéro et vit pendant l'appel.
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attributes == INVALID_FILE_ATTRIBUTES {
+        return None;
+    }
+    let cloud = attributes
+        & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0;
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `wide` est terminé par un zéro ; contexte de liaison nul
+    // (permis) ; `raw` reçoit une interface du type demandé, ou rien.
+    let hr = unsafe {
+        SHCreateItemFromParsingName(wide.as_ptr(), null_mut(), &IID_ISHELLITEMIMAGEFACTORY, &mut raw)
+    };
+    if hr < 0 || raw.is_null() {
+        return None;
+    }
+    let factory = Factory(raw.cast());
+    let first = if cloud {
+        SIIGBF_ICONONLY
+    } else {
+        SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY
+    };
+    let (bitmap, real) = match get_image(&factory, size, first) {
+        Some(bitmap) => (bitmap, !cloud),
+        None if !cloud => (get_image(&factory, size, SIIGBF_ICONONLY)?, false),
+        None => return None,
+    };
+    let pixels = read_bitmap(bitmap, MAX_THUMBNAIL as i32 * 2);
+    // SAFETY: la bitmap rendue par `GetImage` appartient à l'appelant : elle
+    // est supprimée une fois, après lecture.
+    unsafe { DeleteObject(bitmap) };
+    let (width, height, mut rgba) = pixels?;
+    bgra_to_rgba(&mut rgba);
+    Some(Thumbnail {
+        width,
+        height,
+        rgba,
+        real,
+    })
+}
+
+fn get_image(factory: &Factory, size: i32, flags: u32) -> Option<Handle> {
+    let mut bitmap: Handle = null_mut();
+    // SAFETY: `factory.0` est une interface valide (relâchée seulement au
+    // `drop`) ; sa table suit l'ordre du SDK ; `bitmap` reçoit une bitmap à
+    // nous, ou reste nulle.
+    let hr = unsafe {
+        ((*(*factory.0).vtbl).get_image)(factory.0, Size { cx: size, cy: size }, flags, &mut bitmap)
+    };
+    (hr >= 0 && !bitmap.is_null()).then_some(bitmap)
+}
+
+/// Les pixels BGRA d'une bitmap (lignes de haut en bas), si elle ne dépasse
+/// pas `max` pixels de côté.
+fn read_bitmap(bitmap: Handle, max: i32) -> Option<(u32, u32, Vec<u8>)> {
+    // SAFETY: zéros valides pour `Bitmap`.
+    let mut info: Bitmap = unsafe { std::mem::zeroed() };
+    // SAFETY: `bitmap` est une bitmap valide ; `info` vit pendant l'appel et
+    // sa taille exacte est passée.
+    let got = unsafe {
+        GetObjectW(
+            bitmap,
+            std::mem::size_of::<Bitmap>() as i32,
+            (&raw mut info).cast(),
+        )
+    };
+    let (w, h) = (info.width, info.height.abs());
+    if got == 0 || w <= 0 || h <= 0 || w > max || h > max {
+        return None;
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    // SAFETY: le DC de l'écran (fenêtre nulle) est toujours disponible ; il
+    // est rendu par `ReleaseDC` ci-dessous.
+    let dc = unsafe { GetDC(null_mut()) };
+    if dc.is_null() {
+        return None;
+    }
+    let mut header = BitmapInfo {
+        size: 40,
+        width: w,
+        // Négatif : lignes de haut en bas.
+        height: -h,
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_pels_per_meter: 0,
+        y_pels_per_meter: 0,
+        clr_used: 0,
+        clr_important: 0,
+        masks: [0; 3],
+    };
+    // SAFETY: `out` fait exactement `w × h × 4` octets, ce qu'écrit un en-tête
+    // 32 bits de `w × h` ; `header` a la place de ses masques ; `bitmap`
+    // n'est sélectionnée dans aucun DC.
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h as u32,
+            out.as_mut_ptr().cast(),
+            &mut header,
+            DIB_RGB_COLORS,
+        )
+    };
+    // SAFETY: rend le DC obtenu par `GetDC(null)`.
+    unsafe { ReleaseDC(null_mut(), dc) };
+    (lines == h).then_some((w as u32, h as u32, out))
+}
+
+/// BGRA (éventuellement prémultiplié) → RVBA ordinaire. Sans alpha du tout
+/// (une photo), l'image est opaque. Avec un alpha où aucune couleur ne le
+/// dépasse, elle est prémultipliée (icônes) : on divise.
+fn bgra_to_rgba(pixels: &mut [u8]) {
+    let chunks = pixels.as_chunks_mut::<4>().0;
+    let no_alpha = chunks.iter().all(|p| p[3] == 0);
+    let premultiplied = !no_alpha && chunks.iter().all(|p| p[0].max(p[1]).max(p[2]) <= p[3]);
+    for p in chunks.iter_mut() {
+        p.swap(0, 2);
+        if no_alpha {
+            p[3] = 255;
+        } else if premultiplied && p[3] > 0 && p[3] < 255 {
+            let a = u32::from(p[3]);
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 14 : rendre une page de PDF avec le moteur de Windows (`Windows.Data.Pdf`).
+//
+// Windows n'a pas de module de vignettes PDF par défaut : `GetImage` ne rend
+// que l'icône. Le moteur PDF intégré à Windows 10 et 11 (`Windows.Data.Pdf`,
+// une API WinRT) sait, lui, dessiner n'importe quelle page en PNG. Chemin
+// suivi, sans l'API asynchrone de `StorageFile` :
+//
+//   CreateRandomAccessStreamOnFile (shcore)      → IRandomAccessStream (lecture)
+//   PdfDocument.LoadFromStreamAsync (statique)   → IPdfDocument
+//   IPdfDocument.GetPage(n)                      → IPdfPage
+//   IPdfPage.RenderWithOptionsToStreamAsync      → PNG dans un InMemoryRandomAccessStream
+//   CreateStreamOverRandomAccessStream (shcore)  → IStream, lu avec Seek/Read
+//
+// Les opérations asynchrones sont attendues en interrogeant `IAsyncInfo::Status`
+// (thread COM « multithread » : elles se terminent sur le pool de Windows).
+// Les méthodes sont appelées par leur rang dans la table de l'interface, relevé
+// dans les en-têtes du SDK (`windows.data.pdf.h`, `asyncinfo.h`,
+// `objidlbase.h`) : 0 à 2 pour `IUnknown`, 3 à 5 pour `IInspectable`.
+// ---------------------------------------------------------------------------
+
+type HString = *mut c_void;
+
+#[link(name = "runtimeobject")]
+unsafe extern "system" {
+    fn RoActivateInstance(class: HString, instance: *mut *mut c_void) -> i32;
+
+    fn RoGetActivationFactory(class: HString, iid: *const Guid, factory: *mut *mut c_void) -> i32;
+
+    fn WindowsCreateString(source: *const u16, length: u32, out: *mut HString) -> i32;
+
+    fn WindowsDeleteString(string: HString) -> i32;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn CreateRandomAccessStreamOnFile(
+        path: *const u16,
+        access_mode: u32,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
+
+    fn CreateStreamOverRandomAccessStream(
+        stream: *mut c_void,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
+}
+
+const COINIT_MULTITHREADED: u32 = 0x0;
+/// `FileAccessMode_Read` (`windows.storage.h`).
+const FILE_ACCESS_READ: u32 = 0;
+/// `AsyncStatus` (`asyncinfo.h`).
+const ASYNC_COMPLETED: i32 = 1;
+const ASYNC_STARTED: i32 = 0;
+/// Au-delà, le rendu est abandonné (PDF énorme ou abîmé).
+const PDF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
+    Guid {
+        data1,
+        data2,
+        data3,
+        data4,
+    }
+}
+
+/// `IRandomAccessStream` (`windows.storage.streams.h`).
+const IID_IRANDOMACCESSSTREAM: Guid = guid(
+    0x905a_0fe1,
+    0xbc53,
+    0x11df,
+    [0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda],
+);
+/// `IPdfDocumentStatics` (`windows.data.pdf.h`).
+const IID_IPDFDOCUMENTSTATICS: Guid = guid(
+    0x433a_0b5f,
+    0xc007,
+    0x4788,
+    [0x90, 0xf2, 0x08, 0x14, 0x3d, 0x92, 0x25, 0x99],
+);
+/// `IPdfPageRenderOptions` (`windows.data.pdf.h`).
+const IID_IPDFPAGERENDEROPTIONS: Guid = guid(
+    0x3c98_056f,
+    0xb7cf,
+    0x4c29,
+    [0x9a, 0x04, 0x52, 0xd9, 0x02, 0x67, 0xf4, 0x25],
+);
+/// `IAsyncInfo` (`asyncinfo.h`).
+const IID_IASYNCINFO: Guid = guid(
+    0x0000_0036,
+    0x0000,
+    0x0000,
+    [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+/// `IStream` (`objidlbase.h`).
+const IID_ISTREAM: Guid = guid(
+    0x0000_000c,
+    0x0000,
+    0x0000,
+    [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+
+/// `Windows.Foundation.Size` : deux `FLOAT`.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct SizeF {
+    width: f32,
+    height: f32,
+}
+
+/// Une référence COM, rendue (`Release`, rang 2) à la fin.
+struct Com(*mut c_void);
+
+impl Com {
+    fn new(raw: *mut c_void) -> Option<Com> {
+        (!raw.is_null()).then_some(Com(raw))
+    }
+
+    /// La méthode de rang `index` dans la table de l'objet.
+    ///
+    /// # Safety
+    /// `F` doit être la signature exacte (`extern "system"`, objet en premier
+    /// argument) de la méthode de ce rang pour l'interface que tient `self`.
+    unsafe fn method<F: Copy>(&self, index: usize) -> F {
+        // SAFETY: `self.0` est une interface COM valide : son premier mot pointe
+        // sa table de méthodes, qui a au moins `index + 1` entrées (exigé de
+        // l'appelant). Un pointeur de fonction a la taille d'un `usize`.
+        unsafe {
+            let table = *self.0.cast::<*const usize>();
+            std::mem::transmute_copy::<usize, F>(&*table.add(index))
+        }
+    }
+
+    /// `QueryInterface` (rang 0).
+    fn query(&self, iid: &Guid) -> Option<Com> {
+        let mut out: *mut c_void = null_mut();
+        // SAFETY: rang 0 de toute interface COM : QueryInterface(this, riid, ppv).
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+                self.method(0);
+            f(self.0, iid, &mut out)
+        };
+        if hr < 0 { None } else { Com::new(out) }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: rang 2 de toute interface COM : Release(this). Une référence
+        // possédée, rendue une fois.
+        unsafe {
+            let f: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(2);
+            f(self.0);
+        }
+    }
+}
+
+/// Une chaîne WinRT (`HSTRING`), libérée à la fin.
+struct HStr(HString);
+
+impl HStr {
+    fn new(text: &str) -> Option<HStr> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut out: HString = null_mut();
+        // SAFETY: `wide` vit pendant l'appel et sa longueur exacte est passée.
+        let hr = unsafe { WindowsCreateString(wide.as_ptr(), wide.len() as u32, &mut out) };
+        (hr >= 0).then_some(HStr(out))
+    }
+}
+
+impl Drop for HStr {
+    fn drop(&mut self) {
+        // SAFETY: chaîne créée par `WindowsCreateString`, détruite une fois.
+        unsafe { WindowsDeleteString(self.0) };
+    }
+}
+
+/// COM « multithread » pour ce thread, le temps d'un rendu.
+struct MtaScope(bool);
+
+impl MtaScope {
+    fn new() -> MtaScope {
+        // SAFETY: argument réservé nul. Comme pour `ComScope`, seul un succès
+        // (0 ou 1) demande un `CoUninitialize`.
+        let hr = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED) };
+        MtaScope(hr >= 0)
+    }
+}
+
+impl Drop for MtaScope {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: équilibre le `CoInitializeEx` réussi de `new`.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Attend la fin d'une opération asynchrone WinRT (`IAsyncOperation` ou
+/// `IAsyncAction`). Faux si elle échoue, est annulée ou dépasse le délai.
+fn wait_async(operation: &Com) -> bool {
+    let Some(info) = operation.query(&IID_IASYNCINFO) else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    loop {
+        let mut status = ASYNC_STARTED;
+        // SAFETY: `IAsyncInfo`, rang 7 : get_Status(this, AsyncStatus*).
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 = info.method(7);
+            f(info.0, &mut status)
+        };
+        if hr < 0 {
+            return false;
+        }
+        if status != ASYNC_STARTED {
+            return status == ASYNC_COMPLETED;
+        }
+        if started.elapsed() > PDF_TIMEOUT {
+            // SAFETY: `IAsyncInfo`, rang 9 : Cancel(this).
+            unsafe {
+                let f: unsafe extern "system" fn(*mut c_void) -> i32 = info.method(9);
+                f(info.0);
+            }
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Une page de PDF rendue.
+pub struct PdfRender {
+    /// Image PNG, telle que Windows l'encode.
+    pub png: Vec<u8>,
+    pub page_count: u32,
+}
+
+/// Rend la page `page` (à partir de 0) de `path` en PNG, dans un carré de
+/// `size` pixels au plus. `None` : pas un PDF lisible (abîmé, protégé par un
+/// mot de passe, page absente), ou trop long.
+pub fn pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfRender> {
+    let size = size.clamp(16, MAX_THUMBNAIL * 2);
+    let _com = MtaScope::new();
+    let wide = wide_nul(path.as_os_str());
+
+    // Le fichier, en flux de lecture.
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `wide` est terminé par un zéro ; `raw` reçoit un IRandomAccessStream ou rien.
+    let hr = unsafe {
+        CreateRandomAccessStreamOnFile(
+            wide.as_ptr(),
+            FILE_ACCESS_READ,
+            &IID_IRANDOMACCESSSTREAM,
+            &mut raw,
+        )
+    };
+    if hr < 0 {
+        return None;
+    }
+    let input = Com::new(raw)?;
+
+    // PdfDocument.LoadFromStreamAsync(stream).
+    let class = HStr::new("Windows.Data.Pdf.PdfDocument")?;
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `class` est une HSTRING valide ; `raw` reçoit la fabrique statique.
+    if unsafe { RoGetActivationFactory(class.0, &IID_IPDFDOCUMENTSTATICS, &mut raw) } < 0 {
+        return None;
+    }
+    let statics = Com::new(raw)?;
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `IPdfDocumentStatics`, rang 8 :
+    // LoadFromStreamAsync(this, IRandomAccessStream*, IAsyncOperation<PdfDocument>**).
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i32 =
+            statics.method(8);
+        f(statics.0, input.0, &mut raw)
+    };
+    if hr < 0 {
+        return None;
+    }
+    let loading = Com::new(raw)?;
+    if !wait_async(&loading) {
+        return None;
+    }
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `IAsyncOperation<PdfDocument>`, rang 8 : GetResults(this, IPdfDocument**).
+    if unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = loading.method(8);
+        f(loading.0, &mut raw)
+    } < 0
+    {
+        return None;
+    }
+    let document = Com::new(raw)?;
+
+    let mut page_count = 0u32;
+    // SAFETY: `IPdfDocument`, rang 7 : get_PageCount(this, UINT32*).
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 = document.method(7);
+        f(document.0, &mut page_count);
+    }
+    if page >= page_count {
+        return None;
+    }
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `IPdfDocument`, rang 6 : GetPage(this, UINT32, IPdfPage**).
+    if unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 = document.method(6);
+        f(document.0, page, &mut raw)
+    } < 0
+    {
+        return None;
+    }
+    let pdf_page = Com::new(raw)?;
+
+    // Taille de la page (en DIP) : le grand côté reçoit `size` pixels.
+    let mut dims = SizeF::default();
+    // SAFETY: `IPdfPage`, rang 10 : get_Size(this, Size*).
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut SizeF) -> i32 = pdf_page.method(10);
+        f(pdf_page.0, &mut dims);
+    }
+
+    // Options : la largeur ou la hauteur de destination.
+    let class = HStr::new("Windows.Data.Pdf.PdfPageRenderOptions")?;
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `class` est une HSTRING valide ; `raw` reçoit un IInspectable.
+    if unsafe { RoActivateInstance(class.0, &mut raw) } < 0 {
+        return None;
+    }
+    let options = Com::new(raw)?.query(&IID_IPDFPAGERENDEROPTIONS)?;
+    let (rank, value) = if dims.height > dims.width {
+        (11, size)
+    } else {
+        (9, size)
+    };
+    // SAFETY: `IPdfPageRenderOptions`, rang 9 : put_DestinationWidth(this, UINT32) ;
+    // rang 11 : put_DestinationHeight(this, UINT32).
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, u32) -> i32 = options.method(rank);
+        f(options.0, value);
+    }
+
+    // Le flux de sortie, en mémoire.
+    let class = HStr::new("Windows.Storage.Streams.InMemoryRandomAccessStream")?;
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `class` est une HSTRING valide ; `raw` reçoit un IInspectable.
+    if unsafe { RoActivateInstance(class.0, &mut raw) } < 0 {
+        return None;
+    }
+    let output = Com::new(raw)?.query(&IID_IRANDOMACCESSSTREAM)?;
+
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `IPdfPage`, rang 7 : RenderWithOptionsToStreamAsync(this,
+    // IRandomAccessStream*, IPdfPageRenderOptions*, IAsyncAction**).
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut *mut c_void) -> i32 =
+            pdf_page.method(7);
+        f(pdf_page.0, output.0, options.0, &mut raw)
+    };
+    if hr < 0 {
+        return None;
+    }
+    let rendering = Com::new(raw)?;
+    if !wait_async(&rendering) {
+        return None;
+    }
+
+    // Relire le PNG écrit dans le flux.
+    let mut raw: *mut c_void = null_mut();
+    // SAFETY: `output` est un IRandomAccessStream (un IUnknown) ; `raw` reçoit un IStream.
+    if unsafe { CreateStreamOverRandomAccessStream(output.0, &IID_ISTREAM, &mut raw) } < 0 {
+        return None;
+    }
+    let stream = Com::new(raw)?;
+    // SAFETY: `IStream`, rang 5 : Seek(this, LARGE_INTEGER, DWORD origine, ULARGE_INTEGER*) ;
+    // origine 0 = début du flux ; le pointeur de sortie peut être nul.
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, i64, u32, *mut u64) -> i32 = stream.method(5);
+        f(stream.0, 0, 0, null_mut());
+    }
+    let mut png = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut read = 0u32;
+        // SAFETY: `IStream` (ISequentialStream), rang 3 : Read(this, void*, ULONG,
+        // ULONG*) ; `chunk` a la place de la longueur passée.
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> i32 =
+                stream.method(3);
+            f(stream.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read)
+        };
+        if hr < 0 {
+            return None;
+        }
+        if read == 0 {
+            break;
+        }
+        png.extend_from_slice(&chunk[..read as usize]);
+        if png.len() > 64 * 1024 * 1024 {
+            return None;
+        }
+    }
+    png.starts_with(b"\x89PNG")
+        .then_some(PdfRender { png, page_count })
 }

@@ -155,3 +155,164 @@ fn ecrire_icones() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Jalon 14 : les vignettes de Windows
+// ---------------------------------------------------------------------------
+
+/// Une vignette encodée en PNG.
+#[derive(Debug, Clone)]
+pub struct FileThumbnail {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Vraie vignette (le contenu du fichier) ; sinon, une grande icône.
+    pub real: bool,
+}
+
+/// La vignette de `path` (dans un carré de `size` pixels au plus), telle que
+/// l'Explorateur de Windows la montre : n'importe quel type de fichier pour
+/// lequel un module de vignettes est installé (PDF, Office, images, vidéos,
+/// 3D…), sinon sa grande icône. `None` : fichier disparu ou illisible.
+#[cfg(windows)]
+pub fn thumbnail(path: &Path, size: u32) -> Option<FileThumbnail> {
+    // Le shell refuse les chemins non canoniques (`..`, barres obliques) : on
+    // passe le chemin absolu, sans le préfixe `\?` de `canonicalize`.
+    let path = shell_path(path)?;
+    // Un PDF : sa première page, dessinée par le moteur PDF de Windows
+    // (Windows n'a pas de module de vignettes PDF par défaut).
+    let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if is_pdf && let Some(page) = pdf_page(&path, 0, size) {
+        return Some(FileThumbnail {
+            png: page.png,
+            width: page.width,
+            height: page.height,
+            real: true,
+        });
+    }
+    let shell = crate::watch::win32::shell_thumbnail(&path, size)?;
+    Some(FileThumbnail {
+        png: crate::png::encode_rgba(shell.width, shell.height, &shell.rgba)?,
+        width: shell.width,
+        height: shell.height,
+        real: shell.real,
+    })
+}
+
+/// Une page de PDF rendue en PNG.
+#[derive(Debug, Clone)]
+pub struct PdfPage {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub page_count: u32,
+}
+
+/// La page `page` (à partir de 0) d'un PDF, dans un carré de `size` pixels
+/// au plus, rendue par le moteur PDF de Windows. `None` : PDF illisible,
+/// protégé par un mot de passe, ou page absente.
+#[cfg(windows)]
+pub fn pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfPage> {
+    let path = shell_path(path)?;
+    let render = crate::watch::win32::pdf_page(&path, page, size)?;
+    let (width, height) = png_size(&render.png)?;
+    Some(PdfPage {
+        png: render.png,
+        width,
+        height,
+        page_count: render.page_count,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn pdf_page(_path: &Path, _page: u32, _size: u32) -> Option<PdfPage> {
+    None
+}
+
+/// Largeur et hauteur lues dans l'en-tête `IHDR` d'un PNG.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let read = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    Some((read(16), read(20)))
+}
+
+/// Le chemin absolu et canonique, tel que le shell l'attend : `C:\a\b`, ou
+/// `\\serveur\partage\b` (le préfixe verbatim `\\?\` est retiré).
+#[cfg(windows)]
+fn shell_path(path: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let text = canonical.to_str()?;
+    Some(PathBuf::from(if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_string()
+    }))
+}
+
+#[cfg(not(windows))]
+pub fn thumbnail(_path: &Path, _size: u32) -> Option<FileThumbnail> {
+    None
+}
+
+#[cfg(all(test, windows))]
+mod thumbnail_tests {
+    use super::*;
+
+    fn fixture(rel: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(rel)
+    }
+
+    #[test]
+    fn vignette_d_un_fichier_et_d_un_dossier() {
+        // Un fichier texte n'a souvent pas de vraie vignette : la grande icône
+        // la remplace. Dans les deux cas, une image PNG carrée au plus.
+        let txt = std::fs::read_dir(fixture("corpus/notes"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "txt"))
+            .expect("un .txt dans les fixtures");
+        let t = thumbnail(&txt, 96).expect("vignette ou icône d'un .txt");
+        assert!(t.png.starts_with(b"\x89PNG"));
+        assert!(t.width <= 192 && t.height <= 192, "{}×{}", t.width, t.height);
+        assert!(thumbnail(&fixture("corpus"), 96).is_some(), "dossier");
+        assert!(thumbnail(Path::new(r"C:\nexiste\pas.pdf"), 96).is_none());
+    }
+}
+
+/// Écrit les vignettes des fichiers d'un dossier en PNG dans
+/// `target/vignettes`, pour les regarder :
+/// `cargo test -p indexfiles-core ecrire_vignettes -- --ignored --nocapture`
+/// (dossier : variable `VIGNETTES`, sinon `tests/fixtures/office`).
+#[cfg(all(test, windows))]
+#[test]
+#[ignore]
+fn ecrire_vignettes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source =
+        std::env::var_os("VIGNETTES").map_or_else(|| root.join("tests/fixtures/office"), PathBuf::from);
+    let out = root.join("target/vignettes");
+    std::fs::create_dir_all(&out).unwrap();
+    for entry in std::fs::read_dir(&source).unwrap().flatten() {
+        let path = entry.path();
+        let started = std::time::Instant::now();
+        match thumbnail(&path, 256) {
+            Some(t) => {
+                let name = format!("{}.png", path.file_name().unwrap().to_string_lossy());
+                std::fs::write(out.join(&name), &t.png).unwrap();
+                println!(
+                    "{name} : {}×{}, {} Ko, {}, {} ms",
+                    t.width,
+                    t.height,
+                    t.png.len() / 1024,
+                    if t.real { "vignette" } else { "icône" },
+                    started.elapsed().as_millis()
+                );
+            }
+            None => println!("{} : rien", path.display()),
+        }
+    }
+}
