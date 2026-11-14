@@ -30,8 +30,7 @@ pub const MAX_ENTRIES: usize = 50_000;
 const PREVIEW_CHARS: usize = 4_000;
 /// Aperçu : on n'extrait pas un fichier plus gros (un PDF de 300 Mo).
 const PREVIEW_MAX_BYTES: u64 = 30 << 20;
-/// Aperçu d'image : au plus cette taille, envoyée en `data:` (la CSP
-/// n'autorise que `'self'` et `data:` pour les images).
+/// Aperçu d'image : au plus cette taille (lue par la WebView, protocole `ifmedia`).
 const PREVIEW_IMAGE_BYTES: u64 = 8 << 20;
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,7 +401,7 @@ pub struct PreviewView {
     /// `pages`, `slides`, `paragraphs`, `lines` : l'unité du document.
     pub units: Option<&'static str>,
     pub unit_count: usize,
-    /// Image en `data:image/…;base64,…`.
+    /// Image : son adresse `http://ifmedia.localhost/…` (jalon 16).
     pub image: Option<String>,
     /// Dossier : nombre d'entrées (au plus 10 000 comptées).
     pub children: Option<usize>,
@@ -421,7 +420,7 @@ fn image_mime(ext: &str) -> Option<&'static str> {
     })
 }
 
-pub fn preview(engine: &Engine, seq: u64, path: &Path) -> PreviewView {
+pub fn preview(engine: &Engine, media: &crate::media::MediaFiles, seq: u64, path: &Path) -> PreviewView {
     let mut view = PreviewView {
         seq,
         path: path.display().to_string(),
@@ -450,17 +449,19 @@ pub fn preview(engine: &Engine, seq: u64, path: &Path) -> PreviewView {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if let Some(mime) = image_mime(&ext) {
+    if image_mime(&ext).is_some() {
         if meta.len() > PREVIEW_IMAGE_BYTES {
             view.note = Some("image trop grande pour l'aperçu".into());
             return view;
         }
-        match std::fs::read(path) {
-            Ok(bytes) => {
+        // Jalon 16 : l'adresse du fichier (protocole `ifmedia`), plus l'image
+        // entière en base64 dans la réponse.
+        match media.url(path) {
+            Some(url) => {
                 view.kind = "image";
-                view.image = Some(format!("data:{mime};base64,{}", base64(&bytes)));
+                view.image = Some(url);
             }
-            Err(e) => view.note = Some(describe_io(path, &e)),
+            None => view.note = Some("image illisible (ou dans le nuage)".into()),
         }
         return view;
     }
@@ -1097,17 +1098,23 @@ mod tests {
     fn apercus() {
         let (work, dir) = workspace("apercu");
         let engine = engine(&dir, &work);
+        let media = crate::media::MediaFiles::new();
         let maths = work.join("Maths");
-        let text = preview(&engine, 4, &maths.join("fourier.txt"));
+        let text = preview(&engine, &media, 4, &maths.join("fourier.txt"));
         assert_eq!((text.seq, text.kind), (4, "text"));
         assert_eq!(text.text.as_deref(), Some("La transformée de Fourier"));
         assert_eq!((text.units, text.unit_count), (Some("lines"), 1));
-        let folder = preview(&engine, 5, &maths);
+        let folder = preview(&engine, &media, 5, &maths);
         assert_eq!((folder.kind, folder.children), ("folder", Some(4)));
-        let image = preview(&engine, 6, &maths.join("image.png"));
+        let image = preview(&engine, &media, 6, &maths.join("image.png"));
         assert_eq!(image.kind, "image");
-        assert_eq!(image.image.as_deref(), Some("data:image/png;base64,iVBORw=="));
-        let missing = preview(&engine, 7, &maths.join("absent.txt"));
+        let url = image.image.clone().unwrap();
+        assert!(url.starts_with("http://ifmedia.localhost/"), "{url}");
+        assert_eq!(
+            media.path(url.trim_start_matches(crate::media::MEDIA_ORIGIN)),
+            Some(maths.join("image.png"))
+        );
+        let missing = preview(&engine, &media, 7, &maths.join("absent.txt"));
         assert_eq!(missing.kind, "none");
         assert!(missing.note.is_some());
         engine.shutdown();

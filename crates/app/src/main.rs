@@ -11,9 +11,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod document;
 mod engine;
 mod explorer;
 mod home;
+mod media;
 mod settings;
 mod shell;
 mod thumbs;
@@ -68,12 +70,18 @@ struct AppState {
     folders: FolderWatch,
     /// Où ouvrir l'explorateur à sa création (lu une fois par l'interface).
     explore_target: Mutex<Option<String>>,
+    /// Jalon 16 : texte reçu par `--search` (Norl), en attendant la fenêtre.
+    pending_search: Mutex<Option<String>>,
+    /// Jalon 16 : Norl, et quand il a été cherché.
+    norl: Mutex<Option<(std::time::Instant, Option<PathBuf>)>>,
     /// Icônes de Windows déjà demandées (jalon 11).
     icons: Icons,
     /// Copies et déplacements, un à la fois (jalon 11).
     transfers: Transfers,
     /// Vignettes et pages de PDF (jalon 14).
-    thumbs: thumbs::Thumbnails,
+    thumbs: Arc<thumbs::Thumbnails>,
+    /// Les fichiers montrés tels quels par l'aperçu (jalon 16).
+    media: Arc<media::MediaFiles>,
     /// L'accueil modifié par l'utilisateur ; `None` : calculé (jalon 14).
     home: Mutex<Option<home::HomeConfig>>,
 }
@@ -90,9 +98,13 @@ struct SettingsView {
 }
 
 /// Journal de diagnostic sur stderr, seulement si `INDEXFILES_TRACE` est définie.
+/// Le lancement de l'application, pour dater la trace (jalon 16).
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn trace(what: std::fmt::Arguments<'_>) {
     if std::env::var_os("INDEXFILES_TRACE").is_some() {
-        eprintln!("[indexfiles] {what}");
+        let ms = STARTED.get_or_init(std::time::Instant::now).elapsed().as_millis();
+        eprintln!("[indexfiles +{ms} ms] {what}");
     }
 }
 
@@ -322,7 +334,7 @@ fn explorer_snippets(state: State<'_, AppState>, seq: u64, docs: Vec<u32>) -> Ve
 
 #[tauri::command(async)]
 fn explorer_preview(state: State<'_, AppState>, seq: u64, path: String) -> PreviewView {
-    explorer::preview(&state.engine, seq, std::path::Path::new(&path))
+    explorer::preview(&state.engine, &state.media, seq, std::path::Path::new(&path))
 }
 
 #[tauri::command(async)]
@@ -338,9 +350,18 @@ fn explorer_new_folder(dir: String) -> Result<String, String> {
 /// Envoie à la Corbeille, après confirmation dans l'interface. Jamais de
 /// suppression définitive : voir `indexfiles_core::browse::recycle`.
 #[tauri::command(async)]
-fn explorer_recycle(paths: Vec<String>) -> Result<(), String> {
+fn explorer_recycle(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let result = explorer::recycle(&paths);
+    // Jalon 16 : leurs vignettes ne restent pas dans le cache (sur le disque,
+    // un parcours des en-têtes : en arrière-plan).
+    if result.is_ok() {
+        let gone: Vec<PathBuf> = paths.iter().filter(|p| !p.exists()).cloned().collect();
+        if !gone.is_empty() {
+            let thumbs = state.thumbs.clone();
+            std::thread::spawn(move || thumbs.forget_files(&gone));
+        }
+    }
     trace(format_args!(
         "explorer_recycle {} élément(s) : {result:?}",
         paths.len()
@@ -399,6 +420,169 @@ fn explorer_thumbnails(
 #[tauri::command(async)]
 fn explorer_pdf_page(state: State<'_, AppState>, path: String, page: u32, size: u32) -> thumbs::PageView {
     state.thumbs.pdf_page(&path, page, size)
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 16 : le lien avec Norl, le navigateur de l'auteur.
+// ---------------------------------------------------------------------------
+
+/// `indexfiles-app --search "texte"` : la fenêtre de recherche, déjà remplie
+/// (lancé par Norl, mot-clé `!f`).
+const SEARCH_ARG: &str = "--search";
+
+fn search_arg(args: &[String]) -> Option<String> {
+    let i = args.iter().position(|a| a == SEARCH_ARG)?;
+    let text: String = args
+        .get(i + 1)?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(500)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Montre la fenêtre de recherche avec ce texte.
+fn show_search(app: &AppHandle, text: String) {
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.pending_search.lock().unwrap() = Some(text.clone());
+    }
+    show(app, "search");
+    let _ = app.emit_to("main", "search-text", text);
+}
+
+/// Le texte de recherche reçu au lancement (la fenêtre n'était pas prête).
+#[tauri::command]
+fn take_search(state: State<'_, AppState>) -> Option<String> {
+    state.pending_search.lock().unwrap().take()
+}
+
+/// Norl, s'il est installé (relu au plus toutes les 30 secondes).
+fn norl(state: &AppState) -> Option<PathBuf> {
+    let mut cached = state.norl.lock().unwrap();
+    if let Some((when, path)) = cached.as_ref()
+        && when.elapsed() < std::time::Duration::from_secs(30)
+    {
+        return path.clone();
+    }
+    let path = indexfiles_core::web::norl();
+    *cached = Some((std::time::Instant::now(), path.clone()));
+    path
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OriginView {
+    host: Option<String>,
+    page_url: Option<String>,
+    file_url: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebInfo {
+    /// Norl est installé.
+    norl: bool,
+    /// Norl sait ouvrir ce fichier (`.html`, raccourci `.url`).
+    opens: bool,
+    /// La page d'où le fichier a été téléchargé, si Windows l'a gardée.
+    origin: Option<OriginView>,
+}
+
+/// Ce que le navigateur peut faire de ce fichier.
+#[tauri::command(async)]
+fn web_info(state: State<'_, AppState>, path: String) -> WebInfo {
+    let path = PathBuf::from(path);
+    WebInfo {
+        norl: norl(&state).is_some(),
+        opens: indexfiles_core::web::target_for(&path).is_some(),
+        origin: indexfiles_core::web::download_origin(&path).map(|o| OriginView {
+            host: o.host(),
+            page_url: o.page_url,
+            file_url: o.file_url,
+        }),
+    }
+}
+
+/// Ouvre une adresse web (`url`) ou un fichier que Norl sait ouvrir (`path`)
+/// dans Norl ; sans Norl, une adresse s'ouvre dans le navigateur par défaut.
+#[tauri::command(async)]
+fn open_web(state: State<'_, AppState>, path: Option<String>, url: Option<String>) -> Result<(), String> {
+    use indexfiles_core::web::{self, Target};
+    let target = match (url, path) {
+        (Some(url), _) if web::is_web_url(&url) => Target::Url(url),
+        (Some(_), _) => return Err("adresse refusée (seulement http et https)".into()),
+        (None, Some(path)) => {
+            web::target_for(std::path::Path::new(&path)).ok_or("Norl ne sait pas ouvrir ce fichier")?
+        }
+        (None, None) => return Err("rien à ouvrir".into()),
+    };
+    let result = match norl(&state) {
+        Some(exe) => web::command(&exe, &target)
+            .ok_or_else(|| "adresse refusée".to_string())?
+            .spawn()
+            .map(|_| ()),
+        // Sans Norl : le navigateur par défaut de Windows (une adresse
+        // vérifiée, passée seule à l'Explorateur), ou le programme associé.
+        None => match &target {
+            Target::Url(url) => std::process::Command::new("explorer.exe")
+                .arg(url)
+                .spawn()
+                .map(|_| ()),
+            Target::Html(path) => {
+                return open_path(path.display().to_string(), false, None);
+            }
+        },
+    };
+    trace(format_args!("open_web {target:?} : {result:?}"));
+    result.map_err(|e| e.to_string())
+}
+
+/// Jalon 16 : l'aperçu Office maison (DOCX, PPTX, XLSX lus sans Office).
+#[tauri::command(async)]
+fn explorer_document(state: State<'_, AppState>, path: String) -> Result<document::DocumentView, String> {
+    let started = std::time::Instant::now();
+    let view = document::view(std::path::Path::new(&path), &state.media);
+    trace(format_args!(
+        "explorer_document {path} : {} en {} ms",
+        match &view {
+            Ok(v) => format!("{} section(s)", v.sections.len()),
+            Err(e) => e.clone(),
+        },
+        started.elapsed().as_millis()
+    ));
+    view
+}
+
+/// Jalon 16 : l'adresse d'une photo, d'une vidéo ou d'un son pour l'aperçu en
+/// grand (protocole `ifmedia`), ou `None`.
+#[tauri::command(async)]
+fn media_url(state: State<'_, AppState>, path: String) -> Option<String> {
+    state.media.url(std::path::Path::new(&path))
+}
+
+/// Jalon 16 : les mesures de l'interface sont-elles demandées ? (`INDEXFILES_TRACE`,
+/// et `INDEXFILES_PERF=defile` pour un défilement automatique.)
+#[derive(Serialize)]
+struct PerfMode {
+    trace: bool,
+    scroll: bool,
+}
+
+#[tauri::command]
+fn perf_mode() -> PerfMode {
+    PerfMode {
+        trace: std::env::var_os("INDEXFILES_TRACE").is_some(),
+        scroll: std::env::var("INDEXFILES_PERF").is_ok_and(|v| v == "defile"),
+    }
+}
+
+/// Jalon 16 : une mesure de l'interface, dans la trace.
+#[tauri::command]
+fn perf_log(message: String) {
+    trace(format_args!(
+        "ui : {}",
+        message.chars().take(300).collect::<String>()
+    ));
 }
 
 /// Jalon 15 : le cache des vignettes sur le disque (nombre d'images, octets).
@@ -538,6 +722,7 @@ fn spawn_explorer(app: &AppHandle, path: Option<String>, visible: bool) {
 /// Montre l'explorateur, créé à la première demande. Fermé, il est détruit
 /// (pas seulement caché) : sa page ne reste pas en mémoire.
 fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri::Result<()> {
+    trace(format_args!("explorateur demandé"));
     if let Some(window) = app.get_webview_window(EXPLORER) {
         if let Some(path) = path {
             let _ = app.emit_to(EXPLORER, "explore", path);
@@ -679,22 +864,93 @@ fn quit_app(app: &AppHandle) {
 }
 
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
     let paths = Paths::from_env();
     let args: Vec<String> = std::env::args().collect();
     let hidden = args.iter().any(|a| a == HIDDEN_ARG);
     let explore = explorer_arg(&args);
+    let launch_search = search_arg(&args);
 
     tauri::Builder::default()
+        // Jalon 16 : les vignettes et pages de PDF, servies à la page par leur
+        // adresse (`http://ifimg.localhost/<id>.png`), sans réseau : WebView2
+        // intercepte ce protocole dans le processus. Seules les images déjà
+        // faites sont servies (identifiant de 16 chiffres hexadécimaux).
+        // Jalon 16 : les photos, vidéos et sons de l'aperçu en grand, par morceaux
+        // (`Range`), seulement ceux dont l'interface a demandé l'adresse.
+        .register_asynchronous_uri_scheme_protocol("ifmedia", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            let range = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.try_state::<AppState>();
+                let blob = state.as_ref().and_then(|s| s.media.blob(&path));
+                let file = state.as_ref().and_then(|s| s.media.path(&path));
+                let reply = match (blob, file) {
+                    // Une image tirée d'un document (aperçu Office).
+                    (Some((mime, bytes)), _) => media::Reply {
+                        status: 200,
+                        headers: vec![("Content-Type", mime.to_string())],
+                        body: bytes.as_ref().clone(),
+                    },
+                    (None, Some(file)) => media::respond(&file, range.as_deref()),
+                    (None, None) => media::Reply {
+                        status: 404,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    },
+                };
+                let mut builder = tauri::http::Response::builder().status(reply.status);
+                for (name, value) in reply.headers {
+                    builder = builder.header(name, value);
+                }
+                if let Ok(response) = builder.body(reply.body) {
+                    responder.respond(response);
+                }
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("ifimg", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let id = request.uri().path().trim_start_matches('/').to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let png = app.try_state::<AppState>().and_then(|s| s.thumbs.image(&id));
+                trace(format_args!(
+                    "ifimg {id} : {}",
+                    png.as_ref()
+                        .map_or("absente".to_string(), |p| format!("{} octets", p.len()))
+                ));
+                let response = match png {
+                    Some(png) => tauri::http::Response::builder()
+                        .header("Content-Type", "image/png")
+                        // L'identifiant change avec le fichier : l'image ne change jamais.
+                        .header("Cache-Control", "max-age=31536000, immutable")
+                        .body(png.as_ref().clone()),
+                    None => tauri::http::Response::builder().status(404).body(Vec::new()),
+                };
+                if let Ok(response) = response {
+                    responder.respond(response);
+                }
+            });
+        })
         // En premier : une deuxième instance montre la fenêtre de la
         // première, puis s'arrête (sans toucher à l'index).
-        .plugin(tauri_plugin_single_instance::init(
-            |app, args, _cwd| match explorer_arg(&args) {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Jalon 16 : `--search` (Norl) : la fenêtre de recherche, remplie.
+            if let Some(text) = search_arg(&args) {
+                show_search(app, text);
+                return;
+            }
+            match explorer_arg(&args) {
                 // `--hidden` aussi : pour les essais, sans rien montrer.
                 Some(path) => spawn_explorer(app, path, !args.iter().any(|a| a == HIDDEN_ARG)),
                 // Relancer l'application (double-clic, menu Démarrer) : l'explorateur.
                 None => spawn_explorer(app, None, true),
-            },
-        ))
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -727,8 +983,11 @@ fn main() {
                 settings_warning: Mutex::new(warning),
                 folders: FolderWatch::default(),
                 explore_target: Mutex::new(None),
+                pending_search: Mutex::new(launch_search.clone()),
+                norl: Mutex::new(None),
                 icons: Icons::default(),
-                thumbs: thumbs::Thumbnails::new(Some(paths.thumbs())),
+                thumbs: Arc::new(thumbs::Thumbnails::new(Some(paths.thumbs()))),
+                media: Arc::new(media::MediaFiles::new()),
                 home: Mutex::new(home::HomeConfig::load(&paths.home())),
                 transfers: Transfers::default(),
             });
@@ -740,7 +999,9 @@ fn main() {
             // sur l'application l'ouvre ; le lancement au démarrage de Windows
             // (`--hidden`) ne montre rien. Sans dossier indexé, l'explorateur le dit
             // et propose les réglages : il parcourt les lecteurs sans index.
-            if !hidden || explore.is_some() {
+            if launch_search.is_some() {
+                show(app.handle(), "search");
+            } else if !hidden || explore.is_some() {
                 show_explorer(app.handle(), explore.flatten(), !hidden)?;
             }
             Ok(())
@@ -805,7 +1066,14 @@ fn main() {
             home_reset,
             home_card,
             thumbs_cache_info,
-            thumbs_cache_clear
+            thumbs_cache_clear,
+            perf_mode,
+            perf_log,
+            media_url,
+            explorer_document,
+            take_search,
+            web_info,
+            open_web
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")

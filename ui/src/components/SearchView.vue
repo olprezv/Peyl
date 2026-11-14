@@ -144,7 +144,13 @@ function focus() {
   input.value?.select();
 }
 
-defineExpose({ focus });
+/** Jalon 16 : une recherche demandée par Norl (mot-clé `!f`). */
+function setQuery(text: string) {
+  query.value = text;
+  input.value?.focus();
+}
+
+defineExpose({ focus, setQuery });
 </script>
 
 <template>

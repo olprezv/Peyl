@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
-import { api, onShown, onStatus, type Status } from "./api";
+import { api, onSearchText, onShown, onStatus, web, type Status } from "./api";
 import SearchView from "./components/SearchView.vue";
 import SettingsView from "./components/SettingsView.vue";
 
@@ -35,6 +35,19 @@ function onKey(e: KeyboardEvent) {
 onMounted(async () => {
   unlisten.push(await onStatus((s) => (status.value = s)));
   unlisten.push(await onShown(show));
+  // Jalon 16 : une recherche venue de Norl (`--search`), pendant ou avant le lancement.
+  const searchFor = (text: string) => {
+    view.value = "search";
+    void nextTick(() => search.value?.setQuery(text));
+  };
+  unlisten.push(
+    await onSearchText((text) => {
+      searchFor(text);
+      // Reçue : on vide celle qui attendait (sinon un rechargement la relancerait).
+      void web.takeSearch();
+    }),
+  );
+  void web.takeSearch().then((text) => text && searchFor(text));
   window.addEventListener("keydown", onKey);
   // Pendant une première indexation, le nombre de documents grandit sans
   // événement : on le relit de temps en temps.

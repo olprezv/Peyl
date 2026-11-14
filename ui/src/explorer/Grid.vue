@@ -9,7 +9,7 @@ import { family, type EntryView } from "../api";
 import * as dnd from "./dnd";
 import { date, indexLabel, size as fmtSize } from "./format";
 import { icons, want as wantIcons } from "./icons";
-import { thumbOf, want as wantThumbs } from "./thumbs";
+import { failed as thumbFailed, requestSize, thumbOf, want as wantThumbs } from "./thumbs";
 
 const props = defineProps<{
   entries: EntryView[];
@@ -19,8 +19,8 @@ const props = defineProps<{
   cut: Set<string>;
   dir: string;
   loaded: boolean;
-  /** `large` ou `small`. */
-  tiles: "large" | "small";
+  /** `large`, `small`, ou `compact` (jalon 16 : icône et nom, sans aperçu). */
+  tiles: "large" | "small" | "compact";
   /** Vignettes de Windows (réglage) ; sinon, les icônes seulement. */
   thumbnails: boolean;
 }>();
@@ -39,14 +39,20 @@ const emit = defineEmits<{
 // Dimensions d'une tuile (le cadre de la vignette, puis deux lignes de nom
 // et une ligne d'informations). Doivent rester égales aux styles plus bas.
 const DIMS = {
-  large: { min: 170, frame: 132, height: 206, request: 256 },
-  small: { min: 118, frame: 86, height: 152, request: 160 },
+  large: { min: 170, frame: 132, height: 206, gap: 12 },
+  small: { min: 118, frame: 86, height: 152, gap: 12 },
+  // Jalon 16 : beaucoup de fichiers d'un coup, en colonnes, sans aperçu.
+  compact: { min: 230, frame: 0, height: 30, gap: 4 },
 };
-const GAP = 12;
 const PAD = 16;
 const MARGIN = 2;
 
 const dims = computed(() => DIMS[props.tiles]);
+const GAP_OF = computed(() => dims.value.gap);
+/** La taille des vignettes demandées : celle du cadre à l'écran (jalon 16). */
+const request = computed(() => requestSize(dims.value.frame));
+/** Vignettes montrées : réglage, et jamais en vue compacte. */
+const showThumbs = computed(() => props.thumbnails && props.tiles !== "compact");
 
 const body = ref<HTMLElement | null>(null);
 const scrollTop = ref(0);
@@ -64,9 +70,9 @@ onMounted(() => {
 });
 onUnmounted(() => observer?.disconnect());
 
-const columns = computed(() => Math.max(1, Math.floor((width.value - 2 * PAD + GAP) / (dims.value.min + GAP))));
-const tileWidth = computed(() => (width.value - 2 * PAD - (columns.value - 1) * GAP) / columns.value);
-const rowHeight = computed(() => dims.value.height + GAP);
+const columns = computed(() => Math.max(1, Math.floor((width.value - 2 * PAD + GAP_OF.value) / (dims.value.min + GAP_OF.value))));
+const tileWidth = computed(() => (width.value - 2 * PAD - (columns.value - 1) * GAP_OF.value) / columns.value);
+const rowHeight = computed(() => dims.value.height + GAP_OF.value);
 const rows = computed(() => Math.ceil(props.entries.length / columns.value));
 
 const firstRow = computed(() => Math.max(0, Math.floor((scrollTop.value - PAD) / rowHeight.value) - MARGIN));
@@ -79,25 +85,49 @@ const visible = computed(() => {
     const index = from + i;
     const col = index % columns.value;
     const row = Math.floor(index / columns.value);
-    return { entry, index, x: PAD + col * (tileWidth.value + GAP), y: PAD + row * rowHeight.value };
+    return { entry, index, x: PAD + col * (tileWidth.value + GAP_OF.value), y: PAD + row * rowHeight.value };
   });
 });
 
-// Les icônes et vignettes des tuiles visibles seulement.
+// Les icônes et vignettes des tuiles visibles seulement. Jalon 16 : pendant un
+// défilement, on attend qu'il se calme (100 ms sans bouger) avant de demander
+// les vignettes, et la demande remplace la précédente : les tuiles seulement
+// traversées ne font plus travailler le moteur PDF de Windows.
+let settle: number | undefined;
+let lastScroll = -Infinity;
+function onScroll(e: Event) {
+  lastScroll = performance.now();
+  scrollTop.value = (e.target as HTMLElement).scrollTop;
+}
+function askThumbs() {
+  settle = undefined;
+  const tiles = visible.value;
+  wantThumbs(
+    showThumbs.value
+      ? tiles.filter((t) => t.entry.valid).map((t) => ({ path: t.entry.path, stamp: t.entry.modified }))
+      : [],
+    request.value,
+    "grid",
+  );
+}
 watch(
-  [visible, () => props.thumbnails, () => props.tiles],
-  ([tiles]) => {
+  [visible, showThumbs, request],
+  ([tiles], [before]) => {
     wantIcons(tiles.map((t) => t.entry.icon));
-    if (props.thumbnails) wantThumbs(
-        tiles.filter((t) => t.entry.valid).map((t) => ({ path: t.entry.path, stamp: t.entry.modified })),
-        dims.value.request,
-      );
+    window.clearTimeout(settle);
+    // Premier affichage, changement de dossier ou de taille : tout de suite ;
+    // pendant un défilement (moins de 100 ms depuis le dernier) : plus tard.
+    const scrolling = performance.now() - lastScroll < 100 && before && before.length > 0;
+    if (scrolling) settle = window.setTimeout(askThumbs, 100);
+    else askThumbs();
   },
   { immediate: true },
 );
+onUnmounted(() => window.clearTimeout(settle));
 
 const thumb = (entry: EntryView) =>
-  props.thumbnails ? thumbOf(entry.path, dims.value.request, entry.modified) : undefined;
+  showThumbs.value ? thumbOf(entry.path, request.value, entry.modified) : undefined;
+const lost = (entry: EntryView) => thumbFailed(entry.path, request.value, entry.modified);
 
 /** Garde la tuile du curseur visible (clavier). */
 function reveal(index: number) {
@@ -225,13 +255,13 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
     :class="[tiles, { target: dropTarget === dir }]"
     role="grid"
     :aria-rowcount="rows"
-    @scroll="scrollTop = ($event.target as HTMLElement).scrollTop"
+    @scroll="onScroll"
     @contextmenu.prevent="emit('menu', -1, $event.clientX, $event.clientY)"
     @dragover="onOver($event, null)"
     @dragleave.self="dropTarget = null"
     @drop="onDrop($event, null)"
   >
-    <div class="sheet" :style="{ height: `${rows * rowHeight + PAD * 2 - GAP}px` }">
+    <div class="sheet" :style="{ height: `${rows * rowHeight + PAD * 2 - GAP_OF}px` }">
       <div
         v-for="{ entry, index, x, y } in visible"
         :key="entry.path"
@@ -261,8 +291,8 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
         @drop="onDrop($event, entry)"
       >
         <div class="frame">
-          <img v-if="thumb(entry)?.image && thumb(entry)!.real" class="pic" :src="thumb(entry)!.image!" alt="" />
-          <img v-else-if="thumb(entry)?.image" class="big-icon" :src="thumb(entry)!.image!" alt="" />
+          <img v-if="thumb(entry)?.image && thumb(entry)!.real" class="pic" :src="thumb(entry)!.image!" alt="" decoding="async" @error="lost(entry)" />
+          <img v-else-if="thumb(entry)?.image" class="big-icon" :src="thumb(entry)!.image!" alt="" decoding="async" @error="lost(entry)" />
           <img v-else-if="icons.get(entry.icon)?.image" class="icon" :src="icons.get(entry.icon)!.image!" alt="" />
           <svg v-else-if="entry.dir" class="icon folder" viewBox="0 0 20 20" aria-hidden="true">
             <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
@@ -280,7 +310,7 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
           ref="editor"
           v-model="draft"
           class="edit"
-          rows="2"
+          :rows="tiles === 'compact' ? 1 : 2"
           spellcheck="false"
           aria-label="Nouveau nom"
           @keydown="onEditKey($event, entry.path)"
@@ -483,6 +513,61 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
   line-height: 1.3;
   outline: none;
   user-select: text;
+}
+
+/* Jalon 16 : la vue compacte, une ligne par fichier (icône et nom), en
+   colonnes, sans aperçu : beaucoup de fichiers d'un coup. */
+.compact .tile {
+  height: 30px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.compact .tile.sel {
+  background: var(--sel);
+}
+
+.compact .frame {
+  width: 20px;
+  height: 20px;
+  border-radius: 0;
+  background: none;
+  overflow: visible;
+}
+
+.compact .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .tag,
+.compact .meta {
+  display: none;
+}
+
+.compact .flag {
+  right: -3px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+}
+
+.compact .name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.compact .edit {
+  flex: 1;
+  height: 24px;
 }
 
 .empty {

@@ -5,7 +5,21 @@
 // s'il y en a, le début de leur texte. ↑ et ↓ passent au fichier voisin,
 // ← et → (ou Page préc./suiv.) changent de page, Entrée ouvre, Échap ferme.
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { explorer, family, media, type EntryView, type PageView, type Preview } from "../api";
+import {
+  AUDIO_EXT,
+  explorer,
+  family,
+  media,
+  OFFICE_EXT,
+  VIDEO_EXT,
+  type DocumentView,
+  type EntryView,
+  type PageView,
+  type Preview,
+  web,
+  type WebInfo,
+} from "../api";
+import OfficeView from "./OfficeView.vue";
 import { fullDate, kind, size, stamp } from "./format";
 import { icons } from "./icons";
 import { thumbOf, want as wantThumbs } from "./thumbs";
@@ -68,16 +82,69 @@ function go(delta: number) {
 const preview = ref<Preview | null>(null);
 let previewSeq = 0;
 
+// Jalon 16 : documents Office lus par IndexFiles, vidéos et sons lus par la
+// WebView (protocole `ifmedia`, par morceaux).
+const ext = computed(() => props.entry.ext.toLowerCase());
+const isOffice = computed(() => OFFICE_EXT.has(ext.value));
+const isVideo = computed(() => VIDEO_EXT.has(ext.value));
+const isAudio = computed(() => AUDIO_EXT.has(ext.value));
+const doc = ref<DocumentView | null>(null);
+const mediaSrc = ref<string | null>(null);
+const mediaFailed = ref(false);
+let docSeq = 0;
+
+async function loadDocument() {
+  const mine = ++docSeq;
+  const path = props.entry.path;
+  try {
+    const d = await explorer.document(path);
+    if (mine === docSeq) doc.value = d;
+  } catch {
+    // Illisible : la vignette et le texte extrait restent (comme au jalon 14).
+  }
+}
+
+async function loadMedia() {
+  const mine = ++docSeq;
+  const url = await media.url(props.entry.path).catch(() => null);
+  if (mine === docSeq) mediaSrc.value = url;
+}
+
+// Jalon 16 : la page d'origine (téléchargement) et Norl.
+const webInfo = ref<WebInfo | null>(null);
+let webSeq = 0;
+async function loadWeb() {
+  const mine = ++webSeq;
+  const info = await web.info(props.entry.path).catch(() => null);
+  if (mine === webSeq) webInfo.value = info;
+}
+const originUrl = computed(() => webInfo.value?.origin?.pageUrl ?? webInfo.value?.origin?.fileUrl ?? null);
+const browserName = computed(() => (webInfo.value?.norl ? "Norl" : "le navigateur"));
+function openOrigin() {
+  if (originUrl.value) void web.open({ url: originUrl.value });
+}
+function openInNorl() {
+  void web.open({ path: props.entry.path });
+}
+
 async function load() {
+  webInfo.value = null;
+  if (!props.entry.dir) void loadWeb();
   pageView.value = null;
   pageCount.value = 0;
   strip.value = new Map();
   preview.value = null;
+  doc.value = null;
+  mediaSrc.value = null;
+  mediaFailed.value = false;
+  docSeq += 1;
   if (isPdf.value) {
     void showPage(0);
     return;
   }
-  wantThumbs([{ path: props.entry.path, stamp: props.entry.modified }], BIG);
+  if (isOffice.value) void loadDocument();
+  if (isVideo.value || isAudio.value) void loadMedia();
+  wantThumbs([{ path: props.entry.path, stamp: props.entry.modified }], BIG, "viewer");
   const mine = ++previewSeq;
   const p = await explorer.preview(mine, props.entry.path);
   if (mine === previewSeq) preview.value = p;
@@ -155,8 +222,13 @@ function onWheel(e: WheelEvent) {
           <p class="info" :title="fullDate(entry.modified)">
             <span v-for="part in info" :key="part">{{ part }}</span>
           </p>
+          <p v-if="webInfo?.origin?.host" class="origin">
+            Téléchargé depuis <strong>{{ webInfo.origin.host }}</strong>
+            <button class="link" :title="originUrl ?? undefined" @click="openOrigin">Ouvrir la page dans {{ browserName }}</button>
+          </p>
         </div>
         <span class="position">{{ position }}</span>
+        <button v-if="webInfo?.norl && webInfo.opens" class="secondary" @click="openInNorl">Ouvrir dans Norl</button>
         <button class="primary" @click="openHere">
           {{ isPdf && page > 0 ? `Ouvrir à la page ${page + 1}` : "Ouvrir" }}
         </button>
@@ -195,9 +267,25 @@ function onWheel(e: WheelEvent) {
         </div>
       </div>
 
+      <div v-else-if="doc" class="body doc">
+        <OfficeView :doc="doc" />
+      </div>
+
       <div v-else class="body other">
         <div class="stage">
-          <img v-if="preview?.image" class="full-image" :src="preview.image" :alt="entry.name" />
+          <video
+            v-if="isVideo && mediaSrc && !mediaFailed"
+            class="video"
+            :src="mediaSrc"
+            controls
+            preload="metadata"
+            @error="mediaFailed = true"
+          ></video>
+          <div v-else-if="isAudio && mediaSrc && !mediaFailed" class="audio">
+            <img v-if="big?.image" class="icon" :src="big.image" alt="" />
+            <audio :src="mediaSrc" controls preload="metadata" @error="mediaFailed = true"></audio>
+          </div>
+          <img v-else-if="preview?.image" class="full-image" :src="preview.image" :alt="entry.name" />
           <img v-else-if="big?.image && big.real" class="page" :src="big.image" :alt="entry.name" />
           <img v-else-if="big?.image" class="icon" :src="big.image" alt="" />
           <p v-else class="note">Lecture…</p>
@@ -206,6 +294,7 @@ function onWheel(e: WheelEvent) {
           <pre class="text" :data-family="family(entry.ext)">{{ preview.text }}<span v-if="preview.truncated" class="more">…</span></pre>
         </div>
         <p v-else-if="preview?.note && !big?.real && !preview?.image" class="side-note">{{ preview.note }}</p>
+        <p v-if="mediaFailed" class="side-note">Ce format n'est pas lisible ici : Entrée l'ouvre dans son programme.</p>
       </div>
 
       <footer class="keys">
@@ -260,6 +349,31 @@ h2 {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.origin {
+  margin: 2px 0 0;
+  font-size: var(--t-small);
+  color: var(--text-2);
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.origin strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.origin .link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--subject, var(--accent));
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
 }
 
 .info {
@@ -376,6 +490,30 @@ h2 {
 
 .full-image {
   box-shadow: none;
+}
+
+/* Jalon 16 : vidéos et sons, lus par la WebView. */
+.video {
+  max-width: 100%;
+  max-height: calc(100vh - 48px - 170px);
+  border-radius: 6px;
+  background: #000000;
+}
+
+.audio {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+}
+
+.audio audio {
+  width: min(520px, 80vw);
+}
+
+/* Jalon 16 : un document Office, dessiné par OfficeView. */
+.body.doc {
+  display: flex;
+  min-height: 0;
 }
 
 .icon {

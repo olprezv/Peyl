@@ -34,10 +34,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use indexfiles_core::icons;
 use serde::Serialize;
 
-use crate::explorer::base64;
-
-/// Budget du cache en mémoire, en octets de texte `data:` (environ 40 Mo).
-const CACHE_BYTES: usize = 40 << 20;
+/// Budget du cache en mémoire, en octets de PNG (24 Mo ; la WebView garde aussi
+/// les images décodées, jalon 16).
+const CACHE_BYTES: usize = 24 << 20;
 /// Taille demandée au plus (côté, en pixels).
 pub const MAX_SIZE: u32 = 1600;
 /// Threads de travail (jalon 15).
@@ -50,7 +49,8 @@ const PAGE_STEP: u32 = 200;
 #[serde(rename_all = "camelCase")]
 pub struct ThumbView {
     pub path: String,
-    /// `data:image/png;base64,…`, ou `None` (fichier disparu, illisible).
+    /// L'adresse de l'image (`http://ifimg.localhost/<id>.png`, jalon 16), ou
+    /// `None` (fichier disparu, illisible).
     pub image: Option<String>,
     /// Vraie vignette ; sinon, une grande icône.
     pub real: bool,
@@ -126,12 +126,37 @@ struct Job {
     reply: mpsc::Sender<(usize, Done)>,
 }
 
+impl Work {
+    /// Un rendu par le moteur PDF de Windows (le plus lourd).
+    fn is_pdf(&self) -> bool {
+        match self {
+            Work::Page { .. } => true,
+            Work::Thumb { path, .. } => path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")),
+        }
+    }
+}
+
 /// La file à deux étages : les pages d'abord.
 #[derive(Default)]
 struct Queue {
     pages: VecDeque<Job>,
     thumbs: VecDeque<Job>,
+    /// Un PDF est en cours de rendu (jalon 16) : un seul à la fois.
+    pdf_busy: bool,
     closed: bool,
+}
+
+impl Queue {
+    /// La première demande permise : un PDF seulement si aucun n'est en cours.
+    fn take(&mut self) -> Option<Job> {
+        let busy = self.pdf_busy;
+        for line in [&mut self.pages, &mut self.thumbs] {
+            if let Some(at) = line.iter().position(|j| !(busy && j.work.is_pdf())) {
+                return line.remove(at);
+            }
+        }
+        None
+    }
 }
 
 struct Shared {
@@ -146,24 +171,34 @@ impl Shared {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Prochaine demande (pages d'abord), ou `None` à la fermeture.
+    /// Prochaine demande (pages d'abord, un seul PDF à la fois), ou `None` à
+    /// la fermeture.
     fn next(&self) -> Option<Job> {
         let mut queue = self.lock();
         loop {
             if queue.closed {
                 return None;
             }
-            if let Some(job) = queue.pages.pop_front().or_else(|| queue.thumbs.pop_front()) {
+            if let Some(job) = queue.take() {
+                if job.work.is_pdf() {
+                    queue.pdf_busy = true;
+                }
                 return Some(job);
             }
             queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    fn pdf_done(&self) {
+        self.lock().pdf_busy = false;
+        self.ready.notify_all();
     }
 }
 
 fn worker(shared: Arc<Shared>, run: Runner) {
     let _ = indexfiles_core::watch::background_thread();
     while let Some(job) = shared.next() {
+        let pdf = job.work.is_pdf();
         let stale = matches!(job.work, Work::Thumb { .. })
             && job.generation < shared.generation.load(Ordering::SeqCst);
         let done = if stale {
@@ -178,44 +213,78 @@ fn worker(shared: Arc<Shared>, run: Runner) {
                     .flatten(),
             )
         };
+        if pdf {
+            shared.pdf_done();
+        }
         let _ = job.reply.send((job.index, done));
     }
+}
+
+/// L'adresse des images pour la page (jalon 16) : un protocole de
+/// l'application (`ifimg`), que WebView2 sert sous `http://ifimg.localhost`
+/// sans réseau. La page reçoit une adresse courte au lieu de l'image en
+/// base64 : pas de grosse chaîne dans le JSON ni dans le JavaScript, et la
+/// WebView décode et garde l'image elle-même.
+pub const IMAGE_ORIGIN: &str = "http://ifimg.localhost";
+
+/// L'identifiant d'une image : l'empreinte de sa clé, celle qui nomme aussi
+/// son fichier sur le disque.
+fn image_id(key: &str) -> String {
+    format!("{:016x}", fnv1a(key.as_bytes()))
+}
+
+fn image_url(key: &str) -> String {
+    format!("{IMAGE_ORIGIN}/{}.png", image_id(key))
 }
 
 /// Les images faites, avec leur ordre d'arrivée pour l'éviction.
 #[derive(Default)]
 struct Cache {
     map: HashMap<String, Cached>,
+    /// Identifiant → clé (les adresses que la page demande).
+    ids: HashMap<String, String>,
     order: VecDeque<String>,
     bytes: usize,
 }
 
 #[derive(Clone)]
-enum Cached {
+enum View {
     Thumb(ThumbView),
     Page(PageView),
 }
 
+#[derive(Clone)]
+struct Cached {
+    view: View,
+    png: Arc<Vec<u8>>,
+}
+
 impl Cached {
     fn bytes(&self) -> usize {
-        let image = match self {
-            Cached::Thumb(t) => &t.image,
-            Cached::Page(p) => &p.image,
-        };
-        image.as_ref().map_or(0, String::len) + 64
+        self.png.len() + 256
     }
 }
 
 impl Cache {
-    fn get(&self, key: &str) -> Option<Cached> {
-        self.map.get(key).cloned()
+    fn get(&self, key: &str) -> Option<View> {
+        self.map.get(key).map(|c| c.view.clone())
     }
 
-    fn put(&mut self, key: String, value: Cached) {
+    fn png(&self, id: &str) -> Option<Arc<Vec<u8>>> {
+        let key = self.ids.get(id)?;
+        self.map.get(key).map(|c| c.png.clone())
+    }
+
+    fn put(&mut self, key: String, view: View, png: Vec<u8>) {
+        let value = Cached {
+            view,
+            png: Arc::new(png),
+        };
         let bytes = value.bytes();
         if bytes > CACHE_BYTES / 4 {
             return;
         }
+        self.ids.insert(image_id(&key), key.clone());
         if let Some(old) = self.map.insert(key.clone(), value) {
             self.bytes -= old.bytes();
         } else {
@@ -228,6 +297,7 @@ impl Cache {
             };
             if let Some(old) = self.map.remove(&oldest) {
                 self.bytes -= old.bytes();
+                self.ids.remove(&image_id(&oldest));
             }
         }
     }
@@ -309,6 +379,19 @@ impl Thumbnails {
         out
     }
 
+    /// Le PNG d'une adresse donnée à la page (`<id>.png`), pour le protocole
+    /// `ifimg` : en mémoire, sinon sur le disque.
+    pub fn image(&self, id: &str) -> Option<Arc<Vec<u8>>> {
+        let id = id.strip_suffix(".png").unwrap_or(id);
+        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if let Some(png) = self.memory().png(id) {
+            return Some(png);
+        }
+        self.disk.as_ref()?.get_by_id(id).map(|image| Arc::new(image.png))
+    }
+
     /// Les vignettes de `paths`, dans l'ordre, dans un carré de `size` pixels.
     /// `generation` : celle de l'interface ; une plus récente périme celle-ci.
     pub fn thumbnails(&self, generation: u64, paths: &[String], size: u32) -> Vec<ThumbView> {
@@ -329,13 +412,13 @@ impl Thumbnails {
             let Some(key) = key(Path::new(path), size, 0) else {
                 continue;
             };
-            if let Some(Cached::Thumb(hit)) = self.memory().get(&key) {
+            if let Some(View::Thumb(hit)) = self.memory().get(&key) {
                 views[i] = hit;
                 continue;
             }
             if let Some(image) = self.disk.as_ref().and_then(|d| d.get(&key)) {
-                let view = thumb_view(path, &image);
-                self.memory().put(key, Cached::Thumb(view.clone()));
+                let view = thumb_view(path, &key, &image);
+                self.memory().put(key, View::Thumb(view.clone()), image.png);
                 views[i] = view;
                 continue;
             }
@@ -351,7 +434,7 @@ impl Thumbnails {
         for ((i, key), done) in missing.into_iter().zip(self.run(generation, works)) {
             match done {
                 Some(Done::Image(Some(image))) => {
-                    let view = thumb_view(&paths[i], &image);
+                    let view = thumb_view(&paths[i], &key, &image);
                     // Sur le disque, les vraies vignettes seulement : une icône
                     // se refait vite, et c'est elle qu'on a pour un fichier dans
                     // le nuage, qu'on n'a jamais lu.
@@ -360,7 +443,7 @@ impl Thumbnails {
                     {
                         disk.put(&key, &image);
                     }
-                    self.memory().put(key, Cached::Thumb(view.clone()));
+                    self.memory().put(key, View::Thumb(view.clone()), image.png);
                     views[i] = view;
                 }
                 Some(Done::Skipped) => views[i].skipped = true,
@@ -385,7 +468,7 @@ impl Thumbnails {
         let Some(key) = key(Path::new(path), size, page + 1) else {
             return blank;
         };
-        if let Some(Cached::Page(hit)) = self.memory().get(&key) {
+        if let Some(View::Page(hit)) = self.memory().get(&key) {
             return hit;
         }
         let image = match self.disk.as_ref().and_then(|d| d.get(&key)) {
@@ -413,12 +496,12 @@ impl Thumbnails {
         };
         let view = PageView {
             page_count: image.page_count,
-            image: Some(data_url(&image.png)),
+            image: Some(image_url(&key)),
             width: image.width,
             height: image.height,
             ..blank
         };
-        self.memory().put(key, Cached::Page(view.clone()));
+        self.memory().put(key, View::Page(view.clone()), image.png);
         view
     }
 
@@ -435,16 +518,33 @@ impl Thumbnails {
             None => Ok(()),
         }
     }
+
+    /// Oublie les images de ces fichiers (mis à la Corbeille, jalon 16) : en
+    /// mémoire et sur le disque, toutes tailles et pages confondues.
+    pub fn forget_files(&self, paths: &[PathBuf]) {
+        let suffixes: Vec<String> = paths.iter().map(|p| format!("|{}", p.display())).collect();
+        let gone = |key: &str| suffixes.iter().any(|s| key.ends_with(s.as_str()));
+        {
+            let mut memory = self.memory();
+            let keys: Vec<String> = memory.map.keys().filter(|k| gone(k)).cloned().collect();
+            for key in keys {
+                if let Some(old) = memory.map.remove(&key) {
+                    memory.bytes -= old.bytes();
+                }
+                memory.ids.remove(&image_id(&key));
+                memory.order.retain(|k| k != &key);
+            }
+        }
+        if let Some(disk) = &self.disk {
+            disk.forget_where(gone);
+        }
+    }
 }
 
-fn data_url(png: &[u8]) -> String {
-    format!("data:image/png;base64,{}", base64(png))
-}
-
-fn thumb_view(path: &str, image: &Image) -> ThumbView {
+fn thumb_view(path: &str, key: &str, image: &Image) -> ThumbView {
     ThumbView {
         path: path.to_string(),
-        image: Some(data_url(&image.png)),
+        image: Some(image_url(key)),
         real: image.real,
         width: image.width,
         height: image.height,
@@ -554,6 +654,40 @@ impl DiskCache {
             None => {
                 self.forget(&file, bytes.len() as u64);
                 None
+            }
+        }
+    }
+
+    /// L'image d'un identifiant (`<id>.vgn`), pour le protocole des images :
+    /// l'identifiant vient d'une clé déjà vérifiée par [`DiskCache::get`].
+    pub fn get_by_id(&self, id: &str) -> Option<Image> {
+        let bytes = fs::read(self.dir.join(format!("{id}.{EXT}"))).ok()?;
+        decode(&bytes).map(|(_, image)| image)
+    }
+
+    /// Retire les images dont la clé vérifie `gone` (fichiers mis à la
+    /// Corbeille). Ne lit que l'en-tête de chaque fichier.
+    pub fn forget_where(&self, gone: impl Fn(&str) -> bool) {
+        use std::io::Read;
+        for (path, len, _) in self.entries() {
+            let mut head = vec![0u8; 8];
+            let Ok(mut file) = fs::File::open(&path) else {
+                continue;
+            };
+            if file.read_exact(&mut head).is_err() || &head[..4] != MAGIC {
+                continue;
+            }
+            let key_len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+            if key_len > 64 * 1024 {
+                continue;
+            }
+            let mut key = vec![0u8; key_len];
+            if file.read_exact(&mut key).is_err() {
+                continue;
+            }
+            drop(file);
+            if std::str::from_utf8(&key).is_ok_and(&gone) {
+                self.forget(&path, len);
             }
         }
     }
@@ -703,6 +837,9 @@ fn decode(bytes: &[u8]) -> Option<(&str, Image)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les 4 premiers octets de tout PNG.
+    const PNG_START: &[u8] = &[0x89, b'P', b'N', b'G'];
     use std::time::Instant;
 
     fn scratch(name: &str) -> PathBuf {
@@ -728,20 +865,23 @@ mod tests {
     #[test]
     fn cache_borne() {
         let mut cache = Cache::default();
-        let big = "x".repeat(CACHE_BYTES / 5);
         for i in 0..10 {
             cache.put(
                 format!("k{i}"),
-                Cached::Thumb(ThumbView {
+                View::Thumb(ThumbView {
                     path: String::new(),
-                    image: Some(big.clone()),
+                    image: None,
                     real: true,
                     width: 1,
                     height: 1,
                     skipped: false,
                 }),
+                vec![0; CACHE_BYTES / 5],
             );
         }
+        assert_eq!(cache.ids.len(), cache.map.len(), "identifiants tenus à jour");
+        assert!(cache.png(&image_id("k9")).is_some());
+        assert!(cache.png(&image_id("k0")).is_none());
         assert!(cache.bytes <= CACHE_BYTES);
         assert!(cache.get("k9").is_some(), "le plus récent reste");
         assert!(cache.get("k0").is_none(), "le plus ancien est parti");
@@ -875,6 +1015,45 @@ mod tests {
         assert!(lens.windows(2).all(|w| w[0] <= w[1]), "dans l'ordre : {lens:?}");
     }
 
+    /// Jalon 16 : deux PDF ne sont jamais rendus en même temps (le moteur PDF de
+    /// Windows prend plusieurs cœurs) ; un autre fichier passe pendant ce temps.
+    #[test]
+    fn un_seul_pdf_a_la_fois() {
+        use std::sync::atomic::AtomicUsize;
+        let running = Arc::new(AtomicUsize::new(0));
+        let worst = Arc::new(AtomicUsize::new(0));
+        let (r, w) = (running.clone(), worst.clone());
+        let run: Runner = Arc::new(move |work: &Work| {
+            if work.is_pdf() {
+                let now = r.fetch_add(1, Ordering::SeqCst) + 1;
+                w.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                r.fetch_sub(1, Ordering::SeqCst);
+            }
+            Some(image(10))
+        });
+        let thumbs = Thumbnails::with_runner(None, run);
+        let dir = scratch("pdf-seul");
+        let mut paths: Vec<String> = (0..4)
+            .map(|i| {
+                let p = dir.join(format!("{i}.pdf"));
+                fs::write(&p, "x").unwrap();
+                p.display().to_string()
+            })
+            .collect();
+        let photo = dir.join("photo.jpg");
+        fs::write(&photo, "x").unwrap();
+        paths.push(photo.display().to_string());
+        let started = Instant::now();
+        let views = thumbs.thumbnails(1, &paths, 64);
+        assert!(views.iter().all(|v| v.image.is_some()));
+        assert_eq!(worst.load(Ordering::SeqCst), 1, "jamais deux PDF à la fois");
+        assert!(
+            started.elapsed() >= Duration::from_millis(790),
+            "4 PDF l'un après l'autre"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn vignette_et_page_de_pdf() {
@@ -883,12 +1062,17 @@ mod tests {
         let cache = scratch("pdf");
         let thumbs = Thumbnails::new(Some(cache.clone()));
         let t = thumbs.thumbnails(1, std::slice::from_ref(&pdf), 128);
+        let url = t[0].image.clone().unwrap();
         assert!(
-            t[0].image
-                .as_deref()
-                .unwrap()
-                .starts_with("data:image/png;base64,")
+            url.starts_with("http://ifimg.localhost/") && url.ends_with(".png"),
+            "{url}"
         );
+        let id = url.rsplit('/').next().unwrap();
+        assert!(
+            thumbs.image(id).unwrap().starts_with(PNG_START),
+            "servie par le protocole"
+        );
+        assert!(thumbs.image("../../secret").is_none() && thumbs.image("zz").is_none());
         assert!(t[0].real, "un PDF a une vraie vignette (moteur PDF de Windows)");
         assert!(t[0].width.max(t[0].height) <= 128);
         let page = thumbs.pdf_page(&pdf, 0, 400);
@@ -896,10 +1080,23 @@ mod tests {
         assert!(thumbs.pdf_page(&pdf, 999, 400).image.is_none(), "page absente");
         // Sur le disque : la vignette et la page, relues par un autre service.
         assert_eq!(DiskCache::new(cache.clone()).usage().0, 2);
+        let cache_dir = cache.clone();
         let again = Thumbnails::new(Some(cache));
         let t2 = again.thumbnails(1, std::slice::from_ref(&pdf), 128);
         assert_eq!(t2[0].image, t[0].image, "relue du disque");
         assert_eq!(again.pdf_page(&pdf, 0, 400).page_count, page.page_count);
+        // Un service neuf sert l'image depuis le disque, sans la refaire.
+        assert!(
+            Thumbnails::new(Some(cache_dir.clone())).image(id).is_some(),
+            "relue du disque par son identifiant"
+        );
+        // Mise à la Corbeille : ses images partent, en mémoire et sur le disque.
+        again.forget_files(&[PathBuf::from(&pdf)]);
+        assert_eq!(
+            DiskCache::new(cache_dir).usage().0,
+            0,
+            "images du fichier retirées"
+        );
         // Génération périmée : la demande est sautée, sans lire le fichier.
         thumbs.thumbnails(5, &[], 128);
         let other = root.join("ocr/tableau_rolle.png").display().to_string();

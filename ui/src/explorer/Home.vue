@@ -46,8 +46,8 @@ watch(
   () => [props.view, props.thumbnails, cards.size] as const,
   () => {
     if (!props.view) return;
-    wantThumbs(props.view.places.filter((p) => p.exists).map((p) => ({ path: p.path })), ICON);
-    if (props.thumbnails) wantThumbs([...cards.values()].flatMap((c) => c.recent.map((r) => ({ path: r.path, stamp: r.modified }))), THUMB);
+    wantThumbs(props.view.places.filter((p) => p.exists).map((p) => ({ path: p.path })), ICON, "home-places");
+    if (props.thumbnails) wantThumbs([...cards.values()].flatMap((c) => c.recent.map((r) => ({ path: r.path, stamp: r.modified }))), THUMB, "home-recent");
   },
   { immediate: true },
 );

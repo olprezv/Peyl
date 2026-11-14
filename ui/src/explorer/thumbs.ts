@@ -1,20 +1,29 @@
-// Les vignettes (jalon 14), partagées par la grille, l'accueil et l'aperçu.
+// Les vignettes (jalons 14 à 16), partagées par la grille, l'accueil et l'aperçu.
 // Les tuiles visibles demandent leurs vignettes ; les demandes du moment sont
 // groupées par lots, et chaque lot porte la « génération » courante : en
 // changeant de dossier, `nextGeneration()` périme ce qui attend encore côté
 // Rust (le thread des vignettes saute ces demandes sans lire le disque).
 //
+// Jalon 16 :
+// - une vignette n'est plus une image en base64 mais une **adresse**
+//   (`http://ifimg.localhost/<id>.png`) que la WebView charge et décode
+//   elle-même : la Map ne garde que de petits objets ;
+// - chaque demandeur (`owner` : la grille, l'accueil, l'aperçu) redonne à
+//   chaque fois **tout** ce qu'il montre ; ce qu'il ne montre plus est retiré
+//   de la file avant d'être fait (un défilement rapide ne fait plus produire
+//   les vignettes de toutes les tuiles traversées).
+//
 // La clé d'une vignette contient la date de modification du fichier : un
-// fichier modifié refait la sienne. Le cache est borné en octets (une photo
-// donne une vignette d'environ 100 Ko, une page de cours quelques Ko).
+// fichier modifié refait la sienne.
 import { reactive } from "vue";
 import { media, type ThumbView } from "../api";
 
 /** Les vignettes reçues, par `taille|date|chemin`. */
 export const thumbs = reactive(new Map<string, ThumbView>());
 
-/** Budget du cache de l'interface (texte `data:`), environ 48 Mo. */
-const BUDGET = 48 << 20;
+/** Au plus ce nombre de vignettes connues (des adresses : quelques centaines
+ * d'octets chacune). */
+const MAX_KNOWN = 6000;
 const BATCH = 4;
 const LANES = 2;
 let lanes = 0;
@@ -22,11 +31,16 @@ let lanes = 0;
 // La génération ne repart jamais en arrière : la fenêtre de l'explorateur
 // peut être fermée puis recréée, alors que le Rust garde la plus haute vue.
 let generation = Date.now();
-let bytes = 0;
 const asked = new Set<string>();
+interface Pending {
+  key: string;
+  path: string;
+  size: number;
+  owner: string;
+}
 /** Les demandes en attente, dans l'ordre d'arrivée (servies de la plus récente
  * à la plus ancienne : les tuiles visibles en dernier passent d'abord). */
-let pending: Array<{ key: string; path: string; size: number }> = [];
+let pending: Pending[] = [];
 let scheduled = false;
 
 export const keyOf = (path: string, size: number, stamp = 0) => `${size}|${stamp}|${path}`;
@@ -43,36 +57,51 @@ export function nextGeneration() {
 }
 
 /** Demande les vignettes de ces fichiers (sans attendre) ; `thumbs` se remplit.
- * `stamp` : la date de modification (0 si inconnue). */
-export function want(items: Iterable<{ path: string; stamp?: number }>, size: number) {
-  let added = false;
+ * `stamp` : la date de modification (0 si inconnue). `owner` : qui les montre ;
+ * ses demandes précédentes absentes de celle-ci sont retirées de la file. */
+export function want(items: Iterable<{ path: string; stamp?: number }>, size: number, owner = "") {
+  const now = new Set<string>();
+  const fresh: Pending[] = [];
   for (const { path, stamp = 0 } of items) {
     const key = keyOf(path, size, stamp);
+    now.add(key);
     if (asked.has(key)) continue;
     asked.add(key);
-    pending.push({ key, path, size });
-    added = true;
+    fresh.push({ key, path, size, owner });
   }
-  if (!added || scheduled) return;
+  if (owner) {
+    pending = pending.filter((p) => {
+      if (p.owner !== owner || now.has(p.key)) return true;
+      asked.delete(p.key);
+      return false;
+    });
+  }
+  pending.push(...fresh);
+  if (!fresh.length || scheduled) return;
   scheduled = true;
   queueMicrotask(() => void drain());
 }
 
+/** Une image n'a pas pu être chargée (sortie du cache du Rust) : on l'oublie
+ * pour qu'elle soit redemandée. */
+export function failed(path: string, size: number, stamp = 0) {
+  const key = keyOf(path, size, stamp);
+  thumbs.delete(key);
+  asked.delete(key);
+}
+
 function store(key: string, view: ThumbView) {
-  const cost = (view.image?.length ?? 0) + 64;
-  while (bytes + cost > BUDGET && thumbs.size) {
+  while (thumbs.size >= MAX_KNOWN) {
     const oldest = thumbs.keys().next().value as string;
-    bytes -= (thumbs.get(oldest)?.image?.length ?? 0) + 64;
     thumbs.delete(oldest);
     asked.delete(oldest);
   }
   thumbs.set(key, view);
-  bytes += cost;
 }
 
 async function drain() {
   scheduled = false;
-  // Jalon 15 : deux lots en vol au plus. Le Rust a deux threads ; un lot qui
+  // Deux lots en vol au plus (jalon 15) : le Rust a deux threads ; un lot qui
   // attend un PDF lent ne retient plus les vignettes suivantes.
   while (pending.length && lanes < LANES) {
     lanes += 1;
@@ -88,7 +117,7 @@ async function lane() {
     const mine = generation;
     // Les plus récentes d'abord, groupées par taille.
     const size = pending[pending.length - 1].size;
-    const batch: typeof pending = [];
+    const batch: Pending[] = [];
     for (let i = pending.length - 1; i >= 0 && batch.length < BATCH; i--) {
       if (pending[i].size === size) batch.push(...pending.splice(i, 1));
     }
@@ -107,10 +136,17 @@ async function lane() {
   }
 }
 
-/** Oublie tout (réglage « vignettes » coupé). */
+/** Oublie tout (réglage « vignettes » coupé, cache vidé). */
 export function forget() {
   thumbs.clear();
   asked.clear();
   pending = [];
-  bytes = 0;
+}
+
+/** La taille à demander pour un cadre de `css` pixels : celle de l'écran
+ * (densité de pixels), arrondie au pas de 32 (moins de tailles différentes,
+ * donc plus de vignettes réutilisées). */
+export function requestSize(css: number): number {
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  return Math.min(1024, Math.ceil((css * dpr) / 32) * 32);
 }

@@ -90,6 +90,10 @@ export const onStatus = (f: (s: Status) => void): Promise<UnlistenFn> =>
   listen<Status>("status", (e) => f(e.payload));
 
 /** La fenêtre vient d'être montrée ; `view` : "search" ou "settings". */
+// Jalon 16 : un texte de recherche envoyé par Norl (`indexfiles-app --search`).
+export const onSearchText = (f: (text: string) => void): Promise<UnlistenFn> =>
+  listen<string>("search-text", (e) => f(e.payload));
+
 export const onShown = (f: (view: string) => void): Promise<UnlistenFn> =>
   listen<string>("shown", (e) => f(e.payload));
 
@@ -197,6 +201,8 @@ export const explorer = {
     invoke<ExplorerSearch>("explorer_search", { seq, query, dir }),
   snippets: (seq: number, docs: number[]) => invoke<Snippet[]>("explorer_snippets", { seq, docs }),
   preview: (seq: number, path: string) => invoke<Preview>("explorer_preview", { seq, path }),
+  // Jalon 16 : l'aperçu Office maison (DOCX, PPTX, XLSX lus sans Office).
+  document: (path: string) => invoke<DocumentView>("explorer_document", { path }),
   rename: (path: string, name: string) => invoke<string>("explorer_rename", { path, name }),
   newFolder: (dir: string) => invoke<string>("explorer_new_folder", { dir }),
   recycle: (paths: string[]) => invoke<void>("explorer_recycle", { paths }),
@@ -345,6 +351,8 @@ export const media = {
   // Jalon 15 : le cache des vignettes sur le disque, [images, octets].
   cacheInfo: () => invoke<[number, number]>("thumbs_cache_info"),
   cacheClear: () => invoke<[number, number]>("thumbs_cache_clear"),
+  // Jalon 16 : l'adresse d'une photo, d'une vidéo ou d'un son (protocole ifmedia).
+  url: (path: string) => invoke<string | null>("media_url", { path }),
 };
 
 export const home = {
@@ -359,3 +367,60 @@ export function homeConfig(view: HomeView): HomeConfig {
   const item = (i: HomeItemView): HomeItem => ({ path: i.path, label: i.label, color: i.customColor ? i.color : null });
   return { places: view.places.map(item), courses: view.courses.map(item), coursesTitle: view.coursesTitle };
 }
+
+// --- Jalon 16 : l'aperçu Office maison
+export interface RunView {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
+export type BlockView =
+  | { type: "heading"; level: number; runs: RunView[] }
+  | { type: "paragraph"; runs: RunView[]; bullet: number | null }
+  | { type: "table"; rows: string[][] }
+  | { type: "image"; url: string | null };
+
+export interface SectionView {
+  title: string | null;
+  blocks: BlockView[];
+}
+
+export interface DocumentView {
+  path: string;
+  kind: "word" | "slides" | "sheets";
+  sections: SectionView[];
+  skippedImages: number;
+  truncated: boolean;
+}
+
+/** Les extensions que l'aperçu en grand montre tels quels (jalon 16). */
+export const VIDEO_EXT = new Set(["mp4", "m4v", "webm", "mov"]);
+export const AUDIO_EXT = new Set(["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac"]);
+export const OFFICE_EXT = new Set(["docx", "docm", "pptx", "pptm", "xlsx", "xlsm"]);
+
+// --- Jalon 16 : le lien avec Norl (le navigateur de l'auteur)
+export interface OriginView {
+  host: string | null;
+  pageUrl: string | null;
+  fileUrl: string | null;
+}
+
+export interface WebInfo {
+  /** Norl est installé. */
+  norl: boolean;
+  /** Norl sait ouvrir ce fichier (`.html`, raccourci `.url`). */
+  opens: boolean;
+  /** La page d'où le fichier a été téléchargé, si Windows l'a gardée. */
+  origin: OriginView | null;
+}
+
+export const web = {
+  info: (path: string) => invoke<WebInfo>("web_info", { path }),
+  /** Ouvre une adresse web, ou un fichier que Norl sait ouvrir. */
+  open: (target: { path?: string; url?: string }) =>
+    invoke<void>("open_web", { path: target.path ?? null, url: target.url ?? null }),
+  /** Le texte reçu par `--search` au lancement. */
+  takeSearch: () => invoke<string | null>("take_search"),
+};

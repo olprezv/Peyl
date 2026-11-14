@@ -8,6 +8,7 @@
 // grille de vignettes comme vue principale (la liste reste), l'aperçu en
 // grand (Espace), une couleur par dossier de cours.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { perf, perfOn, scrollTest, startPerf } from "../perf";
 import {
   api,
   atOf,
@@ -31,6 +32,8 @@ import {
   type Status,
   type TransferMode,
   type TransferView,
+  web,
+  type WebInfo,
 } from "../api";
 import FileList from "./FileList.vue";
 import Grid from "./Grid.vue";
@@ -45,7 +48,7 @@ import { forget, nextGeneration } from "./thumbs";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
 // sans stockage, on repart des valeurs par défaut).
-type ViewMode = "large" | "small" | "list";
+type ViewMode = "large" | "small" | "compact" | "list";
 const STORE = "indexfiles.explorer";
 function loadPrefs(): { options: ListOptions; view: ViewMode } {
   const fallback = { options: { showHidden: false, sort: "name" as SortBy, descending: false }, view: "large" as ViewMode };
@@ -54,7 +57,7 @@ function loadPrefs(): { options: ListOptions; view: ViewMode } {
     const saved = raw ? JSON.parse(raw) : {};
     return {
       options: { ...fallback.options, ...(saved.options ?? {}) },
-      view: ["large", "small", "list"].includes(saved.view) ? saved.view : fallback.view,
+      view: ["large", "small", "compact", "list"].includes(saved.view) ? saved.view : fallback.view,
     };
   } catch {
     return fallback;
@@ -156,9 +159,19 @@ interface LoadOptions {
 async function load(path: string, how: LoadOptions = {}) {
   const mine = ++listSeq;
   loading.value = true;
+  const t0 = performance.now();
   try {
     const next = await explorer.list(path, { ...options });
     if (mine !== listSeq) return;
+    const t1 = performance.now();
+    if (perfOn())
+      void nextTick(() =>
+        setTimeout(() =>
+          perf(
+            `dossier ${next.dir} (page ouverte depuis ${Math.round(performance.now())} ms) : ${next.entries.length} entrées, liste ${Math.round(t1 - t0)} ms, affichage ${Math.round(performance.now() - t1)} ms`,
+          ),
+        ),
+      );
     const previous = listing.value;
     const same = !atHome.value && previous?.dir === next.dir;
     if (how.push !== false && tab.value && tab.value.dir !== next.dir) {
@@ -591,7 +604,21 @@ function openMenu(index: number, x: number, y: number) {
   else if (entry) cursor.value = index;
   const height = entry ? 400 : 150;
   menu.value = { x: Math.min(x, window.innerWidth - 330), y: Math.min(y, window.innerHeight - height), entry };
+  // Jalon 16 : Norl et la page d'origine, pour un fichier seul.
+  menuWeb.value = null;
+  if (entry && !entry.dir && selected.value.size <= 1) {
+    const path = entry.path;
+    void web
+      .info(path)
+      .then((info) => {
+        if (menu.value?.entry?.path === path) menuWeb.value = info;
+      })
+      .catch(() => {});
+  }
 }
+
+const menuWeb = ref<WebInfo | null>(null);
+const menuOrigin = computed(() => menuWeb.value?.origin?.pageUrl ?? menuWeb.value?.origin?.fileUrl ?? null);
 
 /** Coller depuis le menu : dans le dossier visé, sinon dans le dossier affiché. */
 function pasteFromMenu(entry: EntryView | null) {
@@ -850,10 +877,19 @@ function onDocMouseDown(e: MouseEvent) {
 
 // --- Démarrage
 const unlisten: Array<() => void> = [];
-let changeTimer: number | undefined;
+let changeTimer = 0;
+let lastRefresh = 0;
 const onFocus = () => void readPreviews();
 
 onMounted(async () => {
+  void startPerf().then((m) => {
+    if (!m.scroll) return;
+    // Mesure (INDEXFILES_PERF=defile) : défiler la vue, une fois chargée.
+    setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(".grid, .list .body");
+      if (el) void scrollTest(el);
+    }, 4000);
+  });
   window.addEventListener("keydown", onKey);
   window.addEventListener("mousedown", onDocMouseDown);
   window.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -866,8 +902,19 @@ onMounted(async () => {
   unlisten.push(
     await onDirChanged((dir) => {
       if (atHome.value || dir !== listing.value?.dir || renaming.value) return;
-      window.clearTimeout(changeTimer);
-      changeTimer = window.setTimeout(refresh, 50);
+      // Jalon 16 : au plus une relecture par seconde pendant une rafale de
+      // changements (un téléchargement qui écrit sans cesse dans le dossier).
+      // Le minuteur en cours n'est pas repoussé : sinon, une rafale continue
+      // n'afficherait jamais rien.
+      if (changeTimer) return;
+      changeTimer = window.setTimeout(
+        () => {
+          changeTimer = 0;
+          lastRefresh = Date.now();
+          void refresh();
+        },
+        Math.max(150, lastRefresh + 1000 - Date.now()),
+      );
     }),
   );
   const [target, s] = await Promise.all([explorer.target(), api.status(), readPreviews()]);
@@ -1054,6 +1101,9 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
             <button :class="{ on: viewMode === 'small' }" :aria-pressed="viewMode === 'small'" title="Petites vignettes" aria-label="Petites vignettes" @click="viewMode = 'small'">
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="4" height="4" /><rect x="8" y="3" width="4" height="4" /><rect x="13" y="3" width="4" height="4" /><rect x="3" y="8" width="4" height="4" /><rect x="8" y="8" width="4" height="4" /><rect x="13" y="8" width="4" height="4" /><rect x="3" y="13" width="4" height="4" /><rect x="8" y="13" width="4" height="4" /><rect x="13" y="13" width="4" height="4" /></svg>
             </button>
+            <button :class="{ on: viewMode === 'compact' }" :aria-pressed="viewMode === 'compact'" title="Vue compacte, sans aperçu : beaucoup de fichiers d'un coup" aria-label="Vue compacte" @click="viewMode = 'compact'">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="2.5" height="2.5" /><rect x="6.5" y="4.5" width="4" height="1.5" /><rect x="12" y="4" width="2.5" height="2.5" /><rect x="15.5" y="4.5" width="2.5" height="1.5" /><rect x="2.5" y="8.75" width="2.5" height="2.5" /><rect x="6.5" y="9.25" width="4" height="1.5" /><rect x="12" y="8.75" width="2.5" height="2.5" /><rect x="15.5" y="9.25" width="2.5" height="1.5" /><rect x="2.5" y="13.5" width="2.5" height="2.5" /><rect x="6.5" y="14" width="4" height="1.5" /><rect x="12" y="13.5" width="2.5" height="2.5" /><rect x="15.5" y="14" width="2.5" height="1.5" /></svg>
+            </button>
             <button :class="{ on: viewMode === 'list' }" :aria-pressed="viewMode === 'list'" title="Liste détaillée" aria-label="Liste détaillée" @click="viewMode = 'list'">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12" /></svg>
             </button>
@@ -1132,7 +1182,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           :renaming="renaming"
           :cut="cutSet"
           :dir="listing?.dir ?? ''"
-          :tiles="viewMode === 'small' ? 'small' : 'large'"
+          :tiles="viewMode"
           :thumbnails="previews.thumbnails"
           @pick="pick"
           @drag="onDrag"
@@ -1199,6 +1249,14 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
         <li><button role="menuitem" @click="menuAction(() => openEntry(current))">Ouvrir <kbd>Entrée</kbd></button></li>
         <li v-if="!menu.entry.dir && previews.full">
           <button role="menuitem" @click="menuAction(() => openViewer())">Aperçu en grand <kbd>Espace</kbd></button>
+        </li>
+        <li v-if="menuWeb?.norl && menuWeb.opens">
+          <button role="menuitem" @click="menuAction((e) => e && web.open({ path: e.path }))">Ouvrir dans Norl</button>
+        </li>
+        <li v-if="menuOrigin">
+          <button role="menuitem" :title="menuOrigin" @click="menuAction(() => menuOrigin && web.open({ url: menuOrigin }))">
+            Page d'origine{{ menuWeb?.origin?.host ? ` (${menuWeb.origin.host})` : "" }}{{ menuWeb?.norl ? " dans Norl" : "" }}
+          </button>
         </li>
         <li v-if="menu.entry.dir">
           <button role="menuitem" @click="menuAction((e) => e && newTab(e.path))">Ouvrir dans un nouvel onglet</button>
