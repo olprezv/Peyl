@@ -13,8 +13,10 @@
 
 mod engine;
 mod explorer;
+mod home;
 mod settings;
 mod shell;
+mod thumbs;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +72,10 @@ struct AppState {
     icons: Icons,
     /// Copies et déplacements, un à la fois (jalon 11).
     transfers: Transfers,
+    /// Vignettes et pages de PDF (jalon 14).
+    thumbs: thumbs::Thumbnails,
+    /// L'accueil modifié par l'utilisateur ; `None` : calculé (jalon 14).
+    home: Mutex<Option<home::HomeConfig>>,
 }
 
 #[derive(Serialize)]
@@ -368,6 +374,73 @@ fn explorer_icons(state: State<'_, AppState>, keys: Vec<String>) -> Vec<IconView
     icons
 }
 
+/// Jalon 14 : les vignettes de ces fichiers (Windows, ou le moteur PDF de
+/// Windows), dans un carré de `size` pixels. `generation` : une plus récente
+/// périme les demandes encore en file.
+#[tauri::command(async)]
+fn explorer_thumbnails(
+    state: State<'_, AppState>,
+    generation: u64,
+    paths: Vec<String>,
+    size: u32,
+) -> Vec<thumbs::ThumbView> {
+    let started = std::time::Instant::now();
+    let views = state.thumbs.thumbnails(generation, &paths, size);
+    trace(format_args!(
+        "explorer_thumbnails #{generation} : {} demandée(s), {} image(s), {} ms",
+        paths.len(),
+        views.iter().filter(|v| v.image.is_some()).count(),
+        started.elapsed().as_millis()
+    ));
+    views
+}
+
+/// Jalon 14 : une page de PDF, pour l'aperçu en grand.
+#[tauri::command(async)]
+fn explorer_pdf_page(state: State<'_, AppState>, path: String, page: u32, size: u32) -> thumbs::PageView {
+    state.thumbs.pdf_page(&path, page, size)
+}
+
+/// Jalon 14 : l'accueil (dossiers d'accès direct, dossiers de cours, lecteurs).
+#[tauri::command(async)]
+fn home_get(state: State<'_, AppState>) -> home::HomeView {
+    home_view(&state)
+}
+
+fn home_view(state: &AppState) -> home::HomeView {
+    let saved = state.home.lock().unwrap().clone();
+    let customized = saved.is_some();
+    let config = saved.unwrap_or_else(|| home::HomeConfig::defaults(state.engine.root().as_deref()));
+    home::view(&config, customized, explorer::places(&state.engine).drives)
+}
+
+/// Jalon 14 : enregistre l'accueil modifié par l'utilisateur.
+#[tauri::command(async)]
+fn home_save(state: State<'_, AppState>, config: home::HomeConfig) -> Result<home::HomeView, String> {
+    let config = config.cleaned();
+    config.save(&state.paths.home()).map_err(|e| e.to_string())?;
+    *state.home.lock().unwrap() = Some(config);
+    Ok(home_view(&state))
+}
+
+/// Jalon 14 : revient à l'accueil calculé (le fichier est retiré).
+#[tauri::command(async)]
+fn home_reset(state: State<'_, AppState>) -> Result<home::HomeView, String> {
+    match std::fs::remove_file(state.paths.home()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    *state.home.lock().unwrap() = None;
+    Ok(home_view(&state))
+}
+
+/// Jalon 14 : la carte d'un dossier de l'accueil (nombre de fichiers, récents).
+#[tauri::command(async)]
+fn home_card(path: String, recent: usize) -> home::CardView {
+    home::card(std::path::Path::new(&path), recent)
+}
+
 /// Les sous-dossiers, pour le volet d'arbre.
 #[tauri::command(async)]
 fn explorer_subdirs(path: String, show_hidden: bool) -> Result<Vec<Crumb>, String> {
@@ -642,6 +715,8 @@ fn main() {
                 folders: FolderWatch::default(),
                 explore_target: Mutex::new(None),
                 icons: Icons::default(),
+                thumbs: thumbs::Thumbnails::new(),
+                home: Mutex::new(home::HomeConfig::load(&paths.home())),
                 transfers: Transfers::default(),
             });
             register_shortcut(app.handle(), &settings.shortcut);
@@ -709,7 +784,13 @@ fn main() {
             explorer_subdirs,
             explorer_transfer,
             explorer_cancel_transfer,
-            open_settings
+            open_settings,
+            explorer_thumbnails,
+            explorer_pdf_page,
+            home_get,
+            home_save,
+            home_reset,
+            home_card
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")

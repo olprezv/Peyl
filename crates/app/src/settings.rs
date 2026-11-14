@@ -33,6 +33,27 @@ pub struct Settings {
     pub shortcut: String,
     /// Lancement au démarrage de Windows.
     pub autostart: bool,
+    /// Aperçus de l'explorateur (jalon 14).
+    pub previews: Previews,
+}
+
+/// Les aperçus de l'explorateur (jalon 14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Previews {
+    /// Vignettes de tous les fichiers (demandées à Windows).
+    pub thumbnails: bool,
+    /// Aperçu en grand : pages des PDF, images, texte.
+    pub full: bool,
+}
+
+impl Default for Previews {
+    fn default() -> Self {
+        Previews {
+            thumbnails: true,
+            full: true,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -44,6 +65,7 @@ impl Default for Settings {
             excludes: Vec::new(),
             shortcut: DEFAULT_SHORTCUT.to_string(),
             autostart: false,
+            previews: Previews::default(),
         }
     }
 }
@@ -72,6 +94,11 @@ impl Paths {
 
     pub fn settings(&self) -> PathBuf {
         self.data.join("settings.json")
+    }
+
+    /// L'accueil de l'explorateur, modifié par l'utilisateur (jalon 14).
+    pub fn home(&self) -> PathBuf {
+        self.data.join("home.json")
     }
 }
 
@@ -148,6 +175,13 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
         assert!(!s.ocr && !s.autostart);
+        // Jalon 14 : sans les aperçus (ancien fichier), ils sont activés ;
+        // un champ manquant prend sa valeur par défaut.
+        assert_eq!(s.previews, Previews::default());
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"previews": {"thumbnails": false}}"#).unwrap();
+        let (s, _) = Settings::load(&path);
+        assert!(!s.previews.thumbnails && s.previews.full);
     }
 
     #[test]

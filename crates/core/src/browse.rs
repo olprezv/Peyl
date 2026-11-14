@@ -843,6 +843,122 @@ impl Coverage {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Jalon 14 : le résumé d'un dossier, pour les cartes de l'accueil.
+// ---------------------------------------------------------------------------
+
+/// Ce qu'une carte de l'accueil montre d'un dossier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSummary {
+    /// Fichiers trouvés (sous-dossiers compris).
+    pub files: usize,
+    /// Le parcours s'est arrêté avant la fin (budget atteint) : `files` est
+    /// un minimum.
+    pub truncated: bool,
+    /// Les fichiers les plus récemment modifiés, du plus récent au plus ancien.
+    pub recent: Vec<Entry>,
+}
+
+/// Parcourt `dir` en largeur, sans dépasser `budget` entrées lues : un
+/// dossier épinglé peut être `C:\`. Les dossiers cachés, système, les liens
+/// et les exclusions habituelles (`.git`, `node_modules`…) sont sautés ;
+/// les fichiers cachés ne comptent pas.
+pub fn summarize(dir: &Path, recent: usize, budget: usize) -> io::Result<FolderSummary> {
+    let excludes: Vec<String> = walk::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
+    let mut queue = std::collections::VecDeque::from([dir.to_path_buf()]);
+    let mut seen = 0usize;
+    let mut files = 0usize;
+    let mut newest: Vec<Entry> = Vec::new();
+    let mut first = true;
+    while let Some(current) = queue.pop_front() {
+        let listing = match list_dir(&current) {
+            Ok(listing) => listing,
+            // Le dossier demandé lui-même est illisible : c'est une erreur ;
+            // un sous-dossier illisible est seulement sauté.
+            Err(e) if first => return Err(e),
+            Err(_) => continue,
+        };
+        first = false;
+        for entry in listing.entries {
+            seen += 1;
+            if seen > budget {
+                newest.sort_by_key(|e| std::cmp::Reverse(e.modified_ns));
+                return Ok(FolderSummary {
+                    files,
+                    truncated: true,
+                    recent: newest,
+                });
+            }
+            if entry.hidden || entry.system {
+                continue;
+            }
+            match entry.kind {
+                EntryKind::Dir => {
+                    if !entry.link && !walk::is_excluded(&entry.name, &excludes) {
+                        queue.push_back(entry.path);
+                    }
+                }
+                EntryKind::File => {
+                    if walk::is_excluded(&entry.name, &excludes) {
+                        continue;
+                    }
+                    files += 1;
+                    // Garder les `recent` plus récents, sans tout trier.
+                    if newest.len() < recent {
+                        newest.push(entry);
+                    } else if let Some((i, oldest)) =
+                        newest.iter().enumerate().min_by_key(|(_, e)| e.modified_ns)
+                        && entry.modified_ns > oldest.modified_ns
+                    {
+                        newest[i] = entry;
+                    }
+                }
+            }
+        }
+    }
+    newest.sort_by_key(|e| std::cmp::Reverse(e.modified_ns));
+    Ok(FolderSummary {
+        files,
+        truncated: false,
+        recent: newest,
+    })
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn resume_borne_et_recents() {
+        let dir = std::env::temp_dir().join("indexfiles-summary");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("TD/ex")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("node_modules/ignore.js"), "x").unwrap();
+        for (i, name) in ["a.pdf", "TD/b.pdf", "TD/ex/c.md", "d.txt"].iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, "x").unwrap();
+            let when = std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 60);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        let s = summarize(&dir, 2, 1000).unwrap();
+        assert_eq!(s.files, 4, "node_modules sauté");
+        assert!(!s.truncated);
+        let names: Vec<&str> = s.recent.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["d.txt", "c.md"]);
+        // Budget minuscule : on s'arrête, en le disant.
+        let s = summarize(&dir, 2, 3).unwrap();
+        assert!(s.truncated);
+        assert!(summarize(&dir.join("absent"), 2, 10).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
