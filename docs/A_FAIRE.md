@@ -1,20 +1,23 @@
-# À faire à la reprise (état au 2026-11-13, fin de journée)
+# À faire à la reprise (état au 2026-11-14)
 
-Jalons 10, 11 et 12 **terminés et commités**. Jalon 12 : une vraie application
-(installeur `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, explorateur en
-fenêtre principale ; pour installer : `docs/jalon12.md`, section 5). Avant : l'explorateur de fichiers, puis sa deuxième passe
-(copier/couper/coller et glisser-déposer sans jamais écraser, onglets, arbre, icônes de
-Windows, filtres `type:` et `modifié:`, ouverture à la bonne page ou ligne). Les 269 tests
-passent (deux de plus, lancés à la main). Explications : `docs/jalon10.md`,
-`docs/jalon11.md`. Rien n'est en cours. **Tout le visuel reste à essayer** : c'est le
-prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »).
+Jalon 13 **terminé et commité** : refonte de l'interface, l'explorateur d'abord
+(`docs/jalon13.md`). Nouveau langage visuel (cahier clair et ardoise sombre, Bahnschrift
+et Sitka, aperçu en cartouche), colonnes qui suivent la largeur de la liste, fil d'Ariane
+qui garde le dossier affiché entier, jauges des lecteurs. L'index passe au second plan :
+plus de bandeau ni de pastille par ligne, une courte mention cliquable en bas à droite.
+Interface seulement : 269 tests inchangés et verts. Installeur reconstruit
+(`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`). Rien n'est en cours.
 
-## Prochaine session (demandé par l'auteur le 2026-11-13)
-- **Retravailler l'explorateur de fichiers en général** : premier essai réel de l'auteur,
-  « il va falloir refaire beaucoup de travail sur l'explorateur ». Commencer par lui
-  demander ce qui ne va pas (ergonomie, apparence, bugs), avec des captures s'il en a.
-- Corrigé juste avant : les réglages s'affichaient vides (bug présent depuis le jalon 6,
-  `structuredClone` sur un proxy de Vue). Installeur reconstruit avec la correction.
+Vérifié uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`, Chrome
+headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l'application**.
+
+## Prochaine session
+- **Avis de l'auteur sur la refonte** après réinstallation (`docs/jalon13.md`, section 7) :
+  ce qui plaît, ce qui gêne. « Le design » a été compris comme la compétence de design
+  d'interface de Claude Code ; à confirmer.
+- Puis, sur demande, le **jalon 14, l'explorateur d'abord** (`docs/jalon13.md`, section 8) :
+  dossiers épinglés, sélection au lasso, filtre instantané par nom, vue en icônes et
+  miniatures, colonnes redimensionnables, presse-papiers de Windows.
 
 ## À faire par l'auteur
 - **Installer l'application** : `docs/jalon12.md`, section 5 (choisir
@@ -42,6 +45,8 @@ prochain pas, prévu par l'auteur (« on testera quand tout sera bien propre »)
   `explorer.exe` a ses propres limites).
 
 ## Questions réglées
+- Jalon 13 : refonte visuelle seulement (pas de nouvelle fonction), logique de
+  l'explorateur gardée ; index rétrogradé, pas retiré ; polices de Windows seulement.
 - Jalon 11 : copier/coller, bonne page, filtres, onglets et arbre, icônes ; pas plusieurs
   dossiers indexés. Programmes de « bonne page » détectés seuls (PDF : Chrome, `.md` : VS
   Code sur ce portable). Conflits : jamais d'écrasement, `x (2)`. Format inchangé.

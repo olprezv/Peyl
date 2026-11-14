@@ -1,0 +1,174 @@
+// Faux pont Tauri pour rendre l'interface hors écran (Chrome headless).
+// Données entièrement inventées. Paramètres : ?win=explorer|main&scene=...&phase=...
+(function () {
+  const q = new URLSearchParams(location.search);
+  const win = q.get("win") || "explorer";
+  const scene = q.get("scene") || "list";
+  const phase = q.get("phase") || "watching";
+  try { localStorage.clear(); } catch {}
+  const T = ROOT() + "\\S5 Thermodynamique";
+  localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [ROOT(), T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [q.get("root") ? ROOT() : T], active: 0 }));
+  if (scene === "nopreview") localStorage.setItem("indexfiles.explorer", JSON.stringify({ options: { showHidden: false, sort: "name", descending: false }, preview: false }));
+  function ROOT() { return "C:\\Users\\camille\\Documents\\Cours"; }
+
+  const callbacks = new Map();
+  let cbId = 1;
+  const handlers = {}; // event -> [handlerId]
+  const svg = (s) => "data:image/svg+xml," + encodeURIComponent(s);
+  const doc = (c, t) => svg(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M7 3h12l7 7v19H7z' fill='#fff' stroke='#999'/><path d='M19 3v7h7' fill='none' stroke='#999'/><rect x='4' y='15' width='17' height='9' rx='1' fill='${c}'/><text x='12.5' y='22' font-size='6.5' font-family='Arial' font-weight='bold' fill='#fff' text-anchor='middle'>${t}</text></svg>`);
+  const ICONS = {
+    dir: svg(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M2 7h11l3 3h14v17H2z' fill='#e8b12e'/><path d='M2 12h28v15H2z' fill='#f6c94a'/></svg>`),
+    ".pdf": doc("#d23b2f", "PDF"),
+    ".docx": doc("#2b5cb8", "W"),
+    ".pptx": doc("#c4502a", "P"),
+    ".xlsx": doc("#21794a", "X"),
+    ".md": doc("#555", "MD"),
+    ".txt": doc("#777", "TXT"),
+    ".py": doc("#3572a5", "PY"),
+    ".png": doc("#8a4fb5", "PNG"),
+    ".zip": doc("#9a7a20", "ZIP"),
+  };
+  const TYPES = { dir: "Dossier de fichiers", ".pdf": "Document Adobe Acrobat", ".docx": "Document Microsoft Word", ".pptx": "Présentation Microsoft PowerPoint", ".xlsx": "Feuille de calcul Microsoft Excel", ".md": "Fichier source Markdown", ".txt": "Document texte", ".py": "Python File", ".png": "Fichier PNG", ".zip": "Dossier compressé" };
+
+  const now = Date.now();
+  const day = 86400000;
+  let n = 0;
+  function E(name, o = {}) {
+    const dir = !!o.dir;
+    const dot = name.lastIndexOf(".");
+    const ext = !dir && dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+    return {
+      name, path: (o.base || ROOT() + "\\S5 Thermodynamique") + "\\" + name, dir,
+      size: dir ? 0 : (o.size ?? 1000 * (37 + (n++ * 7919) % 9000)),
+      modified: now - (o.ago ?? (n * 1.7)) * day, ext,
+      hidden: !!o.hidden, system: false, link: !!o.link, valid: true,
+      index: { state: o.state || (dir ? "inside" : ["pdf", "docx", "pptx", "md", "txt", "py"].includes(ext) ? "indexed" : "unsupported"), reason: o.reason || null },
+      icon: dir ? "dir" : "." + ext,
+    };
+  }
+  const thermo = [
+    E("CM", { dir: true, ago: 0.2 }), E("TD", { dir: true, ago: 1 }), E("TP", { dir: true, ago: 6 }), E("Annales", { dir: true, ago: 40 }),
+    E("Chapitre 1 - Premier principe.pdf", { size: 2_480_000, ago: 30 }),
+    E("Chapitre 2 - Second principe et entropie.pdf", { size: 3_912_000, ago: 23 }),
+    E("Chapitre 3 - Machines thermiques, cycles de Carnot, Rankine et Brayton (version corrigée).pdf", { size: 5_120_000, ago: 16 }),
+    E("Fiche de révision.md", { size: 8_400, ago: 0.1 }),
+    E("Formulaire partiel.docx", { size: 54_000, ago: 3 }),
+    E("Présentation projet échangeur.pptx", { size: 12_400_000, ago: 2 }),
+    E("calcul_rendement.py", { size: 3_100, ago: 4 }),
+    E("diagramme T-s.png", { size: 412_000, ago: 9 }),
+    E("notes vrac.txt", { size: 1_200, ago: 0.5, state: "pending" }),
+    E("scan TD4 corrigé.pdf", { size: 8_700_000, ago: 11, state: "failed", reason: "PDF scanné sans texte (active l'OCR)" }),
+    E("Mesures TP2.xlsx", { size: 23_000, ago: 7 }),
+    E("archives-2024.zip", { size: 48_000_000, ago: 200 }),
+    E("desktop.ini", { size: 282, ago: 300, hidden: true }),
+  ];
+  const crumbs = (dir) => {
+    const parts = dir.split("\\");
+    const out = [];
+    let acc = "";
+    parts.forEach((p, i) => { acc = i === 0 ? p + "\\" : (acc.endsWith("\\") ? acc : acc + "\\") + p; out.push({ name: i === 0 ? "Windows (C:)" : p, path: acc }); });
+    return out;
+  };
+  function listing(path) {
+    const empty = scene === "empty";
+    const dir = path.replace(/\\$/, "") || ROOT();
+    const entries = empty ? [] : dir.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((x, i) => E(x, { dir: true, base: dir, ago: i * 3 + 1 })) : thermo.filter((e) => !e.hidden);
+    return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries, hidden: empty ? 0 : 1, unreadable: 0, truncated: 0, searchable: phase !== "noFolder", select: null };
+  }
+  const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1 });
+  const status = { phase, root: phase === "noFolder" ? null : ROOT(), docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
+
+  const commands = {
+    "plugin:event|listen": (a) => { (handlers[a.event] ||= []).push(a.handler); return a.handler; },
+    "plugin:event|unlisten": () => null,
+    status: () => status,
+    explorer_target: () => null,
+    explorer_places: () => ({
+      places: [
+        ...(phase === "noFolder" ? [] : [{ kind: "indexed", name: "Cours", path: ROOT(), free: null, total: null }]),
+        { kind: "home", name: "camille", path: "C:\\Users\\camille", free: null, total: null },
+        { kind: "desktop", name: "Bureau", path: "C:\\Users\\camille\\Desktop", free: null, total: null },
+        { kind: "documents", name: "Documents", path: "C:\\Users\\camille\\Documents", free: null, total: null },
+        { kind: "downloads", name: "Téléchargements", path: "C:\\Users\\camille\\Downloads", free: null, total: null },
+      ],
+      drives: [
+        { kind: "drive", name: "Windows (C:)", path: "C:\\", free: 41e9, total: 255e9 },
+        { kind: "drive", name: "Données (D:)", path: "D:\\", free: 610e9, total: 931e9 },
+        { kind: "drive", name: "USB (E:)", path: "E:\\", free: 2e9, total: 31e9 },
+      ],
+    }),
+    explorer_list: (a) => listing(a.path),
+    explorer_subdirs: (a) => {
+      const p = a.path.replace(/\\$/, "");
+      const names = p === "C:" ? ["Program Files", "Users", "Windows"] : p.endsWith("Users") ? ["camille", "Public"] : p.endsWith("camille") ? ["Desktop", "Documents", "Downloads", "Pictures"] : p.endsWith("Documents") ? ["Cours", "Administratif"] : p.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"] : p.endsWith("Thermodynamique") ? ["CM", "TD", "TP", "Annales"] : [];
+      return names.map((nm) => ({ name: nm, path: (p.length === 2 ? p + "\\" : p + "\\") + nm }));
+    },
+    explorer_icons: (a) => a.keys.map((k) => ({ key: k, image: ICONS[k] || ICONS[".txt"], typeName: TYPES[k] || null })),
+    explorer_preview: (a) => {
+      const e = thermo.find((x) => x.path === a.path);
+      if (e && e.dir) return { seq: a.seq, path: a.path, kind: "folder", text: null, truncated: false, units: null, unitCount: 0, image: null, children: 12, note: null };
+      return { seq: a.seq, path: a.path, kind: "text", text: "Le premier principe de la thermodynamique exprime la conservation de l'énergie : pour un système fermé, la variation d'énergie interne ΔU est égale à la somme du travail W et de la chaleur Q échangés avec le milieu extérieur.\n\nΔU = W + Q\n\n1.1 Système, état, transformation\nOn appelle système la portion de l'univers que l'on étudie. Un système est dit fermé s'il n'échange pas de matière avec l'extérieur, isolé s'il n'échange ni matière ni énergie.\n\n1.2 Travail des forces de pression\nPour une transformation quasi statique, δW = −P dV. Le travail reçu par le gaz lors d'une compression est positif.", truncated: true, units: "pages", unitCount: 34, image: null, children: null, note: null };
+    },
+    explorer_search: () => ({
+      seq: 1, total: 23, corrections: [], onlyStopwords: false, micros: 2300, error: null, scope: ROOT() + "\\S5 Thermodynamique", namesTotal: 2,
+      names: [hit(901, "Chapitre 3 - Machines thermiques, cycles de Carnot, Rankine et Brayton (version corrigée).pdf", "S5 Thermodynamique", null, null, null), hit(902, "Carnot - exercices.docx", "S5 Thermodynamique\\TD", null, null, null)],
+      hits: [
+        hit(1, "Chapitre 3 - Machines thermiques, cycles de Carnot, Rankine et Brayton (version corrigée).pdf", "S5 Thermodynamique", "page 12", 12, null),
+        hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48),
+        hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null),
+        hit(4, "Formulaire partiel.docx", "S5 Thermodynamique", null, null, null),
+      ],
+    }),
+    explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
+    search: () => ({ seq: 1, total: 23, corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
+    snippets: (a) => commands.explorer_snippets(a),
+    get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    explorer_rename: (a) => a.path,
+    explorer_new_folder: (a) => a.dir + "\\Nouveau dossier",
+  };
+
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: win }, currentWebview: { windowLabel: win, label: win } },
+    transformCallback(cb, once) { const id = cbId++; callbacks.set(id, cb); return id; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    async invoke(cmd, args) {
+      const f = commands[cmd];
+      if (!f) { console.warn("mock: commande inconnue", cmd); return null; }
+      return f(args || {});
+    },
+    convertFileSrc: (p) => p,
+    plugins: { path: { sep: "\\", delimiter: ";" } },
+  };
+  window.__emit = (event, payload) => (handlers[event] || []).forEach((h) => callbacks.get(h)?.({ event, id: 1, payload }));
+
+  // Scènes : actions sur la page une fois montée.
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+  async function play() {
+    await wait(400);
+    const rows = $$(".row[role=row]");
+    const mouse = (el, type, opts = {}) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: opts.button || 0, ctrlKey: !!opts.ctrl, shiftKey: !!opts.shift, clientX: r.left + 40, clientY: r.top + r.height / 2 })); };
+    const pickRow = (i, o) => { if (rows[i]) { mouse(rows[i], "mousedown", o); mouse(rows[i], "click", o); } };
+    const key = (k, o = {}) => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, ...o }));
+    if (scene === "list" || scene === "nopreview") { pickRow(4); await wait(300); }
+    if (scene === "multi") { pickRow(4); pickRow(6, { shift: true }); pickRow(9, { ctrl: true }); }
+    if (scene === "menu") { pickRow(5); await wait(50); rows[5] && mouse(rows[5], "contextmenu"); }
+    if (scene === "rename") { pickRow(7); await wait(50); key("F2"); }
+    if (scene === "recycle") { pickRow(4); pickRow(5, { ctrl: true }); key("Delete"); }
+    if (scene === "folder") { pickRow(0); await wait(300); }
+    if (scene === "failed") { pickRow(13); await wait(300); }
+    if (scene === "search") {
+      const input = $(".search input") || $("input.query");
+      if (input) { input.value = "cycle carnot"; input.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
+    if (scene === "transfer") {
+      pickRow(4);
+      window.__emit("transfer", { id: 1, mode: "copy", state: "running", dest: "D:\\Sauvegardes\\Cours", items: 14, doneBytes: 182e6, totalBytes: 410e6, doneFiles: 6, totalFiles: 14, current: "D:\\Sauvegardes\\Cours\\Présentation projet échangeur.pptx", cancelled: false, failures: [], linksSkipped: 0, unchanged: 0, targets: [] });
+      window.__emit("transfer", { id: 2, mode: "move", state: "done", dest: "E:\\", items: 3, doneBytes: 3e6, totalBytes: 3e6, doneFiles: 2, totalFiles: 3, current: null, cancelled: false, failures: [{ path: "C:\\x\\Mesures TP2.xlsx", reason: "le fichier est ouvert dans un autre programme" }], linksSkipped: 0, unchanged: 0, targets: [] });
+    }
+    if (scene === "settings") window.__emit("shown", "settings");
+    if (scene === "cut") { pickRow(5); key("x", { ctrlKey: true }); }
+  }
+  addEventListener("load", () => void play());
+})();

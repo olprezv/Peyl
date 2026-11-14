@@ -64,8 +64,13 @@ est écrit de zéro.
 12. Vraie application : l'explorateur devient la fenêtre principale (double-clic, menu
     Démarrer, zone de notification), installeur NSIS par utilisateur, en français.
     **✔ terminé** (explication : `docs/jalon12.md`)
-   - La suite (pistes de `docs/jalon11.md` section 11 et `docs/jalon12.md`, dont plusieurs
-     dossiers indexés) ne démarre que sur demande explicite.
+13. Refonte de l'interface, l'explorateur d'abord : jetons de couleur clair/sombre
+    (cahier, ardoise), Bahnschrift et Sitka, aperçu en cartouche, colonnes en requêtes de
+    conteneur, index rétrogradé au second plan. Interface seulement (`ui/src`).
+    **✔ terminé** (explication : `docs/jalon13.md`)
+   - Priorité de l'auteur depuis le jalon 13 : l'explorateur avant l'indexeur.
+   - La suite (pistes de `docs/jalon13.md` section 8, `docs/jalon11.md` section 11 et
+     `docs/jalon12.md`) ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -138,7 +143,9 @@ essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
 `INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer ;
 `INDEXFILES_TRACE=1` journalise les commandes sur stderr. Ne pas faire de captures
 d'écran ni simuler de frappes : l'écran est celui de l'auteur, souvent en cours
-d'utilisation. Lancer l'application avec `--hidden` pour les essais sans fenêtre ;
+d'utilisation. Pour voir l'interface, la rendre hors écran avec
+`tools/apercu-ui/rendre.sh` (Chrome headless, faux pont Tauri, données inventées ; voir
+`docs/jalon13.md`, section 6). Lancer l'application avec `--hidden` pour les essais sans fenêtre ;
 `--hidden --explorer <dossier>` crée l'explorateur (jalon 10) sans le montrer. Après un
 lancement arrêté de force, attendre que son processus WebView2 orphelin se termine (une
 minute environ) : sinon le suivant échoue (`0x800700AA`, ressource en cours d'utilisation).
