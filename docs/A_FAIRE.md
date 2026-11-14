@@ -27,6 +27,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
+- **À corriger en premier (demande de l'auteur, 2026-11-14)** : la recherche ne trouve un
+  fichier que par son **contenu** ; chercher un fichier **par son nom** ne le trouve pas,
+  même s'il est indexé. Faire trouver aussi les noms de fichiers (fenêtre de recherche et
+  recherche de l'explorateur), en tête des résultats. Point de départ :
+  `query::names::by_name` (jalon 10, recherche par nom dans le dossier affiché).
 - Attendre l'avis de l'auteur sur la vraie fenêtre (fluidité dans Téléchargements, vue
   compacte, aperçu Office maison). **Pas encore validés** : l'accueil en cartes par matière
   et l'ambiance « atelier ».
