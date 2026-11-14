@@ -74,7 +74,11 @@ est écrit de zéro.
     en grand (Espace), accueil éditable (`home.json`), ambiance « atelier ». Arbre et volet
     d'aperçu retirés. **✔ terminé** (explication : `docs/jalon14.md`)
    - Pas encore validés par l'auteur : l'accueil en cartes et l'ambiance « atelier ».
-   - La suite (pistes de `docs/jalon14.md` section 10, `docs/jalon11.md` section 11 et
+15. Vignettes : deux threads (file à deux étages, pages d'abord), cache sur le disque
+    (`<données>/vignettes`, 256 Mo). Aperçu Office (`IPreviewHandler`) essayé par une
+    sonde puis écarté : il lance Word/PowerPoint invisibles, et Word ne se referme pas.
+    **✔ terminé** (explication et mesures : `docs/jalon15.md`)
+   - La suite (pistes de `docs/jalon15.md` section 7, `docs/jalon11.md` section 11 et
      `docs/jalon12.md`) ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été

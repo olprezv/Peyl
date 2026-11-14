@@ -1,29 +1,33 @@
 # À faire à la reprise (état au 2026-11-14)
 
-Jalon 14 **terminé et commité** : deuxième refonte, choisie sur maquettes
-(`docs/jalon14.md` ; maquettes : https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).
-Escalier d'intercalaires (le chemin une fois, à gauche, teinté par la matière), grille de
-vignettes (Windows pour tout type, PDF rendus par `Windows.Data.Pdf`), aperçu en grand
-(Espace : PDF feuilleté, image, vignette + texte), accueil éditable (`home.json`), ambiance
-« atelier ». Retirés : arbre, volet d'aperçu (Alt+P), bouton Actualiser, barre d'onglets
-quand il n'y en a qu'un. 276 tests verts. Vrai pont essayé (application de debug cachée,
-trace) : listes, escalier, icônes et vignettes répondent. Installeur reconstruit
+Jalon 15 **terminé et commité** (`docs/jalon15.md`) : vignettes faites par deux threads
+(file à deux étages, pages de PDF d'abord), cache des vignettes sur le disque
+(`<données>/vignettes`, 256 Mo, « Vider » dans les réglages) : la vignette d'un PDF passe
+de 192 ms à 2 ms au lancement suivant. **Aperçu Office écarté** après une sonde : les
+modules d'aperçu d'Office lancent Word/PowerPoint invisibles ; `WINWORD.EXE` (186 Mo) est
+resté ouvert, le `.docx` a été refusé (`0x80004005`), seul le `.pptx` s'est affiché. Le
+Word laissé par la sonde a été arrêté. 281 tests verts. Installeur reconstruit
 (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`). Rien n'est en cours.
+
+Jalon 14 (avant) : escalier d'intercalaires, grille de vignettes, aperçu en grand, accueil
+éditable, ambiance « atelier » (`docs/jalon14.md` ; maquettes :
+https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).
 
 Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`) :
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
 - Attendre l'avis de l'auteur sur la vraie fenêtre. **Pas encore validés** : l'accueil en
-  cartes par matière (planche « 1 bis ») et l'ambiance « atelier ». Rejeté sur maquettes :
-  les colonnes en cascade.
-- Suite possible (sur demande seulement) : `docs/jalon14.md`, section 10 (cache de
-  vignettes sur disque, aperçu complet des documents Office, second thread de vignettes).
+  cartes par matière (planche « 1 bis ») et l'ambiance « atelier ».
+- **Décision à prendre par l'auteur** (`docs/jalon15.md`, section 4) : aperçu natif pour
+  les modules de Windows seulement (texte, polices, RTF, courriels), ou aperçu Office en
+  option désactivée par défaut, ou rien.
+- Suite possible (sur demande seulement) : `docs/jalon15.md`, section 7.
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 14 (`docs/jalon12.md`,
-  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon14.md`, section 9.
-  L'installeur n'a pas été lancé pendant le jalon.
+- **Réinstaller l'application** avec l'installeur du jalon 15 (`docs/jalon12.md`,
+  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon14.md`, section 9,
+  et `docs/jalon15.md`, section 6. L'installeur n'a pas été lancé pendant le jalon.
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
   sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
   bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
@@ -46,6 +50,9 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   `explorer.exe` a ses propres limites).
 
 ## Questions réglées
+- Jalon 15 : « vas-y » compris comme les trois pistes du jalon 14 ; deux threads (pas
+  plus : laptop modeste) ; cache disque dans le dossier de données, pas dans l'index ;
+  aperçu Office écarté (processus Office laissés derrière lui).
 - Jalon 14 : direction choisie sur maquettes (escalier d'intercalaires + grille de
   vignettes) ; vignettes et PDF demandés à Windows, sans dépendance ; fichiers dans le nuage
   jamais lus ; accueil dans `home.json`, à part des réglages ; format de l'index inchangé.
