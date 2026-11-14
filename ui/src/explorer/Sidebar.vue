@@ -34,24 +34,28 @@ function onDrop(e: DragEvent, path: string) {
 <template>
   <nav class="side" aria-label="Emplacements">
     <template v-if="places">
+      <h3>Accès rapide</h3>
       <ul class="places">
         <li v-for="p in places.places" :key="p.path">
           <button
-            :class="{ on: active(p, current), indexed: p.kind === 'indexed', target: target === p.path }"
-            :title="p.path"
+            :class="{ on: active(p, current), target: target === p.path }"
+            :title="p.kind === 'indexed' ? `${p.path}\nDossier indexé : son contenu est cherchable` : p.path"
             @click="emit('go', p.path)"
             @auxclick.prevent="$event.button === 1 && emit('openTab', p.path)"
             @dragover="onOver($event, p.path)"
             @dragleave="target = null"
             @drop="onDrop($event, p.path)"
           >
-            <span v-if="p.kind === 'indexed'" class="mark" aria-hidden="true"></span>
-            <img v-else-if="icons.get('dir')?.image" class="ico" :src="icons.get('dir')!.image!" alt="" />
-            {{ p.name }}
+            <img v-if="icons.get('dir')?.image" class="ico" :src="icons.get('dir')!.image!" alt="" />
+            <span class="name">{{ p.name }}</span>
+            <svg v-if="p.kind === 'indexed'" class="indexed" viewBox="0 0 20 20" aria-label="indexé">
+              <circle cx="8.5" cy="8.5" r="5" />
+              <path d="m12.3 12.3 4 4" />
+            </svg>
           </button>
         </li>
       </ul>
-      <h3>Dossiers</h3>
+      <h3>Ce PC</h3>
       <ul class="tree">
         <TreeItem
           v-for="node in roots"
@@ -70,12 +74,12 @@ function onDrop(e: DragEvent, path: string) {
 
 <style scoped>
 .side {
-  width: 230px;
+  width: 236px;
   flex: none;
   overflow: auto;
-  border-right: 1px solid var(--line);
-  background: var(--paper);
-  padding: 10px 8px;
+  border-right: 1px solid var(--rule);
+  background: var(--rail);
+  padding: 6px 6px 12px;
 }
 
 ul {
@@ -85,49 +89,48 @@ ul {
 }
 
 h3 {
-  margin: 14px 10px 4px;
-  font-size: var(--t-small);
-  font-weight: 600;
-  color: var(--muted);
+  margin: 10px 10px 4px;
+  font: 500 var(--t-small) / 1.3 var(--din);
+  color: var(--text-2);
+}
+
+h3 + ul {
+  margin-bottom: 6px;
 }
 
 .places button {
   width: 100%;
+  height: 28px;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   border: 0;
-  border-radius: 6px;
-  padding: 5px 10px;
+  border-radius: var(--r-row);
+  padding: 0 8px 0 10px;
   background: transparent;
   text-align: left;
   cursor: pointer;
 }
 
-.places button:hover,
-.places button.on {
-  background: var(--row-active);
+.places button:hover {
+  background: var(--hover);
 }
 
 .places button.on {
+  background: var(--sel);
   font-weight: 600;
 }
 
 .places button.target {
-  box-shadow: inset 0 0 0 2px var(--focus);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-.places button.indexed {
-  margin-bottom: 6px;
-}
-
-.mark {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  margin: 0 3px;
-  border-radius: 50%;
-  background: var(--amber);
+.name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ico {
@@ -136,9 +139,20 @@ h3 {
   height: 16px;
 }
 
+/* Le dossier indexé : une loupe discrète, pas une pastille. */
+.indexed {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
 @media (max-width: 820px) {
   .side {
-    width: 170px;
+    width: 180px;
   }
 }
 </style>

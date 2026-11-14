@@ -35,6 +35,13 @@ export function fullDate(ms: number): string {
   return ms ? full.format(new Date(ms)) : "inconnue";
 }
 
+const medium = new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" });
+
+/** « 3 mars 2025, 14:05 » : la date du cartouche de l'aperçu. */
+export function stamp(ms: number): string {
+  return ms ? medium.format(new Date(ms)) : "inconnue";
+}
+
 const KINDS: Record<string, string> = {
   pdf: "Document PDF",
   docx: "Document Word",
@@ -76,18 +83,18 @@ export function kind(entry: EntryView): string {
 export function indexLabel(state: IndexStateName, reason: string | null): string {
   switch (state) {
     case "indexed":
-      return "cherchable";
+      return "contenu cherchable";
     case "pending":
-      return "pas encore indexé";
+      return "en attente d'indexation";
     case "failed":
       return `illisible${reason ? ` : ${reason}` : ""}`;
     case "unsupported":
-      return "format non lu";
+      return "format non lu par la recherche";
     case "excluded":
-      return "exclu de l'index";
+      return "exclu de la recherche";
     case "inside":
-      return "dans le dossier indexé";
+      return "dans un dossier indexé";
     case "outside":
-      return "hors du dossier indexé";
+      return "hors des dossiers indexés";
   }
 }

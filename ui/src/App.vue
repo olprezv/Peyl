@@ -98,7 +98,7 @@ const line = computed(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rule);
 }
 
 .status {
@@ -106,10 +106,10 @@ const line = computed(() => {
   align-items: center;
   gap: 16px;
   padding: 8px 20px;
-  border-top: 1px solid var(--line);
-  background: var(--paper);
+  border-top: 1px solid var(--rule);
+  background: var(--rail);
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .status[data-phase="error"] .line {
@@ -150,7 +150,7 @@ const line = computed(() => {
   height: 7px;
   margin-right: 8px;
   border-radius: 50%;
-  background: var(--amber);
+  background: var(--accent);
   vertical-align: 1px;
   animation: breathe 1.6s ease-in-out infinite;
 }

@@ -34,6 +34,7 @@ import TransferPanel from "./TransferPanel.vue";
 import * as dnd from "./dnd";
 import * as tree from "./tree";
 import { size } from "./format";
+import { icons, want } from "./icons";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
 // sans stockage, on repart des valeurs par défaut).
@@ -469,7 +470,7 @@ function openMenu(index: number, x: number, y: number) {
   if (entry && !selected.value.has(entry.path)) pick(index, "single");
   else if (entry) cursor.value = index;
   const height = entry ? 340 : 150;
-  menu.value = { x: Math.min(x, window.innerWidth - 250), y: Math.min(y, window.innerHeight - height), entry };
+  menu.value = { x: Math.min(x, window.innerWidth - 330), y: Math.min(y, window.innerHeight - height), entry };
 }
 
 /** Coller depuis le menu : dans le dossier visé, sinon dans le dossier affiché. */
@@ -781,9 +782,10 @@ onUnmounted(() => {
 });
 
 // --- Barre d'état
-const statusLine = computed(() => {
+/** Les mentions de la barre d'état, affichées côte à côte (comme Windows). */
+const statusParts = computed<string[]>(() => {
   const l = listing.value;
-  if (!l) return "";
+  if (!l) return [];
   const parts = [`${l.entries.length.toLocaleString("fr-FR")} élément${l.entries.length > 1 ? "s" : ""}`];
   const chosen = entries.value.filter((e) => selected.value.has(e.path));
   if (chosen.length > 1) {
@@ -793,31 +795,47 @@ const statusLine = computed(() => {
   if (l.hidden) parts.push(`${l.hidden} caché${l.hidden > 1 ? "s" : ""} (Ctrl+H)`);
   if (l.unreadable) parts.push(`${l.unreadable} illisible${l.unreadable > 1 ? "s" : ""}`);
   if (l.truncated) parts.push(`${l.truncated.toLocaleString("fr-FR")} non affichés`);
-  return parts.join(" · ");
+  return parts;
 });
 
+// Jalon 13 : l'explorateur passe d'abord ; l'index n'est plus qu'une courte
+// mention en bas à droite (cliquable : les réglages), sauf s'il a un problème.
 const indexLine = computed(() => {
   const s = status.value;
   if (!s) return "";
-  const n = `${s.docs.toLocaleString("fr-FR")} documents indexés`;
   switch (s.phase) {
     case "noFolder":
-      return "aucun dossier indexé";
+      return "Choisir un dossier à indexer";
     case "indexing":
-      return `indexation en cours, ${n}`;
+      return `Indexation… ${s.docs.toLocaleString("fr-FR")}`;
     case "watching":
-      return n;
+      return "Index à jour";
     case "readOnly":
-      return `${n}, lecture seule`;
+      return "Index en lecture seule";
     case "error":
-      return s.message ?? "erreur d'indexation";
+      return "Index en erreur";
   }
   return "";
 });
 
-const searchPlaceholder = computed(() =>
-  listing.value?.searchable ? `Rechercher dans ${listing.value.crumbs.at(-1)?.name ?? "ce dossier"}` : "Rechercher dans l'index",
-);
+const indexTitle = computed(() => {
+  const s = status.value;
+  if (!s) return "";
+  if (s.phase === "noFolder") return "La recherche dans le contenu des fichiers demande un dossier indexé.";
+  const n = `${s.docs.toLocaleString("fr-FR")} document${s.docs > 1 ? "s" : ""} indexé${s.docs > 1 ? "s" : ""}`;
+  const where = s.root ? ` dans ${s.root}` : "";
+  return [`${n}${where}`, s.message].filter(Boolean).join("\n") + "\nCliquer pour ouvrir les réglages.";
+});
+
+const searchPlaceholder = computed(() => {
+  if (status.value?.phase === "noFolder") return "Rechercher (sans index)";
+  const name = listing.value?.crumbs.at(-1)?.name;
+  return listing.value?.searchable && name ? "Rechercher dans ce dossier" : "Rechercher dans les dossiers indexés";
+});
+
+// L'icône de dossier de Windows, pour les onglets.
+want(["dir"]);
+const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 </script>
 
 <template>
@@ -837,6 +855,7 @@ const searchPlaceholder = computed(() =>
         @dragover="dnd.over($event, t.dir)"
         @drop.prevent="onDrop(t.dir, $event)"
       >
+        <img v-if="dirIcon" class="tab-ico" :src="dirIcon" alt="" />
         <span class="tab-name">{{ tabName(t) }}</span>
         <button
           v-if="tabs.length > 1"
@@ -846,7 +865,7 @@ const searchPlaceholder = computed(() =>
           @mousedown.stop
           @click="closeTab(i)"
         >
-          ×
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" /></svg>
         </button>
       </div>
       <button
@@ -855,19 +874,20 @@ const searchPlaceholder = computed(() =>
         aria-label="Nouvel onglet"
         @click="listing && newTab(listing.dir)"
       >
-        +
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
       </button>
     </nav>
+
     <header class="toolbar">
       <div class="nav">
         <button class="icon" title="Précédent (Alt+←)" aria-label="Précédent" :disabled="!back.length" @click="goBack">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" /></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4.5M9 5 4 10l5 5" /></svg>
         </button>
         <button class="icon" title="Suivant (Alt+→)" aria-label="Suivant" :disabled="!forward.length" @click="goForward">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5" /></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11.5M11 5l5 5-5 5" /></svg>
         </button>
         <button class="icon" title="Dossier parent (Alt+↑)" aria-label="Dossier parent" :disabled="!listing?.parent" @click="goUp">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15.5V5M5 9.5 10 4.5l5 5" /></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.5M5 9l5-5 5 5" /></svg>
         </button>
         <button class="icon" title="Actualiser (F5)" aria-label="Actualiser" @click="refresh">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3.5H12" /></svg>
@@ -885,11 +905,12 @@ const searchPlaceholder = computed(() =>
           @keydown="onAddressKey"
           @blur="editingAddress = false"
         />
-        <template v-else-if="listing">
+        <span v-else-if="listing" class="trail" @click.self="editAddress">
           <template v-for="(c, i) in listing.crumbs" :key="c.path">
-            <span v-if="i > 0" class="sep" aria-hidden="true">›</span>
+            <svg v-if="i > 0" class="sep" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
             <button
               class="crumb"
+              :class="{ last: i === listing.crumbs.length - 1 }"
               :title="c.path"
               @click="go(c.path)"
               @dragover="onCrumbOver($event, c.path)"
@@ -898,15 +919,15 @@ const searchPlaceholder = computed(() =>
               {{ c.name }}
             </button>
           </template>
-          <span class="grow" @click="editAddress"></span>
-        </template>
+          <span class="grow" title="Saisir un chemin (Ctrl+L)" @click="editAddress"></span>
+        </span>
         <span v-if="loading" class="pulse" aria-hidden="true"></span>
       </div>
 
-      <label class="search" :class="{ off: !listing?.searchable }">
-        <svg class="lens" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="10.5" cy="10.5" r="6.5" />
-          <line x1="15.5" y1="15.5" x2="20.5" y2="20.5" />
+      <label class="search" :class="{ off: status?.phase === 'noFolder' }">
+        <svg class="lens" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="8.5" cy="8.5" r="5.5" />
+          <path d="m12.6 12.6 4.4 4.4" />
         </svg>
         <input
           ref="searchInput"
@@ -918,53 +939,26 @@ const searchPlaceholder = computed(() =>
           aria-label="Recherche"
           @keydown="onSearchKey"
         />
+        <kbd v-if="!query" class="search-key">Ctrl F</kbd>
       </label>
 
       <div class="actions">
-        <button class="icon" title="Réglages" aria-label="Réglages" @click="openSettings()">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="3.2" />
-            <path
-              d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5"
-            />
-          </svg>
-        </button>
-        <button class="icon" title="Nouveau dossier (Ctrl+Maj+N)" aria-label="Nouveau dossier" @click="newFolder">
+        <button class="tool" title="Nouveau dossier (Ctrl+Maj+N)" @click="newFolder">
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5zM10 8.5v5M7.5 11h5" />
           </svg>
+          <span>Nouveau dossier</span>
         </button>
-        <button
-          class="icon"
-          :class="{ on: options.showHidden }"
-          title="Fichiers cachés (Ctrl+H)"
-          aria-label="Fichiers cachés"
-          :aria-pressed="options.showHidden"
-          @click="toggleHidden"
-        >
+        <button class="icon" title="Réglages" aria-label="Réglages" @click="openSettings()">
           <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5z" />
-            <circle cx="10" cy="10" r="2.2" />
+            <circle cx="10" cy="10" r="2.6" />
+            <path
+              d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1 4.7 4.7"
+            />
           </svg>
-        </button>
-        <button
-          class="icon"
-          :class="{ on: showPreview }"
-          title="Volet d'aperçu (Alt+P)"
-          aria-label="Volet d'aperçu"
-          :aria-pressed="showPreview"
-          @click="showPreview = !showPreview"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M12 4v12" /></svg>
         </button>
       </div>
     </header>
-
-    <p v-if="status?.phase === 'noFolder'" class="banner">
-      Aucun dossier n'est indexé : l'explorateur parcourt tes lecteurs, mais la recherche dans le
-      contenu est vide.
-      <button class="primary" @click="openSettings()">Choisir un dossier à indexer</button>
-    </p>
 
     <div class="main">
       <Sidebar
@@ -989,6 +983,7 @@ const searchPlaceholder = computed(() =>
         v-else
         ref="list"
         :entries="entries"
+        :loaded="!!listing"
         :selected="selected"
         :cursor="cursor"
         :renaming="renaming"
@@ -1006,7 +1001,6 @@ const searchPlaceholder = computed(() =>
         @rename="rename"
         @cancel-rename="renaming = null"
       />
-      <p v-if="!searching && listing && entries.length === 0" class="empty">Ce dossier est vide.</p>
 
       <PreviewPane v-if="showPreview && !searching" :entry="current" :preview="preview" :count="entries.length" />
     </div>
@@ -1015,8 +1009,38 @@ const searchPlaceholder = computed(() =>
 
     <footer class="status">
       <span v-if="notice" class="notice" :class="{ error: notice.error }" role="status">{{ notice.text }}</span>
-      <span v-else class="line">{{ statusLine }}</span>
-      <span class="index" :data-phase="status?.phase">{{ indexLine }}</span>
+      <span v-else class="parts">
+        <span v-for="p in statusParts" :key="p">{{ p }}</span>
+      </span>
+      <button class="index-state" :data-phase="status?.phase" :title="indexTitle" @click="openSettings()">
+        <span v-if="status?.phase === 'indexing' || status?.phase === 'error' || status?.phase === 'readOnly'" class="state-dot" aria-hidden="true"></span>
+        {{ indexLine }}
+      </button>
+      <span class="toggles">
+        <button
+          class="toggle"
+          :class="{ on: options.showHidden }"
+          title="Fichiers cachés (Ctrl+H)"
+          aria-label="Fichiers cachés"
+          :aria-pressed="options.showHidden"
+          @click="toggleHidden"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5z" />
+            <circle cx="10" cy="10" r="2.2" />
+          </svg>
+        </button>
+        <button
+          class="toggle"
+          :class="{ on: showPreview }"
+          title="Volet d'aperçu (Alt+P)"
+          aria-label="Volet d'aperçu"
+          :aria-pressed="showPreview"
+          @click="showPreview = !showPreview"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M12 4v12" /></svg>
+        </button>
+      </span>
     </footer>
 
     <ul v-if="menu" class="menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
@@ -1029,25 +1053,25 @@ const searchPlaceholder = computed(() =>
         </li>
         <li>
           <button role="menuitem" @click="menuAction(() => openEntry(current, true))">
-            Montrer dans l'Explorateur Windows <kbd>Ctrl</kbd><kbd>Entrée</kbd>
+            Montrer dans l'Explorateur Windows <kbd>Ctrl Entrée</kbd>
           </button>
         </li>
         <li class="sep" role="separator"></li>
-        <li><button role="menuitem" @click="menuAction(() => toClip('copy'))">Copier <kbd>Ctrl</kbd><kbd>C</kbd></button></li>
-        <li><button role="menuitem" @click="menuAction(() => toClip('move'))">Couper <kbd>Ctrl</kbd><kbd>X</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => toClip('copy'))">Copier <kbd>Ctrl C</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => toClip('move'))">Couper <kbd>Ctrl X</kbd></button></li>
         <li v-if="clip && menu.entry.dir">
           <button role="menuitem" @click="menuAction(pasteFromMenu)">Coller dans ce dossier</button>
         </li>
-        <li><button role="menuitem" @click="menuAction(() => copyPaths())">Copier le chemin <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>C</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => copyPaths())">Copier le chemin <kbd>Ctrl Maj C</kbd></button></li>
         <li class="sep" role="separator"></li>
         <li><button role="menuitem" @click="menuAction(() => startRename())">Renommer <kbd>F2</kbd></button></li>
         <li class="danger"><button role="menuitem" @click="menuAction(() => askRecycle())">Envoyer à la Corbeille <kbd>Suppr</kbd></button></li>
       </template>
       <template v-else>
         <li>
-          <button role="menuitem" :disabled="!clip" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl</kbd><kbd>V</kbd></button>
+          <button role="menuitem" :disabled="!clip" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl V</kbd></button>
         </li>
-        <li><button role="menuitem" @click="menuAction(() => newFolder())">Nouveau dossier <kbd>Ctrl</kbd><kbd>Maj</kbd><kbd>N</kbd></button></li>
+        <li><button role="menuitem" @click="menuAction(() => newFolder())">Nouveau dossier <kbd>Ctrl Maj N</kbd></button></li>
         <li><button role="menuitem" @click="menuAction(() => refresh())">Actualiser <kbd>F5</kbd></button></li>
       </template>
     </ul>
@@ -1058,8 +1082,10 @@ const searchPlaceholder = computed(() =>
           Envoyer {{ confirming.length > 1 ? `ces ${confirming.length} éléments` : "cet élément" }} à la Corbeille ?
         </h2>
         <ul class="doomed">
-          <li v-for="e in confirming.slice(0, 6)" :key="e.path">{{ e.name }}{{ e.dir ? " (dossier et son contenu)" : "" }}</li>
-          <li v-if="confirming.length > 6">et {{ confirming.length - 6 }} autre(s)</li>
+          <li v-for="e in confirming.slice(0, 6)" :key="e.path">
+            {{ e.name }}<span v-if="e.dir" class="doomed-note"> (dossier et son contenu)</span>
+          </li>
+          <li v-if="confirming.length > 6" class="doomed-note">et {{ confirming.length - 6 }} autre(s)</li>
         </ul>
         <p class="hint">Rien n'est supprimé définitivement : la Corbeille permet de tout restaurer.</p>
         <div class="buttons">
@@ -1077,46 +1103,64 @@ const searchPlaceholder = computed(() =>
   display: flex;
   flex-direction: column;
   position: relative;
+  background: var(--surface);
 }
 
+/* --- Onglets : des intercalaires posés sur le calque */
 .tabs {
   display: flex;
   align-items: flex-end;
-  gap: 2px;
+  gap: 1px;
   padding: 6px 8px 0;
-  background: var(--paper);
-  border-bottom: 1px solid var(--line);
+  background: var(--rail);
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .tab {
+  position: relative;
+  flex: 0 1 200px;
+  min-width: 90px;
+  height: 32px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 200px;
-  padding: 5px 8px 5px 12px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 7px 7px 0 0;
-  font-size: var(--t-small);
-  color: var(--muted);
+  gap: 7px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--r-float) var(--r-float) 0 0;
+  color: var(--text-2);
   cursor: default;
 }
 
-.tab:hover {
-  color: var(--graphite);
+.tab:hover:not(.on) {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .tab.on {
-  background: var(--panel);
-  border-color: var(--line);
-  color: var(--graphite);
+  background: var(--surface);
+  color: var(--text);
   font-weight: 600;
-  margin-bottom: -1px;
-  padding-bottom: 6px;
+}
+
+/* Un filet entre deux onglets inactifs, comme des intercalaires. */
+.tab:not(.on) + .tab:not(.on)::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 1px;
+  background: var(--rule-strong);
+}
+
+.tab-ico {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 .tab-name {
+  flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -1125,103 +1169,146 @@ const searchPlaceholder = computed(() =>
 
 .tab-close,
 .tab-new {
+  flex: none;
+  display: grid;
+  place-items: center;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-row);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   cursor: pointer;
-  line-height: 1;
+  padding: 0;
 }
 
 .tab-close {
-  width: 18px;
-  height: 18px;
-  padding: 0;
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab.on .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
 }
 
 .tab-new {
   align-self: center;
-  width: 26px;
-  height: 24px;
-  font-size: 16px;
+  width: 28px;
+  height: 26px;
+  margin-left: 4px;
+}
+
+.tab-close svg,
+.tab-new svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
 }
 
 .tab-close:hover,
 .tab-new:hover {
-  background: var(--row-active);
-  color: var(--graphite);
+  background: var(--hover);
+  color: var(--text);
 }
 
+/* --- Barre d'outils */
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--rule);
 }
 
 .nav,
 .actions {
   display: flex;
+  align-items: center;
   gap: 2px;
   flex: none;
 }
 
-.icon {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
+.icon,
+.tool,
+.toggle {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-field);
   background: transparent;
-  color: var(--muted);
+  color: var(--text);
   cursor: pointer;
 }
 
+.icon {
+  width: 32px;
+}
+
+.tool {
+  padding: 0 10px 0 8px;
+  white-space: nowrap;
+}
+
 .icon:hover:not(:disabled),
-.icon.on {
-  background: var(--row-active);
-  color: var(--graphite);
+.tool:hover {
+  background: var(--hover);
 }
 
 .icon:disabled {
-  opacity: 0.35;
+  color: var(--text-2);
+  opacity: 0.4;
   cursor: default;
 }
 
-.icon svg {
+.icon svg,
+.tool svg,
+.toggle svg {
   width: 18px;
   height: 18px;
+  flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.address,
+.search {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-field);
+  background: var(--field);
 }
 
 .address {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--paper);
+  padding: 0 4px;
   overflow: hidden;
   cursor: text;
 }
 
-.address.editing {
-  border-color: var(--focus);
+.address.editing,
+.search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .address-input {
   flex: 1;
+  height: 100%;
   border: 0;
+  padding: 0 6px;
   background: transparent;
   outline: none;
   user-select: text;
@@ -1231,47 +1318,65 @@ const searchPlaceholder = computed(() =>
   flex: none;
   max-width: 220px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-row);
   background: transparent;
   padding: 3px 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  color: var(--text-2);
   cursor: pointer;
 }
 
-.crumb:hover {
-  background: var(--row-active);
-}
-
-.crumb:last-of-type {
+.crumb.last {
+  color: var(--text);
   font-weight: 600;
 }
 
+.crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .sep {
-  color: var(--muted);
+  flex: none;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.4;
+  opacity: 0.7;
+}
+
+/* Fil d'Ariane trop long : les premiers dossiers sortent par la gauche, le
+   dossier affiché reste visible. L'espace qui suit les crumbs absorbe la place
+   libre tant qu'il y en a (crumbs à gauche) ; sinon `flex-end` fait déborder
+   le début. */
+.trail {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  padding-left: 4px;
+  overflow: hidden;
+  /* Le début d'un chemin trop long s'efface au lieu d'être coupé net. */
+  mask-image: linear-gradient(to right, transparent 0, #000 12px);
 }
 
 .grow {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   align-self: stretch;
 }
 
 .search {
-  width: 280px;
+  width: clamp(200px, 26vw, 320px);
   flex: none;
-  height: 32px;
-  display: flex;
-  align-items: center;
   gap: 8px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--paper);
-}
-
-.search:focus-within {
-  border-color: var(--focus);
+  padding: 0 8px 0 10px;
 }
 
 .search input {
@@ -1283,37 +1388,51 @@ const searchPlaceholder = computed(() =>
   user-select: text;
 }
 
+.search input::placeholder,
+.address-input::placeholder {
+  color: var(--text-2);
+}
+
 .lens {
   width: 16px;
   height: 16px;
   flex: none;
   fill: none;
-  stroke: var(--amber);
-  stroke-width: 2.4;
+  stroke: var(--text-2);
+  stroke-width: 1.6;
   stroke-linecap: round;
 }
 
-.search.off .lens {
-  stroke: var(--muted);
+.search:focus-within .lens {
+  stroke: var(--accent);
 }
 
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 0;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--paper);
-  font-size: var(--t-small);
-}
-
-.banner .primary {
-  margin-left: auto;
+.search-key {
   flex: none;
-  padding: 5px 12px;
+  word-spacing: 2px;
 }
 
+.search:focus-within .search-key {
+  display: none;
+}
+
+.pulse {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 8px 0 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+/* --- Corps */
 .main {
   flex: 1;
   min-height: 0;
@@ -1321,25 +1440,20 @@ const searchPlaceholder = computed(() =>
   position: relative;
 }
 
-.empty {
-  position: absolute;
-  left: 230px;
-  top: 50px;
-  color: var(--muted);
-  font-style: italic;
-}
-
+/* --- Barre d'état */
 .status {
   display: flex;
-  gap: 16px;
-  padding: 6px 14px;
-  border-top: 1px solid var(--line);
-  background: var(--paper);
-  font-size: var(--t-small);
-  color: var(--muted);
+  align-items: center;
+  gap: 14px;
+  height: 30px;
+  padding: 0 6px 0 14px;
+  border-top: 1px solid var(--rule);
+  background: var(--rail);
+  font: var(--t-small) / 1 var(--din);
+  color: var(--text-2);
 }
 
-.line,
+.parts,
 .notice {
   flex: 1;
   min-width: 0;
@@ -1348,77 +1462,133 @@ const searchPlaceholder = computed(() =>
   text-overflow: ellipsis;
 }
 
-.notice {
-  color: var(--graphite);
+.parts {
+  display: flex;
+  gap: 18px;
 }
 
-.notice.error,
-.index[data-phase="error"] {
+.notice {
+  font-family: var(--ui);
+  color: var(--text);
+}
+
+.notice.error {
   color: var(--danger);
 }
 
-.index {
+.index-state {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
 }
 
-.pulse {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-left: 6px;
+.index-state:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.index-state[data-phase="noFolder"] {
+  color: var(--accent);
+}
+
+.index-state[data-phase="error"] {
+  color: var(--danger);
+}
+
+.state-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--amber);
-  animation: breathe 1.2s ease-in-out infinite;
+  background: currentColor;
 }
 
-@keyframes breathe {
-  50% {
-    opacity: 0.25;
-  }
+.index-state[data-phase="indexing"] .state-dot {
+  background: var(--accent);
+  animation: breathe 1.4s ease-in-out infinite;
 }
 
+.toggles {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--rule);
+}
+
+.toggle {
+  width: 28px;
+  height: 22px;
+  color: var(--text-2);
+}
+
+.toggle svg {
+  width: 15px;
+  height: 15px;
+}
+
+.toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.toggle.on {
+  background: var(--sel);
+  color: var(--accent);
+}
+
+/* --- Menu contextuel */
 .menu {
   position: fixed;
   z-index: 10;
-  min-width: 220px;
+  min-width: 240px;
   list-style: none;
   margin: 0;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-float);
+  background: var(--raise);
+  box-shadow: var(--shadow-menu);
 }
 
 .menu button {
   width: 100%;
+  height: 28px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 16px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-row);
   background: transparent;
-  padding: 6px 10px;
+  padding: 0 8px 0 10px;
   text-align: left;
   cursor: pointer;
 }
 
-.menu button:hover {
-  background: var(--row-active);
+.menu button:hover:not(:disabled) {
+  background: var(--hover);
 }
 
 .menu kbd {
   margin-left: auto;
-}
-
-.menu kbd + kbd {
-  margin-left: 2px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  word-spacing: 3px;
 }
 
 .menu .sep {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--line);
+  margin: 4px 8px;
+  background: var(--rule);
 }
 
 .menu button:disabled {
@@ -1430,40 +1600,53 @@ const searchPlaceholder = computed(() =>
   color: var(--danger);
 }
 
+/* --- Confirmation de la Corbeille */
 .veil {
   position: fixed;
   inset: 0;
   z-index: 20;
   display: grid;
   place-items: center;
-  background: rgb(0 0 0 / 0.25);
+  background: var(--scrim);
 }
 
 .dialog {
   width: min(440px, calc(100% - 32px));
-  padding: 18px 20px;
-  border-radius: 10px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.25);
+  padding: 20px 22px 18px;
+  border-radius: var(--r-dialog);
+  background: var(--raise);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-dialog);
 }
 
 .dialog h2 {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   font: 600 16px / 1.35 var(--ui-display);
 }
 
 .doomed {
-  margin: 0 0 10px;
-  padding-left: 18px;
-  font-size: var(--t-body);
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  list-style: none;
+  border-radius: var(--r-field);
+  background: var(--field);
+  max-height: 160px;
+  overflow: auto;
   word-break: break-word;
 }
 
+.doomed li + li {
+  margin-top: 2px;
+}
+
+.doomed-note {
+  color: var(--text-2);
+}
+
 .hint {
-  margin: 0 0 16px;
+  margin: 0 0 18px;
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .buttons {
@@ -1472,35 +1655,20 @@ const searchPlaceholder = computed(() =>
   gap: 8px;
 }
 
-.primary,
-.secondary {
-  border-radius: 8px;
-  padding: 7px 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
+@media (max-width: 900px) {
+  .tool span {
+    display: none;
+  }
 
-.primary {
-  border: 0;
-  background: var(--ink);
-  color: #fff;
-}
-
-.secondary {
-  border: 1px solid var(--line);
-  background: transparent;
-}
-
-@media (prefers-color-scheme: dark) {
-  .primary {
-    background: var(--amber);
-    color: var(--ink);
+  .tool {
+    width: 32px;
+    padding: 0;
   }
 }
 
-@media (max-width: 900px) {
-  .search {
-    width: 200px;
+@media (max-width: 720px) {
+  .search-key {
+    display: none;
   }
 }
 </style>

@@ -4,7 +4,7 @@
 // (WinSxS) aussi fluide qu'un dossier de 20. Jalon 11 : icônes de Windows,
 // glisser-déposer, clic du milieu (nouvel onglet).
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { EntryView, SortBy } from "../api";
+import { family, type EntryView, type SortBy } from "../api";
 import * as dnd from "./dnd";
 import { date, indexLabel, kind, size } from "./format";
 import { icons, want } from "./icons";
@@ -20,6 +20,8 @@ const props = defineProps<{
   cut: Set<string>;
   /** Le dossier affiché : la cible d'un dépôt sur le fond de la liste. */
   dir: string;
+  /** Un dossier est lu (sinon, pas de message « vide » pendant le démarrage). */
+  loaded: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -37,7 +39,8 @@ const emit = defineEmits<{
   openTab: [index: number];
 }>();
 
-const ROW = 30;
+// Hauteur d'une ligne : doit rester égale à `.row { height }` plus bas.
+const ROW = 28;
 const MARGIN = 8;
 
 const body = ref<HTMLElement | null>(null);
@@ -204,7 +207,10 @@ defineExpose({ reveal, toTop });
         :aria-sort="sort === c.key ? (descending ? 'descending' : 'ascending') : 'none'"
         @click="emit('sort', c.key)"
       >
-        {{ c.label }}<span v-if="sort === c.key" class="arrow" aria-hidden="true">{{ descending ? "↓" : "↑" }}</span>
+        <span>{{ c.label }}</span>
+        <svg v-if="sort === c.key" class="arrow" :class="{ down: descending }" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M2 6.5 5 3.5l3 3" />
+        </svg>
       </button>
     </div>
     <div
@@ -217,7 +223,7 @@ defineExpose({ reveal, toTop });
       @dragleave.self="dropTarget = null"
       @drop="onDrop($event, null)"
     >
-      <div :style="{ height: `${entries.length * ROW}px`, position: 'relative' }">
+      <div class="sheet" :style="{ height: `${entries.length * ROW}px` }">
         <div
           v-for="{ entry, index } in visible"
           :key="entry.path"
@@ -226,7 +232,8 @@ defineExpose({ reveal, toTop });
           :class="{
             sel: selected.has(entry.path),
             cur: index === cursor,
-            dim: entry.hidden || entry.system || cut.has(entry.path),
+            dim: entry.hidden || entry.system,
+            cut: cut.has(entry.path),
             target: dropTarget === entry.path,
           }"
           :style="{ transform: `translateY(${index * ROW}px)` }"
@@ -246,11 +253,11 @@ defineExpose({ reveal, toTop });
           @drop="onDrop($event, entry)"
         >
           <span class="c-name">
-            <img v-if="icons.get(entry.icon)?.image" class="ico img" :src="icons.get(entry.icon)!.image!" alt="" />
+            <img v-if="icons.get(entry.icon)?.image" class="ico" :src="icons.get(entry.icon)!.image!" alt="" />
             <svg v-else-if="entry.dir" class="ico folder" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
             </svg>
-            <span v-else class="ico ext" :data-ext="entry.ext">{{ entry.ext.slice(0, 4) || "·" }}</span>
+            <span v-else class="ico ext" :data-family="family(entry.ext)">{{ entry.ext.slice(0, 4) || "·" }}</span>
             <input
               v-if="renaming === entry.path"
               ref="editor"
@@ -264,12 +271,12 @@ defineExpose({ reveal, toTop });
               @dblclick.stop
             />
             <span v-else class="label">{{ entry.name }}</span>
-            <span v-if="entry.link" class="badge" title="Lien (non suivi par l'index)">lien</span>
+            <span v-if="entry.link" class="badge" title="Lien vers un autre dossier (non suivi par l'index)">lien</span>
             <span
-              class="dot"
-              :data-state="entry.index.state"
+              v-if="entry.index.state === 'failed'"
+              class="flag"
               :title="indexLabel(entry.index.state, entry.index.reason)"
-              aria-hidden="true"
+              aria-label="Illisible pour la recherche"
             ></span>
           </span>
           <span class="c-date">{{ date(entry.modified) }}</span>
@@ -277,98 +284,147 @@ defineExpose({ reveal, toTop });
           <span class="c-size">{{ entry.dir ? "" : size(entry.size) }}</span>
         </div>
       </div>
+      <div v-if="loaded && entries.length === 0" class="empty">
+        <p class="empty-title">Ce dossier est vide.</p>
+        <p class="empty-hint">Colle ou glisse des fichiers ici, ou crée un dossier avec <kbd>Ctrl Maj N</kbd>.</p>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* La liste mesure sa propre largeur : les colonnes s'adaptent à la place
+   qu'il lui reste (volets ouverts ou fermés), pas à celle de la fenêtre. */
 .list {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  background: var(--surface);
 }
 
 .head,
 .row {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) 150px 170px 90px;
+  grid-template-columns: minmax(0, 1fr) 128px 168px 84px;
   align-items: center;
 }
 
 .head {
-  border-bottom: 1px solid var(--line);
-  padding: 0 8px;
+  height: 30px;
+  margin: 0 8px;
+  border-bottom: 1px solid var(--rule);
 }
 
 .head button {
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   border: 0;
+  border-radius: 0;
   background: transparent;
-  text-align: left;
-  padding: 6px 8px;
-  font-size: var(--t-small);
-  color: var(--muted);
+  padding: 0 10px;
+  font: var(--t-small) / 1 var(--din);
+  color: var(--text-2);
   cursor: pointer;
   white-space: nowrap;
 }
 
-.head button:hover,
+/* Un filet entre les en-têtes, là où l'on attend une colonne. */
+.head button + button {
+  box-shadow: inset 1px 0 0 var(--rule);
+}
+
+.head button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
 .head button.on {
-  color: var(--graphite);
+  color: var(--text);
 }
 
 .head .c-size {
-  text-align: right;
+  justify-content: flex-end;
 }
 
 .arrow {
-  margin-left: 4px;
-  color: var(--amber);
+  width: 9px;
+  height: 9px;
+  flex: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arrow.down {
+  transform: rotate(180deg);
 }
 
 .body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 8px;
+  padding: 4px 8px 8px;
+  position: relative;
 }
 
 .body.target {
-  box-shadow: inset 0 0 0 2px var(--focus);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.sheet {
+  position: relative;
 }
 
 .row {
   position: absolute;
   left: 0;
   right: 0;
-  height: 30px;
-  border-radius: 6px;
+  height: 28px;
+  border-radius: var(--r-row);
   cursor: default;
 }
 
+.row:hover {
+  background: var(--hover);
+}
+
 .row > span {
-  padding: 0 8px;
+  padding: 0 10px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .row.sel {
-  background: var(--row-active);
+  background: var(--sel);
 }
 
+/* Le curseur du clavier : un cadre fin, distinct de la sélection. */
 .row.cur {
-  box-shadow: inset 3px 0 0 var(--amber);
+  box-shadow: inset 0 0 0 1px var(--sel-rule);
 }
 
 .row.dim {
-  opacity: 0.55;
+  opacity: 0.6;
+}
+
+/* Coupé (Ctrl+X), en attente d'être collé : pâli et en italique. */
+.row.cut {
+  opacity: 0.5;
+  font-style: italic;
 }
 
 .row.target {
-  background: var(--row-active);
-  box-shadow: inset 0 0 0 2px var(--focus);
+  background: var(--sel);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .c-name {
@@ -379,119 +435,135 @@ defineExpose({ reveal, toTop });
 }
 
 .label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .c-date,
-.c-kind,
 .c-size {
+  font: var(--t-small) / 1 var(--din);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.c-kind {
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .c-size {
   text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 .ico {
   flex: none;
-}
-
-/* Les icônes de Windows arrivent en 32 px (plus à grande échelle) : affichées
-   en 18 px, nettes sur un écran à 150 % ou 200 %. */
-.img {
   width: 18px;
   height: 18px;
 }
 
 .folder {
-  width: 18px;
-  height: 18px;
-  fill: var(--amber);
-  opacity: 0.85;
+  fill: var(--folder);
 }
 
+/* Sans icône de Windows : une étiquette d'extension, de la couleur de sa famille. */
 .ext {
-  width: 30px;
-  font: 600 9px / 16px var(--ui);
+  width: 26px;
+  height: 16px;
+  font: 600 9px / 15px var(--din);
   text-align: center;
   text-transform: uppercase;
   border-radius: 3px;
-  color: var(--muted);
-  background: var(--paper);
-  border: 1px solid var(--line);
+  color: var(--text-2);
+  border: 1px solid currentColor;
 }
 
-.ext[data-ext="pdf"] {
-  color: #b4372f;
+.ext[data-family="pdf"] {
+  color: var(--f-pdf);
 }
 
-.ext[data-ext="docx"],
-.ext[data-ext="pptx"] {
-  color: #2f62b4;
+.ext[data-family="office"] {
+  color: var(--f-office);
+}
+
+.ext[data-family="code"] {
+  color: var(--f-code);
+}
+
+.ext[data-family="image"] {
+  color: var(--f-image);
 }
 
 .badge {
   flex: none;
-  font-size: 10px;
-  color: var(--muted);
-  border: 1px solid var(--line);
+  font: var(--t-xs) / 14px var(--din);
+  color: var(--text-2);
+  border: 1px solid var(--rule-strong);
   border-radius: 3px;
   padding: 0 4px;
 }
 
-/* L'état d'index : un point discret, plein si cherchable. */
-.dot {
+/* Seul l'échec de l'index se voit dans la liste ; le reste est dans l'aperçu. */
+.flag {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   margin-left: auto;
   border-radius: 50%;
-}
-
-.dot[data-state="indexed"] {
-  background: var(--amber);
-}
-
-.dot[data-state="pending"] {
-  border: 1.5px solid var(--amber);
-}
-
-.dot[data-state="failed"] {
   background: var(--danger);
 }
 
 .edit {
   flex: 1;
   min-width: 0;
-  border: 1px solid var(--focus);
-  border-radius: 4px;
-  padding: 2px 6px;
-  background: var(--panel);
+  height: 24px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-row);
+  padding: 0 6px;
+  background: var(--surface);
+  font-style: normal;
   outline: none;
   user-select: text;
 }
 
-@media (prefers-color-scheme: dark) {
-  .ext[data-ext="pdf"] {
-    color: #f08a80;
+.empty {
+  position: absolute;
+  inset: 48px 24px auto;
+  text-align: center;
+  pointer-events: none;
+}
+
+.empty-title {
+  margin: 0 0 4px;
+  font: 600 var(--t-read) / 1.4 var(--ui-display);
+}
+
+.empty-hint {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--text-2);
+}
+
+@container (max-width: 640px) {
+  .head,
+  .row {
+    grid-template-columns: minmax(0, 1fr) 118px 78px;
   }
 
-  .ext[data-ext="docx"],
-  .ext[data-ext="pptx"] {
-    color: #8fb0ff;
+  .head .c-kind,
+  .row .c-kind {
+    display: none;
   }
 }
 
-@media (max-width: 820px) {
+@container (max-width: 420px) {
   .head,
   .row {
-    grid-template-columns: minmax(160px, 1fr) 130px 80px;
+    grid-template-columns: minmax(0, 1fr) 72px;
   }
 
-  .c-kind {
+  .head .c-date,
+  .row .c-date {
     display: none;
   }
 }

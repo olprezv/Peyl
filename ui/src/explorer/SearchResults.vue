@@ -39,7 +39,7 @@ const summary = computed(() => {
   if (r.error) return r.error;
   if (r.onlyStopwords) return "Seulement des mots trop courants : précise ta recherche.";
   const ms = (r.micros / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 });
-  const place = r.scope ? `dans ce dossier` : "dans tout l'index (ce dossier n'est pas indexé)";
+  const place = r.scope ? `dans ce dossier` : "dans les dossiers indexés (celui-ci n'en fait pas partie)";
   return `${r.total} document${r.total > 1 ? "s" : ""} par le contenu, ${r.namesTotal} par le nom, ${place}, en ${ms} ms`;
 });
 
@@ -71,7 +71,7 @@ const corrections = computed(() =>
         >
           <div class="head">
             <img v-if="iconOf(hit)" class="ico" :src="iconOf(hit)!" alt="" />
-            <span class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
+            <span v-if="!iconOf(hit)" class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
             <span class="name">{{ hit.name }}</span>
             <span class="where">{{ hit.folder }}</span>
           </div>
@@ -93,7 +93,7 @@ const corrections = computed(() =>
         >
           <div class="head">
             <img v-if="iconOf(hit)" class="ico" :src="iconOf(hit)!" alt="" />
-            <span class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
+            <span v-if="!iconOf(hit)" class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
             <span class="name">{{ hit.name }}</span>
             <span class="where">{{ where(hit) }}</span>
           </div>
@@ -120,13 +120,14 @@ const corrections = computed(() =>
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 6px 8px 12px;
+  padding: 8px 10px 14px;
+  background: var(--surface);
 }
 
 .summary {
-  margin: 6px 10px;
-  font-size: var(--t-small);
-  color: var(--muted);
+  margin: 4px 10px 6px;
+  font: var(--t-small) / 1.4 var(--din);
+  color: var(--text-2);
 }
 
 .pending {
@@ -134,10 +135,19 @@ const corrections = computed(() =>
 }
 
 h3 {
-  margin: 14px 10px 4px;
-  font-size: var(--t-small);
-  font-weight: 600;
-  color: var(--muted);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 16px 10px 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+  font: 600 var(--t-small) / 1.3 var(--din);
+  color: var(--text);
+}
+
+h3 span {
+  font-weight: 400;
+  color: var(--text-2);
 }
 
 ol {
@@ -148,19 +158,22 @@ ol {
 
 .item {
   position: relative;
-  padding: 7px 12px;
-  border-radius: 6px;
+  padding: 6px 10px 7px;
+  border-radius: var(--r-row);
   cursor: default;
 }
 
+.item:hover {
+  background: var(--hover);
+}
+
 .item.cur {
-  background: var(--row-active);
-  box-shadow: inset 3px 0 0 var(--amber);
+  background: var(--sel);
 }
 
 .head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   min-width: 0;
 }
@@ -169,34 +182,38 @@ ol {
   flex: none;
   width: 18px;
   height: 18px;
-  align-self: center;
 }
 
 .tag {
   flex: none;
-  min-width: 34px;
+  width: 26px;
+  height: 16px;
   text-align: center;
-  font: 600 11px / 18px var(--ui);
-  padding: 0 6px;
-  border-radius: 4px;
-  color: var(--muted);
-  background: var(--paper);
-  border: 1px solid var(--line);
+  font: 600 9px / 15px var(--din);
+  text-transform: uppercase;
+  border-radius: 3px;
+  color: var(--text-2);
+  border: 1px solid currentColor;
 }
 
 .tag[data-family="pdf"] {
-  color: #b4372f;
+  color: var(--f-pdf);
 }
 
 .tag[data-family="office"] {
-  color: #2f62b4;
+  color: var(--f-office);
 }
 
 .tag[data-family="code"] {
-  color: #2f8a57;
+  color: var(--f-code);
+}
+
+.tag[data-family="image"] {
+  color: var(--f-image);
 }
 
 .name {
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -207,8 +224,8 @@ ol {
   margin-left: auto;
   flex: none;
   max-width: 45%;
-  font-size: var(--t-small);
-  color: var(--muted);
+  font: var(--t-small) / 1.3 var(--din);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -217,9 +234,9 @@ ol {
 }
 
 .snippet {
-  margin: 4px 0 0 44px;
-  font: var(--t-read) / 1.5 var(--read);
-  max-width: 80ch;
+  margin: 3px 0 0 28px;
+  font: 14px / 1.55 var(--read);
+  max-width: 78ch;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -228,36 +245,24 @@ ol {
 }
 
 .snippet[data-family="code"] {
-  font: 13px / 1.55 var(--code);
+  font: 12.5px / 1.55 var(--code);
 }
 
 .cut {
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .note,
 .empty {
-  margin: 4px 0 0 44px;
+  margin: 3px 0 0 28px;
   font-size: var(--t-small);
   font-style: italic;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .empty {
-  margin: 16px 10px;
-}
-
-@media (prefers-color-scheme: dark) {
-  .tag[data-family="pdf"] {
-    color: #f08a80;
-  }
-
-  .tag[data-family="office"] {
-    color: #8fb0ff;
-  }
-
-  .tag[data-family="code"] {
-    color: #7fd3a1;
-  }
+  margin: 24px 10px;
+  font-style: normal;
+  text-align: center;
 }
 </style>

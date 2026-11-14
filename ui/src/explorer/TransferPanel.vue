@@ -61,11 +61,11 @@ function percent(t: TransferView): number {
 
 <style scoped>
 .panel {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--rule);
   max-height: 34%;
   overflow-y: auto;
   padding: 6px 14px;
-  background: var(--panel);
+  background: var(--surface);
 }
 
 .transfer + .transfer {
@@ -88,14 +88,14 @@ function percent(t: TransferView): number {
 }
 
 .amount {
-  color: var(--muted);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 
 .link {
   border: 0;
   background: transparent;
-  color: var(--focus);
+  color: var(--accent);
   cursor: pointer;
   padding: 0;
   font-size: var(--t-small);
@@ -105,14 +105,14 @@ function percent(t: TransferView): number {
   height: 4px;
   margin-top: 4px;
   border-radius: 2px;
-  background: var(--line);
+  background: var(--rule);
   overflow: hidden;
 }
 
 .bar > span {
   display: block;
   height: 100%;
-  background: var(--amber);
+  background: var(--accent);
   transition: width 0.15s linear;
 }
 
@@ -127,7 +127,7 @@ function percent(t: TransferView): number {
 .current {
   margin: 3px 0 0;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

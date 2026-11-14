@@ -177,7 +177,7 @@ function onKey(e: KeyboardEvent) {
   align-items: center;
   gap: 14px;
   padding: 14px 20px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--rule);
 }
 
 h1 {
@@ -188,13 +188,13 @@ h1 {
 .back {
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   cursor: pointer;
   padding: 4px 0;
 }
 
 .back:hover {
-  color: var(--graphite);
+  color: var(--text);
 }
 
 .back::before {
@@ -230,7 +230,7 @@ h1 {
 .check input {
   width: 16px;
   height: 16px;
-  accent-color: var(--amber);
+  accent-color: var(--accent);
 }
 
 .row {
@@ -241,10 +241,10 @@ h1 {
 input[type="text"],
 textarea {
   width: 100%;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rule);
   border-radius: 6px;
   padding: 7px 9px;
-  background: var(--paper);
+  background: var(--rail);
 }
 
 textarea {
@@ -255,7 +255,7 @@ textarea {
 .hint {
   margin: 6px 0 0;
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .hint strong {
@@ -270,28 +270,6 @@ code {
 .primary,
 .secondary {
   flex: none;
-  border-radius: 6px;
-  padding: 7px 14px;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.primary {
-  border: 0;
-  background: var(--ink);
-  color: #fff;
-}
-
-.secondary {
-  border: 1px solid var(--line);
-  background: var(--paper);
-}
-
-@media (prefers-color-scheme: dark) {
-  .primary {
-    background: var(--amber);
-    color: var(--ink);
-  }
 }
 
 .actions {
@@ -301,7 +279,7 @@ code {
 }
 
 .saved {
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .error,
@@ -317,7 +295,7 @@ code {
 
 .confirm {
   max-width: 64ch;
-  border-left: 3px solid var(--amber);
+  border-left: 3px solid var(--accent);
   padding: 2px 0 2px 14px;
 }
 
@@ -328,7 +306,7 @@ code {
 .paths {
   margin: 22px 0 0;
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
   word-break: break-all;
 }
 .load-error {

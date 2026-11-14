@@ -1,46 +1,102 @@
-/* IndexFiles : une fenêtre de recherche dans des cours.
-   Une seule audace : le surligneur (mark). Le reste se tait. */
+/* IndexFiles (jalon 13) : un explorateur de fichiers pour un étudiant ingénieur.
+
+   Deux matières : le cahier (thème clair : papier blanc, encre de stylo bleu)
+   et l'ardoise (thème sombre : vert-noir, craie). Une seule audace, le
+   cartouche de l'aperçu (le bloc-titre d'un dessin technique) ; le surligneur
+   jaune ne sert qu'aux passages trouvés. Le reste se tait.
+
+   Polices de Windows 11 seulement (aucune police web, CSP stricte) :
+   Segoe UI Variable pour les noms, Bahnschrift (un DIN) pour les nombres et la
+   structure, Sitka pour lire un extrait, Cascadia pour le code. */
 
 :root {
-  --ink: #1d2433;
-  --paper: #f6f7f9;
-  --panel: #ffffff;
-  --graphite: #2b3242;
-  --muted: #6b7385;
-  --line: #e3e6ec;
-  --row-active: #eef1f6;
-  --amber: #e8a33d;
-  --hl: rgba(255, 216, 77, 0.85);
-  --hl-text: #1d2433;
-  --danger: #b4372f;
-  --focus: #3a62c9;
+  /* Surfaces */
+  --surface: #ffffff; /* la liste, l'aperçu */
+  --rail: #f0f2ef; /* volet de gauche, onglets, barre d'état : du papier calque */
+  --raise: #ffffff; /* menus, boîtes de dialogue */
+  --field: #f6f7f5; /* champs de saisie */
 
+  /* Encre */
+  --text: #1a2226;
+  --text-2: #5b676d; /* la mine de crayon */
+  --rule: #dde2de;
+  --rule-strong: #c6cdc8;
+
+  /* États */
+  --hover: #ebeeea;
+  --sel: #dde5fb;
+  --sel-rule: #9db0ee;
+  --accent: #2342c2; /* le bleu du stylo à bille */
+  --on-accent: #ffffff;
+  --hl: #ffe45c; /* le surligneur */
+  --hl-text: #1a2226;
+  --danger: #b3261e;
+  --folder: #d8a72b;
+
+  /* Familles de fichiers (pastilles) */
+  --f-pdf: #b3261e;
+  --f-office: #2342c2;
+  --f-code: #23784a;
+  --f-image: #7a3fa8;
+
+  --shadow-menu: 0 1px 2px rgb(20 30 25 / 0.08), 0 8px 24px rgb(20 30 25 / 0.14);
+  --shadow-dialog: 0 2px 6px rgb(20 30 25 / 0.1), 0 24px 56px rgb(20 30 25 / 0.22);
+  --scrim: rgb(20 26 24 / 0.32);
+
+  /* Polices */
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --ui-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --read: Cambria, "Cambria Math", Georgia, serif;
+  --din: Bahnschrift, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --read: "Sitka Text", Sitka, Cambria, Georgia, serif;
   --code: "Cascadia Mono", Consolas, monospace;
 
-  /* Échelle typographique (rapport ~1,2) */
+  /* Échelle (rapport ~1,15 à 1,25) */
+  --t-xs: 11px;
   --t-small: 12px;
-  --t-body: 14px;
+  --t-body: 13px;
   --t-read: 15px;
+  --t-title: 18px;
   --t-query: 22px;
+
+  /* Rayons, selon la hiérarchie : petit pour une ligne, plus grand pour ce qui flotte */
+  --r-row: 4px;
+  --r-field: 6px;
+  --r-float: 8px;
+  --r-dialog: 12px;
 
   color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #161b25;
-    --panel: #1d2433;
-    --graphite: #e6e9ef;
-    --muted: #98a0b3;
-    --line: #2c3446;
-    --row-active: #263049;
-    --hl: rgba(255, 216, 77, 0.92);
-    --hl-text: #1d2433;
-    --danger: #f08a80;
-    --focus: #8fb0ff;
+    --surface: #1a201e;
+    --rail: #141917;
+    --raise: #222a27;
+    --field: #121715;
+
+    --text: #e6eae4;
+    --text-2: #9aa59f;
+    --rule: #2b3431;
+    --rule-strong: #3a4541;
+
+    --hover: #232b28;
+    --sel: #243058;
+    --sel-rule: #4b63b8;
+    --accent: #93a9ff;
+    --on-accent: #10162b;
+    --hl: #f5d64a;
+    --hl-text: #1a2226;
+    --danger: #f2877d;
+    --folder: #e2b444;
+
+    --f-pdf: #f2877d;
+    --f-office: #93a9ff;
+    --f-code: #7fd3a1;
+    --f-image: #cfa4f0;
+
+    --shadow-menu: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 28px rgb(0 0 0 / 0.45);
+    --shadow-dialog: 0 2px 6px rgb(0 0 0 / 0.3), 0 24px 56px rgb(0 0 0 / 0.55);
+    --scrim: rgb(0 0 0 / 0.45);
   }
 }
 
@@ -56,8 +112,8 @@ body,
 }
 
 body {
-  background: var(--panel);
-  color: var(--graphite);
+  background: var(--surface);
+  color: var(--text);
   font: var(--t-body) / 1.45 var(--ui);
   overflow: hidden;
   user-select: none;
@@ -72,21 +128,25 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+::selection {
+  background: var(--sel);
+}
+
+/* Barres de défilement fines, de la couleur de la mine. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
 }
 
 /* Le surligneur : un trait de Stabilo, bords irréguliers, légèrement penché.
    `box-decoration-break` garde la forme quand le passage passe à la ligne. */
 mark {
   color: var(--hl-text);
-  background: linear-gradient(
-    100deg,
-    transparent 0.4%,
-    var(--hl) 2%,
-    var(--hl) 96%,
-    transparent 99.6%
-  );
+  background: linear-gradient(100deg, transparent 0.4%, var(--hl) 2%, var(--hl) 96%, transparent 99.6%);
   padding: 0.05em 0.22em 0.08em;
   margin: 0 -0.12em;
   border-radius: 0.3em 0.75em 0.35em 0.8em;
@@ -95,13 +155,42 @@ mark {
 }
 
 kbd {
-  font: 600 11px / 1 var(--ui);
-  color: var(--graphite);
-  border: 1px solid var(--line);
+  font: 500 var(--t-xs) / 1 var(--din);
+  white-space: nowrap;
+  color: var(--text-2);
+  border: 1px solid var(--rule-strong);
   border-bottom-width: 2px;
   border-radius: 4px;
-  padding: 2px 5px;
-  background: var(--paper);
+  padding: 2px 5px 1px;
+  background: var(--field);
+}
+
+/* Boutons communs aux deux fenêtres */
+.primary,
+.secondary {
+  border-radius: var(--r-field);
+  padding: 6px 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.primary:hover {
+  filter: brightness(1.08);
+}
+
+.secondary {
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+}
+
+.secondary:hover {
+  background: var(--hover);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -253,7 +253,7 @@ defineExpose({ focus });
   align-items: center;
   gap: 12px;
   padding: 14px 14px 14px 20px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--rule);
 }
 
 .lens {
@@ -261,7 +261,7 @@ defineExpose({ focus });
   height: 22px;
   flex: none;
   fill: none;
-  stroke: var(--amber);
+  stroke: var(--accent);
   stroke-width: 2.4;
   stroke-linecap: round;
 }
@@ -278,7 +278,7 @@ defineExpose({ focus });
 }
 
 .query::placeholder {
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .icon {
@@ -290,12 +290,12 @@ defineExpose({ focus });
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .icon:hover {
-  background: var(--row-active);
-  color: var(--graphite);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .icon svg {
@@ -318,7 +318,7 @@ defineExpose({ focus });
 .corrections {
   margin: 6px 20px 4px;
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .pending {
@@ -338,7 +338,7 @@ defineExpose({ focus });
 }
 
 .hit.active {
-  background: var(--row-active);
+  background: var(--sel);
 }
 
 .hit.active::before {
@@ -349,7 +349,7 @@ defineExpose({ focus });
   bottom: 8px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--amber);
+  background: var(--accent);
 }
 
 .head {
@@ -366,35 +366,21 @@ defineExpose({ focus });
   font: 600 11px / 18px var(--ui);
   padding: 0 6px;
   border-radius: 4px;
-  color: var(--muted);
-  background: var(--paper);
-  border: 1px solid var(--line);
+  color: var(--text-2);
+  background: var(--rail);
+  border: 1px solid var(--rule);
 }
 
 .tag[data-family="pdf"] {
-  color: #b4372f;
+  color: var(--f-pdf);
 }
 
 .tag[data-family="office"] {
-  color: #2f62b4;
+  color: var(--f-office);
 }
 
 .tag[data-family="code"] {
-  color: #2f8a57;
-}
-
-@media (prefers-color-scheme: dark) {
-  .tag[data-family="pdf"] {
-    color: #f08a80;
-  }
-
-  .tag[data-family="office"] {
-    color: #8fb0ff;
-  }
-
-  .tag[data-family="code"] {
-    color: #7fd3a1;
-  }
+  color: var(--f-code);
 }
 
 .name {
@@ -409,7 +395,7 @@ defineExpose({ focus });
   flex: none;
   max-width: 45%;
   font-size: var(--t-small);
-  color: var(--muted);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -420,7 +406,7 @@ defineExpose({ focus });
 .snippet {
   margin: 4px 0 0 44px;
   font: var(--t-read) / 1.5 var(--read);
-  color: var(--graphite);
+  color: var(--text);
   max-width: 72ch;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -434,14 +420,14 @@ defineExpose({ focus });
 }
 
 .cut {
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .note {
   margin: 4px 0 0 44px;
   font-size: var(--t-small);
   font-style: italic;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .help,
@@ -468,29 +454,12 @@ defineExpose({ focus });
 
 .help dd {
   margin: 0;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 code {
   font: 13px var(--code);
-  color: var(--graphite);
-}
-
-.primary {
-  border: 0;
-  border-radius: 8px;
-  padding: 8px 14px;
-  background: var(--ink);
-  color: #fff;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-@media (prefers-color-scheme: dark) {
-  .primary {
-    background: var(--amber);
-    color: var(--ink);
-  }
+  color: var(--text);
 }
 
 .action-error {
@@ -498,6 +467,6 @@ code {
   padding: 8px 20px;
   font-size: var(--t-small);
   color: var(--danger);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--rule);
 }
 </style>
