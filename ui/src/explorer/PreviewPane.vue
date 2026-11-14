@@ -230,10 +230,4 @@ const searchState = computed(() => {
   }
 }
 
-/* Petite fenêtre : la liste passe avant l'aperçu (Alt+P le garde en mémoire). */
-@media (max-width: 800px) {
-  .pane {
-    display: none;
-  }
-}
 </style>

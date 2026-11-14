@@ -41,6 +41,8 @@ const emit = defineEmits<{
 
 // Hauteur d'une ligne : doit rester égale à `.row { height }` plus bas.
 const ROW = 28;
+// Marge du haut de la liste : doit rester égale au `padding-top` de `.body`.
+const PAD = 4;
 const MARGIN = 8;
 
 const body = ref<HTMLElement | null>(null);
@@ -70,9 +72,11 @@ watch(visible, (rows) => want(rows.map((r) => r.entry.icon)), { immediate: true 
 function reveal(index: number) {
   const el = body.value;
   if (!el || index < 0) return;
-  const top = index * ROW;
-  if (top < el.scrollTop) el.scrollTop = top;
-  else if (top + ROW > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW - el.clientHeight;
+  // Les lignes commencent sous la marge du haut de `.body` (PAD), et la
+  // dernière garde la marge du bas : la ligne du curseur est toujours entière.
+  const top = PAD + index * ROW;
+  if (top - PAD < el.scrollTop) el.scrollTop = top - PAD;
+  else if (top + ROW + PAD > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW + PAD - el.clientHeight;
 }
 
 function toTop() {
@@ -316,6 +320,10 @@ defineExpose({ reveal, toTop });
   height: 30px;
   margin: 0 8px;
   border-bottom: 1px solid var(--rule);
+  /* La même gouttière que la barre de défilement de `.body` : les en-têtes
+     restent au-dessus de leurs colonnes, que la liste défile ou non. */
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }
 
 .head button {
@@ -371,6 +379,7 @@ defineExpose({ reveal, toTop });
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 4px 8px 8px;
   position: relative;
 }

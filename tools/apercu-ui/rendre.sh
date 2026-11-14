@@ -24,7 +24,7 @@ SCHEME=0; [ "$6" = "light" ] && SCHEME=1
 URL="file:///$(cygpath -m "$SITE")/index.html?$2"
 # Profil à part : sinon Chrome peut confier la page à une fenêtre déjà ouverte.
 "$CHROME" --headless=new --disable-gpu --no-first-run --no-default-browser-check \
-  --user-data-dir="$(cygpath -w "$OUT/profil-chrome")" --allow-file-access-from-files --hide-scrollbars \
+  --user-data-dir="$(cygpath -w "$OUT/profil-chrome")" --allow-file-access-from-files \
   --disable-background-networking --disable-component-update \
   --window-size="$W,$H" --force-device-scale-factor="$SC" --blink-settings=preferredColorScheme=$SCHEME \
   --virtual-time-budget=4000 --screenshot="$(cygpath -w "$OUT/$1.png")" "$URL" >/dev/null 2>&1

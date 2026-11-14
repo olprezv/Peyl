@@ -72,6 +72,7 @@
   function listing(path) {
     const empty = scene === "empty";
     const dir = path.replace(/\\$/, "") || ROOT();
+    if (scene === "long") return { dir, parent: null, crumbs: crumbs(dir), entries: Array.from({ length: 300 }, (_, i) => E(`Mesure ${String(i + 1).padStart(3, "0")} - essai de traction.txt`, { size: 1000 + i * 37, ago: i / 3 })), hidden: 0, unreadable: 0, truncated: 0, searchable: true, select: null };
     const entries = empty ? [] : dir.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((x, i) => E(x, { dir: true, base: dir, ago: i * 3 + 1 })) : thermo.filter((e) => !e.hidden);
     return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries, hidden: empty ? 0 : 1, unreadable: 0, truncated: 0, searchable: phase !== "noFolder", select: null };
   }
@@ -168,6 +169,7 @@
       window.__emit("transfer", { id: 2, mode: "move", state: "done", dest: "E:\\", items: 3, doneBytes: 3e6, totalBytes: 3e6, doneFiles: 2, totalFiles: 3, current: null, cancelled: false, failures: [{ path: "C:\\x\\Mesures TP2.xlsx", reason: "le fichier est ouvert dans un autre programme" }], linksSkipped: 0, unchanged: 0, targets: [] });
     }
     if (scene === "settings") window.__emit("shown", "settings");
+    if (scene === "long") { pickRow(0); await wait(50); key("End"); }
     if (scene === "cut") { pickRow(5); key("x", { ctrlKey: true }); }
   }
   addEventListener("load", () => void play());

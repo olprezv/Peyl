@@ -51,6 +51,13 @@ function loadPrefs(): { options: ListOptions; preview: boolean } {
 const prefs = loadPrefs();
 const options = reactive<ListOptions>({ ...prefs.options });
 const showPreview = ref(prefs.preview);
+// Jalon 13 : sous 800 px de large, la liste passe avant l'aperçu. Une seule
+// condition pour le volet, son bouton et l'extraction (rien n'est extrait pour
+// un volet caché) ; le choix Alt+P est gardé pour une fenêtre plus large.
+const wideQuery = window.matchMedia("(min-width: 801px)");
+const wide = ref(wideQuery.matches);
+wideQuery.addEventListener("change", (e) => (wide.value = e.matches));
+const paneShown = computed(() => showPreview.value && wide.value);
 watch([options, showPreview], () => {
   try {
     localStorage.setItem(STORE, JSON.stringify({ options, preview: showPreview.value }));
@@ -600,11 +607,11 @@ let previewSeq = 0;
 let previewTimer: number | undefined;
 
 watch(
-  [() => current.value?.path, showPreview],
+  [() => current.value?.path, paneShown],
   () => {
     window.clearTimeout(previewTimer);
     const entry = current.value;
-    if (!entry || !showPreview.value || !entry.valid) return;
+    if (!entry || !paneShown.value || !entry.valid) return;
     const mine = ++previewSeq;
     // Défilement rapide au clavier : on n'extrait que là où l'on s'arrête.
     previewTimer = window.setTimeout(async () => {
@@ -1002,7 +1009,7 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
         @cancel-rename="renaming = null"
       />
 
-      <PreviewPane v-if="showPreview && !searching" :entry="current" :preview="preview" :count="entries.length" />
+      <PreviewPane v-if="paneShown && !searching" :entry="current" :preview="preview" :count="entries.length" />
     </div>
 
     <TransferPanel :transfers="transfers" @cancel="(id) => explorer.cancelTransfer(id)" @dismiss="dismissTransfer" />
@@ -1031,6 +1038,7 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
           </svg>
         </button>
         <button
+          v-if="wide"
           class="toggle"
           :class="{ on: showPreview }"
           title="Volet d'aperçu (Alt+P)"

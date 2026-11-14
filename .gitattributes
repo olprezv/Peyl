@@ -7,3 +7,4 @@ tests/fixtures/** -text
 *.png binary
 *.jpg binary
 *.ico binary
+tools/apercu-ui/*.sh text eol=lf

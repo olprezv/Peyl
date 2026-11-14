@@ -20,8 +20,9 @@ choix viennent de ce monde-là, pas d'un gabarit :
 - **Deux matières.** En clair, le **cahier** : papier blanc, volet de gauche en papier
   calque (gris légèrement vert), encre du **stylo à bille bleu** pour la sélection et le
   focus. En sombre, l'**ardoise** : un vert-noir, du texte couleur craie, un bleu de craie
-  pour l'accent. Le rendu de départ montrait que ton Windows est en thème sombre : l'ardoise
-  a été soignée autant que le cahier.
+  pour l'accent. Le premier rendu hors écran est sorti en sombre, ce qui laisse penser que
+  ton Windows est en thème sombre (à confirmer) : l'ardoise a donc été soignée autant que
+  le cahier.
 - **Une seule audace : le cartouche.** Le volet d'aperçu commence par une fiche dessinée
   comme le **bloc-titre d'un plan** (cadre extérieur appuyé, filets intérieurs fins, petites
   légendes et valeurs en DIN) : nom, type, taille, date, longueur, et l'état de la recherche
@@ -100,7 +101,11 @@ Les colonnes s'adaptent à la **largeur de la liste elle-même** (requêtes de c
 lui prennent de la place. Sous 640 px de liste, la colonne « Type » disparaît, et sous
 420 px, la date aussi. L'en-tête suit (avant, l'en-tête gardait ses quatre colonnes et
 « Taille » débordait sur l'aperçu). Dates et tailles sont en Bahnschrift à chiffres
-tabulaires. La sélection est un fond bleu, et le curseur du clavier un cadre fin : on
+tabulaires. L'en-tête et la liste réservent la même gouttière de barre de défilement
+(`scrollbar-gutter: stable`) : les en-têtes restent au-dessus de leurs colonnes, qu'un
+dossier soit long ou court. La marge de 4 px en haut de la liste est comptée par
+`reveal()` (constante `PAD`) : au clavier, la ligne du curseur reste entière, même tout en
+bas. La sélection est un fond bleu, et le curseur du clavier un cadre fin : on
 distingue « sélectionné » de « là où est le clavier ». Les éléments coupés (Ctrl+X) sont
 pâlis et en italique.
 
@@ -113,8 +118,9 @@ lecteur montre une **jauge d'occupation** (rouge au-delà de 90 %) et « 38,2 Go
 
 **Aperçu.** Le cartouche, puis le début du contenu posé comme une page. Sans sélection,
 le nombre d'éléments en grand, en DIN. Quand la fenêtre fait moins de 800 px de large,
-l'aperçu se cache pour laisser la place à la liste ; Alt+P garde ton choix pour quand la
-fenêtre s'agrandit.
+l'aperçu se cache pour laisser la place à la liste, son bouton disparaît de la barre
+d'état, et plus rien n'est extrait pour lui (une seule condition, `paneShown`, lue avec
+`matchMedia`). Ton choix Alt+P est gardé pour quand la fenêtre s'agrandit.
 
 **Recherche dans l'explorateur.** Deux sections, « Par le nom » et « Dans le contenu »,
 séparées par un filet. Les icônes de Windows remplacent les pastilles d'extension, qui
@@ -153,16 +159,23 @@ Je ne fais pas de captures de ton écran. Pour voir l'interface quand même, j'a
 - `rendre.sh` copie `ui/dist`, ajoute la CSP de l'application (une violation se verrait
   donc aussi ici), et fait dessiner la page par **Chrome headless** dans un PNG
   (`target/apercu-ui/`). Aucune fenêtre ne s'ouvre, et Chrome utilise un profil à part.
-- Des scènes rejouent les états : sélection multiple, menu contextuel, renommage,
-  Corbeille, recherche, transferts (dont un échec), dossier vide, aucun dossier indexé,
-  fichier illisible, réglages, fenêtre de recherche.
-- Les rendus ont été faits en 640 × 400 (la taille minimale), 900 × 560, 1 000 × 640 et
-  1 120 × 720, aux échelles 100 % et 150 %, en clair et en sombre.
+- Des scènes rejouent les états, et chacune a été regardée : sélection multiple, menu
+  contextuel, renommage, Corbeille, recherche, transferts (dont un échec), élément coupé,
+  dossier vide, dossier sélectionné, fichier illisible, liste de 300 fichiers avec barre de
+  défilement (touche Fin), et les phases de l'index (à jour, indexation, lecture seule,
+  erreur, aucun dossier). Côté fenêtre de recherche : requête vide, résultats, aucun
+  dossier indexé, réglages.
+- Les rendus ont été faits en 640 × 400 (la taille minimale), 780 × 500, 900 × 560,
+  1 000 × 640 et 1 120 × 720, aux échelles 100 % et 150 %, en clair et en sombre (pas
+  chaque scène dans chaque combinaison).
 
 Ces rendus ont fait corriger, avant le commit : l'en-tête de colonnes qui ne suivait pas
 le masquage de « Type », le fil d'Ariane écrasé, un fondu qui effaçait aussi le cadre de
-l'adresse, le chevron mal placé du lecteur, un raccourci coupé sur deux lignes, et un
-aperçu trop large dans une petite fenêtre.
+l'adresse, le chevron mal placé du lecteur, un raccourci coupé sur deux lignes, un
+aperçu trop large dans une petite fenêtre. Deux autres défauts ont été repérés en relisant
+le code (les premiers rendus cachaient les barres de défilement), puis corrigés et vérifiés
+sur la liste de 300 fichiers : les en-têtes qu'une barre de défilement aurait décalés, et
+la dernière ligne rognée de 4 px au clavier.
 
 **Limites, à dire franchement :**
 
