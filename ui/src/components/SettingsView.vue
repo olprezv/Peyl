@@ -127,6 +127,9 @@ function onKey(e: KeyboardEvent) {
           L'explorateur montre l'aperçu de chaque fichier (première page d'un PDF, photo, diapositive…), demandé à
           Windows. Sans, les icônes seulement.
         </p>
+      </div>
+
+      <div class="field">
         <label class="check">
           <input v-model="draft.previews.full" type="checkbox" />
           Aperçu en grand (touche Espace)

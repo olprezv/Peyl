@@ -3,45 +3,52 @@
 // groupées par lots, et chaque lot porte la « génération » courante : en
 // changeant de dossier, `nextGeneration()` périme ce qui attend encore côté
 // Rust (le thread des vignettes saute ces demandes sans lire le disque).
+//
+// La clé d'une vignette contient la date de modification du fichier : un
+// fichier modifié refait la sienne. Le cache est borné en octets (une photo
+// donne une vignette d'environ 100 Ko, une page de cours quelques Ko).
 import { reactive } from "vue";
 import { media, type ThumbView } from "../api";
 
-/** Les vignettes reçues, par `taille|chemin`. */
+/** Les vignettes reçues, par `taille|date|chemin`. */
 export const thumbs = reactive(new Map<string, ThumbView>());
 
-/** Au-delà, les plus anciennes sont oubliées (le cache Rust les garde). */
-const LIMIT = 1500;
+/** Budget du cache de l'interface (texte `data:`), environ 48 Mo. */
+const BUDGET = 48 << 20;
 const BATCH = 6;
 
-let generation = 1;
+// La génération ne repart jamais en arrière : la fenêtre de l'explorateur
+// peut être fermée puis recréée, alors que le Rust garde la plus haute vue.
+let generation = Date.now();
+let bytes = 0;
 const asked = new Set<string>();
-const pending = new Map<number, Set<string>>();
+/** Les demandes en attente, dans l'ordre d'arrivée (servies de la plus récente
+ * à la plus ancienne : les tuiles visibles en dernier passent d'abord). */
+let pending: Array<{ key: string; path: string; size: number }> = [];
 let scheduled = false;
 
-export const keyOf = (path: string, size: number) => `${size}|${path}`;
+export const keyOf = (path: string, size: number, stamp = 0) => `${size}|${stamp}|${path}`;
 
-export function thumbOf(path: string, size: number): ThumbView | undefined {
-  return thumbs.get(keyOf(path, size));
+export function thumbOf(path: string, size: number, stamp = 0): ThumbView | undefined {
+  return thumbs.get(keyOf(path, size, stamp));
 }
 
 /** Le dossier affiché a changé : les demandes en file sont périmées. */
 export function nextGeneration() {
   generation += 1;
-  // Les demandes non servies pourront être refaites.
-  for (const [size, paths] of pending) for (const p of paths) asked.delete(keyOf(p, size));
-  pending.clear();
+  for (const p of pending) asked.delete(p.key);
+  pending = [];
 }
 
-/** Demande les vignettes de ces chemins (sans attendre) ; `thumbs` se remplit. */
-export function want(paths: Iterable<string>, size: number) {
+/** Demande les vignettes de ces fichiers (sans attendre) ; `thumbs` se remplit.
+ * `stamp` : la date de modification (0 si inconnue). */
+export function want(items: Iterable<{ path: string; stamp?: number }>, size: number) {
   let added = false;
-  for (const path of paths) {
-    const key = keyOf(path, size);
+  for (const { path, stamp = 0 } of items) {
+    const key = keyOf(path, size, stamp);
     if (asked.has(key)) continue;
     asked.add(key);
-    let set = pending.get(size);
-    if (!set) pending.set(size, (set = new Set()));
-    set.add(path);
+    pending.push({ key, path, size });
     added = true;
   }
   if (!added || scheduled) return;
@@ -49,57 +56,47 @@ export function want(paths: Iterable<string>, size: number) {
   queueMicrotask(() => void drain());
 }
 
+function store(key: string, view: ThumbView) {
+  const cost = (view.image?.length ?? 0) + 64;
+  while (bytes + cost > BUDGET && thumbs.size) {
+    const oldest = thumbs.keys().next().value as string;
+    bytes -= (thumbs.get(oldest)?.image?.length ?? 0) + 64;
+    thumbs.delete(oldest);
+    asked.delete(oldest);
+  }
+  thumbs.set(key, view);
+  bytes += cost;
+}
+
 async function drain() {
   scheduled = false;
-  const mine = generation;
-  const work = [...pending].flatMap(([size, set]) => [...set].map((path) => ({ size, path })));
-  pending.clear();
-  for (let i = 0; i < work.length; i += BATCH) {
-    const slice = work.slice(i, i + BATCH);
-    const bySize = new Map<number, string[]>();
-    for (const w of slice) bySize.set(w.size, [...(bySize.get(w.size) ?? []), w.path]);
-    for (const [size, paths] of bySize) {
-      let views: ThumbView[] = [];
-      try {
-        views = await media.thumbnails(mine, paths, size);
-      } catch {
-        paths.forEach((p) => asked.delete(keyOf(p, size)));
-        continue;
-      }
-      for (const v of views) {
-        const key = keyOf(v.path, size);
-        if (v.skipped) asked.delete(key);
-        else {
-          if (thumbs.size >= LIMIT) {
-            const oldest = thumbs.keys().next().value;
-            if (oldest !== undefined) {
-              thumbs.delete(oldest);
-              asked.delete(oldest);
-            }
-          }
-          thumbs.set(key, v);
-        }
-      }
+  while (pending.length) {
+    const mine = generation;
+    // Les plus récentes d'abord, groupées par taille.
+    const size = pending[pending.length - 1].size;
+    const batch: typeof pending = [];
+    for (let i = pending.length - 1; i >= 0 && batch.length < BATCH; i--) {
+      if (pending[i].size === size) batch.push(...pending.splice(i, 1));
     }
-    // Un autre dossier entre-temps : le reste de ce lot est abandonné.
-    if (mine !== generation) {
-      for (const w of work.slice(i + BATCH)) asked.delete(keyOf(w.path, w.size));
-      return;
+    let views: ThumbView[] = [];
+    try {
+      views = await media.thumbnails(mine, batch.map((b) => b.path), size);
+    } catch {
+      batch.forEach((b) => asked.delete(b.key));
+      continue;
     }
+    views.forEach((v, i) => {
+      const key = batch[i].key;
+      if (v.skipped) asked.delete(key);
+      else store(key, v);
+    });
   }
 }
 
-/** Oublie tout (réglage « vignettes » coupé, fichiers modifiés). */
-export function forget(path?: string) {
-  if (path === undefined) {
-    thumbs.clear();
-    asked.clear();
-    return;
-  }
-  for (const key of [...thumbs.keys()]) {
-    if (key.endsWith(`|${path}`)) {
-      thumbs.delete(key);
-      asked.delete(key);
-    }
-  }
+/** Oublie tout (réglage « vignettes » coupé). */
+export function forget() {
+  thumbs.clear();
+  asked.clear();
+  pending = [];
+  bytes = 0;
 }

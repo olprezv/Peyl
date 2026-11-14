@@ -747,7 +747,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   const target = e.target as HTMLElement | null;
-  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+  if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
   const ctrl = e.ctrlKey;
   const k = e.key;
   // Pendant une recherche, le clavier agit sur les résultats, jamais sur des

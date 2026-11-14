@@ -1167,6 +1167,21 @@ const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 
+fn is_cloud(attributes: u32) -> bool {
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+/// Vrai si `path` est un fichier « dans le nuage » (OneDrive…) dont le contenu
+/// n'est pas sur le disque : le lire le téléchargerait.
+pub fn cloud_placeholder(path: &Path) -> bool {
+    let wide = wide_nul(path.as_os_str());
+    // SAFETY: `wide` est terminé par un zéro et vit pendant l'appel.
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    attributes != INVALID_FILE_ATTRIBUTES && is_cloud(attributes)
+}
+
 /// Plus grande vignette acceptée (côté, en pixels).
 pub const MAX_THUMBNAIL: u32 = 1024;
 
@@ -1230,9 +1245,9 @@ pub fn shell_thumbnail(path: &Path, size: u32) -> Option<Thumbnail> {
     if attributes == INVALID_FILE_ATTRIBUTES {
         return None;
     }
-    let cloud = attributes
-        & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-        != 0;
+    // Un fichier dans le nuage, ou un dossier (sa vignette lirait ses
+    // fichiers) : l'icône seulement.
+    let cloud = is_cloud(attributes) || attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     let mut raw: *mut c_void = null_mut();
     // SAFETY: `wide` est terminé par un zéro ; contexte de liaison nul
     // (permis) ; `raw` reçoit une interface du type demandé, ou rien.

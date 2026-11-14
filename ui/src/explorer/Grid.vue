@@ -88,12 +88,16 @@ watch(
   [visible, () => props.thumbnails, () => props.tiles],
   ([tiles]) => {
     wantIcons(tiles.map((t) => t.entry.icon));
-    if (props.thumbnails) wantThumbs(tiles.filter((t) => t.entry.valid).map((t) => t.entry.path), dims.value.request);
+    if (props.thumbnails) wantThumbs(
+        tiles.filter((t) => t.entry.valid).map((t) => ({ path: t.entry.path, stamp: t.entry.modified })),
+        dims.value.request,
+      );
   },
   { immediate: true },
 );
 
-const thumb = (entry: EntryView) => (props.thumbnails ? thumbOf(entry.path, dims.value.request) : undefined);
+const thumb = (entry: EntryView) =>
+  props.thumbnails ? thumbOf(entry.path, dims.value.request, entry.modified) : undefined;
 
 /** Garde la tuile du curseur visible (clavier). */
 function reveal(index: number) {

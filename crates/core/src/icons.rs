@@ -181,8 +181,12 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<FileThumbnail> {
     let path = shell_path(path)?;
     // Un PDF : sa première page, dessinée par le moteur PDF de Windows
     // (Windows n'a pas de module de vignettes PDF par défaut).
+    // (Jamais pour un fichier dans le nuage : le lire le téléchargerait.)
     let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if is_pdf && let Some(page) = pdf_page(&path, 0, size) {
+    if is_pdf
+        && !crate::watch::win32::cloud_placeholder(&path)
+        && let Some(page) = pdf_page(&path, 0, size)
+    {
         return Some(FileThumbnail {
             png: page.png,
             width: page.width,
@@ -214,6 +218,9 @@ pub struct PdfPage {
 #[cfg(windows)]
 pub fn pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfPage> {
     let path = shell_path(path)?;
+    if crate::watch::win32::cloud_placeholder(&path) {
+        return None;
+    }
     let render = crate::watch::win32::pdf_page(&path, page, size)?;
     let (width, height) = png_size(&render.png)?;
     Some(PdfPage {

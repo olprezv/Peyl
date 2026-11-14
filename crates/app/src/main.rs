@@ -186,13 +186,13 @@ fn save_settings(
 
 /// Boîte de dialogue « choisir un dossier ».
 #[tauri::command(async)]
-fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> Option<String> {
+fn pick_folder(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Option<String> {
     state.dialog_open.store(true, Ordering::SeqCst);
-    let picked = app.dialog().file().blocking_pick_folder();
+    // Jalon 14 : la boîte appartient à la fenêtre qui l'a demandée (les
+    // réglages, ou l'accueil de l'explorateur), qui reprend ensuite le focus.
+    let picked = app.dialog().file().set_parent(&window).blocking_pick_folder();
     state.dialog_open.store(false, Ordering::SeqCst);
-    if let Some(window) = main_window(&app) {
-        let _ = window.set_focus();
-    }
+    let _ = window.set_focus();
     picked
         .and_then(|p| p.into_path().ok())
         .map(|p| p.display().to_string())

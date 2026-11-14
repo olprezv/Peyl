@@ -418,7 +418,7 @@ defineExpose({ reveal, toTop });
 
 /* Le curseur du clavier : un cadre fin, distinct de la sélection. */
 .row.cur {
-  box-shadow: inset 0 0 0 1px var(--sel-rule);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--subject) 60%, transparent);
 }
 
 .row.dim {

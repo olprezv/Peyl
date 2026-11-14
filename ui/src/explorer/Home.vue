@@ -46,8 +46,8 @@ watch(
   () => [props.view, props.thumbnails, cards.size] as const,
   () => {
     if (!props.view) return;
-    wantThumbs([...props.view.places.filter((p) => p.exists).map((p) => p.path)], ICON);
-    if (props.thumbnails) wantThumbs([...cards.values()].flatMap((c) => c.recent.map((r) => r.path)), THUMB);
+    wantThumbs(props.view.places.filter((p) => p.exists).map((p) => ({ path: p.path })), ICON);
+    if (props.thumbnails) wantThumbs([...cards.values()].flatMap((c) => c.recent.map((r) => ({ path: r.path, stamp: r.modified }))), THUMB);
   },
   { immediate: true },
 );
@@ -205,7 +205,8 @@ function used(free: number | null, total: number | null): number | null {
       <h2 id="pc-title">Ce PC</h2>
       <div class="places">
         <div v-for="(p, i) in view.places" :key="p.path" class="place-wrap">
-          <button
+          <component
+            :is="editing ? 'div' : 'button'"
             class="place"
             :class="{ missing: !p.exists, target: target === p.path }"
             :title="p.path"
@@ -227,7 +228,7 @@ function used(free: number | null, total: number | null): number | null {
               @blur="relabel('places', i, ($event.target as HTMLInputElement).value)"
             />
             <span v-else class="place-name">{{ p.name }}</span>
-          </button>
+          </component>
           <div v-if="editing" class="tools">
             <button :disabled="i === 0" aria-label="Déplacer vers la gauche" @click="shift('places', i, -1)">
               <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg>
@@ -315,7 +316,7 @@ function used(free: number | null, total: number | null): number | null {
             </div>
             <div class="strip">
               <template v-for="r in cards.get(c.path)?.recent ?? []" :key="r.path">
-                <img v-if="thumbOf(r.path, THUMB)?.image" class="mini" :class="{ icon: !thumbOf(r.path, THUMB)!.real }" :src="thumbOf(r.path, THUMB)!.image!" :alt="r.name" :title="r.name" />
+                <img v-if="thumbOf(r.path, THUMB, r.modified)?.image" class="mini" :class="{ icon: !thumbOf(r.path, THUMB, r.modified)!.real }" :src="thumbOf(r.path, THUMB, r.modified)!.image!" :alt="r.name" :title="r.name" />
                 <span v-else class="mini blank" :title="r.name">{{ r.ext.slice(0, 4) }}</span>
               </template>
             </div>

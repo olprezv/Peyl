@@ -77,7 +77,7 @@ async function load() {
     void showPage(0);
     return;
   }
-  wantThumbs([props.entry.path], BIG);
+  wantThumbs([{ path: props.entry.path, stamp: props.entry.modified }], BIG);
   const mine = ++previewSeq;
   const p = await explorer.preview(mine, props.entry.path);
   if (mine === previewSeq) preview.value = p;
@@ -85,7 +85,7 @@ async function load() {
 
 watch(() => props.entry.path, load, { immediate: true });
 
-const big = computed(() => thumbOf(props.entry.path, BIG));
+const big = computed(() => thumbOf(props.entry.path, BIG, props.entry.modified));
 const typeName = computed(() =>
   props.entry.dir ? kind(props.entry) : (icons.get(props.entry.icon)?.typeName ?? kind(props.entry)),
 );
@@ -131,10 +131,18 @@ onMounted(() => {
 });
 onUnmounted(() => window.removeEventListener("keydown", onKey, true));
 
+// Molette : une page par cran, mais un pavé tactile envoie des dizaines
+// d'événements par geste : on cumule, et au plus une page toutes les 250 ms.
+let wheelSum = 0;
+let wheelAt = 0;
 function onWheel(e: WheelEvent) {
   if (!isPdf.value) return;
-  if (Math.abs(e.deltaY) < 30) return;
-  go(e.deltaY > 0 ? 1 : -1);
+  wheelSum += e.deltaY;
+  const now = Date.now();
+  if (Math.abs(wheelSum) < 60 || now - wheelAt < 250) return;
+  go(wheelSum > 0 ? 1 : -1);
+  wheelSum = 0;
+  wheelAt = now;
 }
 </script>
 
@@ -174,7 +182,7 @@ function onWheel(e: WheelEvent) {
         </nav>
         <div class="stage">
           <img v-if="pageView?.image" class="page" :src="pageView.image" :alt="`Page ${page + 1}`" />
-          <p v-else-if="!pageLoading" class="note">Ce PDF ne peut pas être affiché (protégé par un mot de passe ou abîmé).</p>
+          <p v-else-if="!pageLoading" class="note">Ce PDF ne peut pas être affiché (resté dans le nuage, protégé par un mot de passe, ou abîmé).</p>
           <div v-if="pageCount > 1" class="pager">
             <button :disabled="page === 0" aria-label="Page précédente" @click="go(-1)">
               <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg>
