@@ -1,0 +1,890 @@
+<script setup lang="ts">
+// L'accueil (jalon 14) : l'accès direct (dossiers principaux, lecteurs), puis
+// les dossiers de cours en cartes, et les fichiers modifiés récemment.
+// Tout est éditable (« Modifier l'accueil ») : ajouter, retirer, déplacer,
+// renommer l'étiquette, choisir la couleur. Retirer un dossier de l'accueil
+// ne touche jamais au disque ; renommer l'étiquette ne renomme pas le dossier.
+import { computed, reactive, ref, watch } from "vue";
+import { api, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
+import * as dnd from "./dnd";
+import { date, size } from "./format";
+import { thumbOf, want as wantThumbs } from "./thumbs";
+
+const props = defineProps<{ view: HomeView | null; thumbnails: boolean }>();
+const emit = defineEmits<{
+  go: [path: string];
+  reveal: [path: string];
+  openTab: [path: string];
+  drop: [dest: string, e: DragEvent];
+  changed: [view: HomeView];
+  say: [text: string, error: boolean];
+}>();
+
+const THUMB = 96;
+const ICON = 64;
+
+// --- Cartes des dossiers de cours
+const cards = reactive(new Map<string, CardView>());
+
+watch(
+  () => props.view?.courses.map((c) => c.path).join("\n"),
+  async () => {
+    const courses = props.view?.courses ?? [];
+    for (const c of courses) {
+      if (cards.has(c.path) || !c.exists) continue;
+      try {
+        cards.set(c.path, await home.card(c.path, 4));
+      } catch {
+        // Carte sans détails.
+      }
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => [props.view, props.thumbnails, cards.size] as const,
+  () => {
+    if (!props.view) return;
+    wantThumbs([...props.view.places.filter((p) => p.exists).map((p) => p.path)], ICON);
+    if (props.thumbnails) wantThumbs([...cards.values()].flatMap((c) => c.recent.map((r) => r.path)), THUMB);
+  },
+  { immediate: true },
+);
+
+const recent = computed(() => {
+  const all: Array<RecentView & { color: string; course: string }> = [];
+  for (const c of props.view?.courses ?? []) {
+    for (const r of cards.get(c.path)?.recent ?? []) all.push({ ...r, color: c.color, course: c.name });
+  }
+  return all.sort((a, b) => b.modified - a.modified).slice(0, 8);
+});
+
+function count(card: CardView | undefined): string {
+  if (!card) return "";
+  if (card.error) return "illisible";
+  const n = card.files.toLocaleString("fr-FR");
+  return `${card.truncated ? "plus de " : ""}${n} fichier${card.files > 1 ? "s" : ""}`;
+}
+
+// --- Édition
+const editing = ref(false);
+const confirmReset = ref(false);
+const palette = ref<string | null>(null);
+
+async function save(next: HomeView) {
+  try {
+    const saved = await home.save(homeConfig(next));
+    emit("changed", saved);
+  } catch (e) {
+    emit("say", `accueil non enregistré : ${String(e)}`, true);
+  }
+}
+
+function copy(): HomeView | null {
+  return props.view ? (JSON.parse(JSON.stringify(props.view)) as HomeView) : null;
+}
+
+function remove(section: "places" | "courses", i: number) {
+  const next = copy();
+  if (!next) return;
+  next[section].splice(i, 1);
+  void save(next);
+}
+
+function shift(section: "places" | "courses", i: number, delta: number) {
+  const next = copy();
+  if (!next) return;
+  const j = i + delta;
+  if (j < 0 || j >= next[section].length) return;
+  [next[section][i], next[section][j]] = [next[section][j], next[section][i]];
+  void save(next);
+}
+
+function relabel(section: "places" | "courses", i: number, value: string) {
+  const next = copy();
+  if (!next) return;
+  const item = next[section][i];
+  const label = value.trim();
+  const folderName = item.path.split(/[\\/]/).filter(Boolean).pop() ?? item.path;
+  const wanted = label && label !== folderName ? label : null;
+  if (wanted === item.label) return;
+  item.label = wanted;
+  void save(next);
+}
+
+function recolor(i: number, color: string | null) {
+  const next = copy();
+  palette.value = null;
+  if (!next) return;
+  const item = next.courses[i];
+  item.customColor = color !== null;
+  if (color) item.color = color;
+  void save(next);
+}
+
+function retitle(value: string) {
+  const next = copy();
+  if (!next || value.trim() === next.coursesTitle) return;
+  next.coursesTitle = value.trim() || "Mes cours";
+  void save(next);
+}
+
+async function add(section: "places" | "courses") {
+  const folder = await api.pickFolder();
+  if (!folder) return;
+  const next = copy();
+  if (!next) return;
+  if (next[section].some((i) => i.path.toLowerCase() === folder.toLowerCase())) {
+    emit("say", "ce dossier est déjà sur l'accueil", false);
+    return;
+  }
+  next[section].push({ path: folder, name: "", label: null, color: "", customColor: false, exists: true });
+  void save(next);
+}
+
+async function reset() {
+  confirmReset.value = false;
+  try {
+    emit("changed", await home.reset());
+    cards.clear();
+  } catch (e) {
+    emit("say", String(e), true);
+  }
+}
+
+function onKeyLabel(e: KeyboardEvent) {
+  e.stopPropagation();
+  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+}
+
+// --- Dépôt de fichiers sur une carte (copie / déplacement)
+const target = ref<string | null>(null);
+
+function onOver(e: DragEvent, item: HomeItemView) {
+  if (editing.value || !item.exists) return;
+  if (dnd.over(e, item.path)) target.value = item.path;
+}
+
+function onDrop(e: DragEvent, item: HomeItemView) {
+  target.value = null;
+  if (editing.value || !dnd.ours(e)) return;
+  e.preventDefault();
+  emit("drop", item.path, e);
+}
+
+function open(item: HomeItemView, e?: MouseEvent) {
+  if (editing.value) return;
+  if (!item.exists) return emit("say", `« ${item.path} » est introuvable`, true);
+  if (e?.button === 1) emit("openTab", item.path);
+  else emit("go", item.path);
+}
+
+function used(free: number | null, total: number | null): number | null {
+  return total && free != null ? Math.min(1, Math.max(0, 1 - free / total)) : null;
+}
+</script>
+
+<template>
+  <div v-if="view" class="home" :class="{ editing }">
+    <div class="bar">
+      <span class="spacer"></span>
+      <template v-if="editing">
+        <button v-if="view.customized && !confirmReset" class="link" @click="confirmReset = true">Rétablir l'accueil d'origine</button>
+        <span v-if="confirmReset" class="confirm">
+          Tes changements de l'accueil seront perdus (aucun fichier n'est touché).
+          <button class="link danger" @click="reset">Rétablir</button>
+          <button class="link" @click="confirmReset = false">Annuler</button>
+        </span>
+        <button class="primary" @click="(editing = false), (confirmReset = false), (palette = null)">Terminer</button>
+      </template>
+      <button v-else class="secondary" @click="editing = true">Modifier l'accueil</button>
+    </div>
+
+    <section class="pc" aria-labelledby="pc-title">
+      <h2 id="pc-title">Ce PC</h2>
+      <div class="places">
+        <div v-for="(p, i) in view.places" :key="p.path" class="place-wrap">
+          <button
+            class="place"
+            :class="{ missing: !p.exists, target: target === p.path }"
+            :title="p.path"
+            @click="open(p)"
+            @auxclick.prevent="open(p, $event)"
+            @dragover="onOver($event, p)"
+            @dragleave="target = null"
+            @drop="onDrop($event, p)"
+          >
+            <img v-if="thumbOf(p.path, ICON)?.image" class="place-icon" :src="thumbOf(p.path, ICON)!.image!" alt="" />
+            <span v-else class="place-icon fallback" aria-hidden="true"></span>
+            <input
+              v-if="editing"
+              class="label-edit"
+              :value="p.name"
+              :aria-label="`Étiquette de ${p.path}`"
+              @click.stop
+              @keydown="onKeyLabel"
+              @blur="relabel('places', i, ($event.target as HTMLInputElement).value)"
+            />
+            <span v-else class="place-name">{{ p.name }}</span>
+          </button>
+          <div v-if="editing" class="tools">
+            <button :disabled="i === 0" aria-label="Déplacer vers la gauche" @click="shift('places', i, -1)">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg>
+            </button>
+            <button :disabled="i === view.places.length - 1" aria-label="Déplacer vers la droite" @click="shift('places', i, 1)">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
+            </button>
+            <button class="remove" :aria-label="`Retirer ${p.name} de l'accueil`" title="Retirer de l'accueil" @click="remove('places', i)">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" /></svg>
+            </button>
+          </div>
+        </div>
+        <button v-if="editing" class="add" @click="add('places')">Ajouter un dossier…</button>
+      </div>
+      <div class="drives">
+        <button
+          v-for="d in view.drives"
+          :key="d.path"
+          class="drive"
+          :title="d.path"
+          @click="emit('go', d.path)"
+          @auxclick.prevent="$event.button === 1 && emit('openTab', d.path)"
+        >
+          <svg class="disk" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="7" width="18" height="10" rx="2" />
+            <path d="M7 13h5" />
+            <circle cx="17" cy="13" r="0.8" />
+          </svg>
+          <span class="drive-body">
+            <span class="drive-name">{{ d.name }}</span>
+            <span v-if="used(d.free, d.total) != null" class="gauge" :class="{ full: used(d.free, d.total)! > 0.9 }">
+              <span :style="{ width: `${used(d.free, d.total)! * 100}%` }"></span>
+            </span>
+            <span v-if="d.free != null" class="drive-free">{{ size(d.free) }} libres sur {{ size(d.total ?? 0) }}</span>
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <div class="lower">
+      <section class="courses" aria-labelledby="courses-title">
+        <div class="courses-head">
+          <input
+            v-if="editing"
+            id="courses-title"
+            class="title-edit"
+            :value="view.coursesTitle"
+            aria-label="Titre de la section"
+            @keydown="onKeyLabel"
+            @blur="retitle(($event.target as HTMLInputElement).value)"
+          />
+          <h2 v-else id="courses-title">{{ view.coursesTitle }}</h2>
+          <span class="hint">{{ view.courses.length }} dossier{{ view.courses.length > 1 ? "s" : "" }}</span>
+        </div>
+        <p v-if="!view.courses.length && !editing" class="empty">
+          Aucun dossier ici. « Modifier l'accueil », puis « Ajouter un dossier », ou clic droit sur un dossier :
+          « Épingler à l'accueil ».
+        </p>
+        <div class="cards">
+          <div
+            v-for="(c, i) in view.courses"
+            :key="c.path"
+            class="card"
+            :class="{ missing: !c.exists, target: target === c.path }"
+            :style="{ '--card': c.color }"
+            :title="c.path"
+            @click="open(c)"
+            @auxclick.prevent="open(c, $event)"
+            @dragover="onOver($event, c)"
+            @dragleave="target = null"
+            @drop="onDrop($event, c)"
+          >
+            <div class="card-head">
+              <input
+                v-if="editing"
+                class="label-edit"
+                :value="c.name"
+                :aria-label="`Étiquette de ${c.path}`"
+                @click.stop
+                @keydown="onKeyLabel"
+                @blur="relabel('courses', i, ($event.target as HTMLInputElement).value)"
+              />
+              <button v-else class="card-name" @click.stop="open(c)">{{ c.name }}</button>
+              <span class="count">{{ c.exists ? count(cards.get(c.path)) : "introuvable" }}</span>
+            </div>
+            <div class="strip">
+              <template v-for="r in cards.get(c.path)?.recent ?? []" :key="r.path">
+                <img v-if="thumbOf(r.path, THUMB)?.image" class="mini" :class="{ icon: !thumbOf(r.path, THUMB)!.real }" :src="thumbOf(r.path, THUMB)!.image!" :alt="r.name" :title="r.name" />
+                <span v-else class="mini blank" :title="r.name">{{ r.ext.slice(0, 4) }}</span>
+              </template>
+            </div>
+            <p class="last">
+              <template v-if="cards.get(c.path)?.recent[0]">
+                {{ date(cards.get(c.path)!.recent[0].modified) }} : {{ cards.get(c.path)!.recent[0].name }}
+              </template>
+            </p>
+            <div v-if="editing" class="tools" @click.stop>
+              <button :disabled="i === 0" aria-label="Déplacer avant" @click="shift('courses', i, -1)">
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" /></svg>
+              </button>
+              <button :disabled="i === view.courses.length - 1" aria-label="Déplacer après" @click="shift('courses', i, 1)">
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
+              </button>
+              <button class="swatch-button" :aria-label="`Couleur de ${c.name}`" :aria-expanded="palette === c.path" @click="palette = palette === c.path ? null : c.path">
+                <span class="swatch" :style="{ background: c.color }"></span>
+              </button>
+              <button class="remove" :aria-label="`Retirer ${c.name} de l'accueil`" title="Retirer de l'accueil" @click="remove('courses', i)">
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" /></svg>
+              </button>
+              <div v-if="palette === c.path" class="palette" role="menu" aria-label="Couleurs">
+                <button
+                  v-for="color in view.palette"
+                  :key="color"
+                  class="swatch"
+                  role="menuitemradio"
+                  :aria-checked="c.color === color"
+                  :aria-label="color"
+                  :style="{ background: color }"
+                  @click="recolor(i, color)"
+                ></button>
+                <button class="link auto" role="menuitemradio" :aria-checked="!c.customColor" @click="recolor(i, null)">Automatique</button>
+              </div>
+            </div>
+          </div>
+          <button v-if="editing" class="add card-add" @click="add('courses')">Ajouter un dossier…</button>
+        </div>
+      </section>
+
+      <aside v-if="recent.length" class="recent" aria-labelledby="recent-title">
+        <h2 id="recent-title">Modifiés récemment</h2>
+        <button v-for="r in recent" :key="r.path" class="recent-item" :title="r.path" @click="emit('reveal', r.path)">
+          <span class="bar-color" :style="{ background: r.color }"></span>
+          <span class="recent-body">
+            <span class="recent-name">{{ r.name }}</span>
+            <span class="recent-where">{{ r.course }}</span>
+          </span>
+          <span class="recent-when">{{ date(r.modified) }}</span>
+        </button>
+      </aside>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.home {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 4px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 40px;
+}
+
+h1 {
+  margin: 0;
+  font: 600 var(--t-title) / 1.2 var(--din);
+}
+
+h2 {
+  margin: 0;
+  font: 600 15px / 1.3 var(--din);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.link.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.confirm {
+  color: var(--text-2);
+}
+
+/* --- Ce PC */
+.pc {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+
+.places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.place-wrap {
+  flex: 1 1 150px;
+  max-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.place {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-field);
+  background: var(--chip);
+  text-align: left;
+  cursor: pointer;
+}
+
+.place:hover {
+  border-color: var(--rule-strong);
+}
+
+.place.target,
+.card.target {
+  box-shadow: 0 0 0 2px var(--subject);
+}
+
+.place.missing,
+.card.missing {
+  opacity: 0.55;
+}
+
+.place-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  object-fit: contain;
+}
+
+.place-icon.fallback {
+  border-radius: 4px;
+  background: var(--folder);
+}
+
+.place-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drives {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.drive {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-field);
+  background: var(--chip);
+  text-align: left;
+  cursor: pointer;
+}
+
+.drive:hover {
+  border-color: var(--rule-strong);
+}
+
+.disk {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.drive-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drive-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drive-free {
+  flex: none;
+  font: var(--t-small) / 1.3 var(--din);
+  color: var(--text-2);
+}
+
+.gauge {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--rule);
+  overflow: hidden;
+}
+
+.gauge > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--neutral);
+}
+
+.gauge.full > span {
+  background: var(--danger);
+}
+
+/* --- Dossiers de cours */
+.lower {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.courses {
+  flex: 999 1 520px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.courses-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.courses-head h2 {
+  font-size: 22px;
+}
+
+.hint {
+  color: var(--text-2);
+}
+
+.title-edit,
+.label-edit {
+  min-width: 0;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--field);
+  padding: 3px 7px;
+  user-select: text;
+}
+
+.title-edit {
+  font: 600 20px / 1.2 var(--din);
+  width: 280px;
+}
+
+.label-edit {
+  flex: 1;
+  font-weight: 600;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 12px 16px;
+  border-radius: var(--r-tile);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  box-shadow: inset 4px 0 0 var(--card);
+  cursor: pointer;
+}
+
+.card:hover {
+  border-color: var(--rule-strong);
+}
+
+.editing .card {
+  cursor: default;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.count {
+  flex: none;
+  font: var(--t-small) / 1.2 var(--din);
+  color: var(--text-2);
+}
+
+.strip {
+  display: flex;
+  gap: 6px;
+  height: 62px;
+}
+
+.mini {
+  width: 46px;
+  height: 60px;
+  flex: none;
+  object-fit: cover;
+  object-position: top;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+}
+
+.mini.icon {
+  object-fit: contain;
+  padding: 8px;
+  background: var(--thumb);
+}
+
+.mini.blank {
+  display: grid;
+  place-items: center;
+  font: 600 10px / 1 var(--din);
+  text-transform: uppercase;
+  color: var(--text-2);
+  background: var(--thumb);
+}
+
+.last {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--t-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 1.4em;
+}
+
+/* --- Outils d'édition */
+.tools {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.tools button {
+  width: 28px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tools button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tools button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.tools svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.tools .remove {
+  margin-left: auto;
+}
+
+.tools .remove:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  display: block;
+}
+
+.palette {
+  position: absolute;
+  left: 0;
+  top: 32px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 196px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--raise);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-menu);
+}
+
+.palette .swatch {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.palette .swatch[aria-checked="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.palette .auto {
+  width: auto;
+  height: auto;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+}
+
+.add {
+  min-height: 48px;
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--r-field);
+  background: transparent;
+  color: var(--text-2);
+  padding: 0 16px;
+  cursor: pointer;
+}
+
+.add:hover {
+  color: var(--text);
+  border-color: var(--text-2);
+}
+
+.card-add {
+  min-height: 140px;
+  border-radius: var(--r-tile);
+}
+
+/* --- Modifiés récemment */
+.recent {
+  flex: 1 1 260px;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recent h2 {
+  margin-bottom: 6px;
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--r-field);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-item:hover {
+  background: var(--hover);
+}
+
+.bar-color {
+  width: 4px;
+  height: 30px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.recent-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recent-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-where {
+  color: var(--text-2);
+  font-size: var(--t-small);
+}
+
+.recent-when {
+  flex: none;
+  font: var(--t-xs) / 1 var(--din);
+  color: var(--text-2);
+}
+</style>

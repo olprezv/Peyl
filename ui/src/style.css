@@ -1,47 +1,52 @@
-/* IndexFiles (jalon 13) : un explorateur de fichiers pour un étudiant ingénieur.
+/* IndexFiles (jalon 14) : l'ambiance « atelier », choisie sur maquettes.
 
-   Deux matières : le cahier (thème clair : papier blanc, encre de stylo bleu)
-   et l'ardoise (thème sombre : vert-noir, craie). Une seule audace, le
-   cartouche de l'aperçu (le bloc-titre d'un dessin technique) ; le surligneur
-   jaune ne sert qu'aux passages trouvés. Le reste se tait.
+   Un fond graphite (sombre) ou gris très clair, des panneaux posés dessus,
+   et une couleur par matière : celle du dossier de cours où l'on se trouve
+   teinte l'escalier, la sélection et le titre (`--subject`, posé par
+   l'explorateur). Hors d'un dossier de cours, un bleu neutre.
 
    Polices de Windows 11 seulement (aucune police web, CSP stricte) :
-   Segoe UI Variable pour les noms, Bahnschrift (un DIN) pour les nombres et la
-   structure, Sitka pour lire un extrait, Cascadia pour le code. */
+   Segoe UI Variable pour les noms, Bahnschrift (un DIN) pour les titres, les
+   nombres et les légendes, Sitka pour lire un extrait, Cascadia pour le code. */
 
 :root {
   /* Surfaces */
-  --surface: #ffffff; /* la liste, l'aperçu */
-  --rail: #f0f2ef; /* volet de gauche, onglets, barre d'état : du papier calque */
+  --rail: #f3f4f6; /* le fond de la fenêtre */
+  --surface: #ffffff; /* les panneaux */
+  --deep: #eef0f3; /* le fond de la grille de vignettes */
   --raise: #ffffff; /* menus, boîtes de dialogue */
-  --field: #f6f7f5; /* champs de saisie */
+  --field: #ffffff; /* champs de saisie */
+  --chip: #f0f2f5; /* boutons pleins, vignettes vides */
+  --thumb: #e3e6eb; /* fond d'une vignette */
 
   /* Encre */
-  --text: #1a2226;
-  --text-2: #5b676d; /* la mine de crayon */
-  --rule: #dde2de;
-  --rule-strong: #c6cdc8;
+  --text: #171a21;
+  --text-2: #5c6370;
+  --rule: #dfe2e7;
+  --rule-strong: #c9ced6;
 
   /* États */
-  --hover: #ebeeea;
-  --sel: #dde5fb;
-  --sel-rule: #9db0ee;
-  --accent: #2342c2; /* le bleu du stylo à bille */
+  --hover: #e9ebef;
+  --neutral: #2f6db0; /* hors d'un dossier de cours */
+  --subject: var(--neutral);
+  --sel: color-mix(in srgb, var(--subject) 16%, transparent);
+  --sel-strong: color-mix(in srgb, var(--subject) 28%, transparent);
+  --accent: #2f6db0; /* boutons principaux, focus */
   --on-accent: #ffffff;
-  --hl: #ffe45c; /* le surligneur */
-  --hl-text: #1a2226;
-  --danger: #b3261e;
-  --folder: #d8a72b;
+  --hl: #ffe45c; /* le surligneur des passages trouvés */
+  --hl-text: #171a21;
+  --danger: #c4322a;
+  --folder: #e0a823;
 
-  /* Familles de fichiers (pastilles) */
-  --f-pdf: #b3261e;
-  --f-office: #2342c2;
+  /* Familles de fichiers (étiquettes d'extension) */
+  --f-pdf: #c4322a;
+  --f-office: #2b5cb8;
   --f-code: #23784a;
   --f-image: #7a3fa8;
 
-  --shadow-menu: 0 1px 2px rgb(20 30 25 / 0.08), 0 8px 24px rgb(20 30 25 / 0.14);
-  --shadow-dialog: 0 2px 6px rgb(20 30 25 / 0.1), 0 24px 56px rgb(20 30 25 / 0.22);
-  --scrim: rgb(20 26 24 / 0.32);
+  --shadow-menu: 0 1px 2px rgb(10 14 20 / 0.08), 0 10px 28px rgb(10 14 20 / 0.16);
+  --shadow-dialog: 0 2px 6px rgb(10 14 20 / 0.1), 0 24px 56px rgb(10 14 20 / 0.24);
+  --scrim: rgb(10 14 20 / 0.36);
 
   /* Polices */
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -50,53 +55,59 @@
   --read: "Sitka Text", Sitka, Cambria, Georgia, serif;
   --code: "Cascadia Mono", Consolas, monospace;
 
-  /* Échelle (rapport ~1,15 à 1,25) */
+  /* Échelle */
   --t-xs: 11px;
   --t-small: 12px;
   --t-body: 13px;
   --t-read: 15px;
-  --t-title: 18px;
+  --t-title: 20px;
   --t-query: 22px;
 
-  /* Rayons, selon la hiérarchie : petit pour une ligne, plus grand pour ce qui flotte */
-  --r-row: 4px;
-  --r-field: 6px;
-  --r-float: 8px;
-  --r-dialog: 12px;
+  /* Rayons, selon la hiérarchie */
+  --r-row: 6px;
+  --r-field: 10px;
+  --r-tile: 12px;
+  --r-panel: 14px;
+  --r-float: 12px;
+  --r-dialog: 14px;
 
   color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: #1a201e;
-    --rail: #141917;
-    --raise: #222a27;
-    --field: #121715;
+    --rail: #14161b;
+    --surface: #1c1f26;
+    --deep: #171a20;
+    --raise: #242933;
+    --field: #1f232b;
+    --chip: #232832;
+    --thumb: #2a2f39;
 
-    --text: #e6eae4;
-    --text-2: #9aa59f;
-    --rule: #2b3431;
-    --rule-strong: #3a4541;
+    --text: #eceef2;
+    --text-2: #a1a8b4;
+    --rule: #2c313b;
+    --rule-strong: #3a404c;
 
-    --hover: #232b28;
-    --sel: #243058;
-    --sel-rule: #4b63b8;
-    --accent: #93a9ff;
-    --on-accent: #10162b;
+    --hover: #262b35;
+    --neutral: #7fb6ff;
+    --sel: color-mix(in srgb, var(--subject) 20%, transparent);
+    --sel-strong: color-mix(in srgb, var(--subject) 34%, transparent);
+    --accent: #7fb6ff;
+    --on-accent: #0f1a2b;
     --hl: #f5d64a;
-    --hl-text: #1a2226;
+    --hl-text: #171a21;
     --danger: #f2877d;
-    --folder: #e2b444;
+    --folder: #e9b949;
 
     --f-pdf: #f2877d;
-    --f-office: #93a9ff;
+    --f-office: #8fb0ff;
     --f-code: #7fd3a1;
     --f-image: #cfa4f0;
 
-    --shadow-menu: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 28px rgb(0 0 0 / 0.45);
+    --shadow-menu: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.45);
     --shadow-dialog: 0 2px 6px rgb(0 0 0 / 0.3), 0 24px 56px rgb(0 0 0 / 0.55);
-    --scrim: rgb(0 0 0 / 0.45);
+    --scrim: rgb(0 0 0 / 0.5);
   }
 }
 
@@ -112,7 +123,7 @@ body,
 }
 
 body {
-  background: var(--surface);
+  background: var(--rail);
   color: var(--text);
   font: var(--t-body) / 1.45 var(--ui);
   overflow: hidden;
@@ -133,17 +144,15 @@ textarea {
 }
 
 ::selection {
-  background: var(--sel);
+  background: var(--sel-strong);
 }
 
-/* Barres de défilement fines, de la couleur de la mine. */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--rule-strong) transparent;
 }
 
-/* Le surligneur : un trait de Stabilo, bords irréguliers, légèrement penché.
-   `box-decoration-break` garde la forme quand le passage passe à la ligne. */
+/* Le surligneur : un trait de Stabilo, bords irréguliers, légèrement penché. */
 mark {
   color: var(--hl-text);
   background: linear-gradient(100deg, transparent 0.4%, var(--hl) 2%, var(--hl) 96%, transparent 99.6%);
@@ -159,9 +168,8 @@ kbd {
   white-space: nowrap;
   color: var(--text-2);
   border: 1px solid var(--rule-strong);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  padding: 2px 5px 1px;
+  border-radius: 5px;
+  padding: 2px 6px 1px;
   background: var(--field);
 }
 
@@ -169,7 +177,7 @@ kbd {
 .primary,
 .secondary {
   border-radius: var(--r-field);
-  padding: 6px 14px;
+  padding: 7px 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -186,7 +194,7 @@ kbd {
 
 .secondary {
   border: 1px solid var(--rule-strong);
-  background: var(--surface);
+  background: transparent;
 }
 
 .secondary:hover {

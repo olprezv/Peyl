@@ -7,8 +7,13 @@
   const phase = q.get("phase") || "watching";
   try { localStorage.clear(); } catch {}
   const T = ROOT() + "\\S5 Thermodynamique";
-  localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [ROOT(), T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [q.get("root") ? ROOT() : T], active: 0 }));
-  if (scene === "nopreview") localStorage.setItem("indexfiles.explorer", JSON.stringify({ options: { showHidden: false, sort: "name", descending: false }, preview: false }));
+  // Jalon 14 : `start=home` (l'accueil), `deep=1` (10 niveaux), `view=list|small`.
+  const DEEP = T + "\\TD\\TD4 cycles\\Données brutes\\Essais\\Série B\\Banc 2\\Capteurs\\Brut";
+  const startDir = q.get("deep") ? DEEP : q.get("root") ? ROOT() : T;
+  if (q.get("start") !== "home") {
+    localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [null, T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [startDir], active: 0 }));
+  }
+  if (q.get("view")) localStorage.setItem("indexfiles.explorer", JSON.stringify({ options: { showHidden: false, sort: "name", descending: false }, view: q.get("view") }));
   function ROOT() { return "C:\\Users\\camille\\Documents\\Cours"; }
 
   const callbacks = new Map();
@@ -72,12 +77,42 @@
   function listing(path) {
     const empty = scene === "empty";
     const dir = path.replace(/\\$/, "") || ROOT();
+    if (scene === "many") return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries: Array.from({ length: 1000 }, (_, i) => E(`Photo banc ${String(i + 1).padStart(4, "0")}.jpg`, { size: 2_000_000 + i * 997, ago: i / 9 })), hidden: 0, unreadable: 0, truncated: 0, searchable: true, select: null };
     if (scene === "long") return { dir, parent: null, crumbs: crumbs(dir), entries: Array.from({ length: 300 }, (_, i) => E(`Mesure ${String(i + 1).padStart(3, "0")} - essai de traction.txt`, { size: 1000 + i * 37, ago: i / 3 })), hidden: 0, unreadable: 0, truncated: 0, searchable: true, select: null };
     const entries = empty ? [] : dir.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((x, i) => E(x, { dir: true, base: dir, ago: i * 3 + 1 })) : thermo.filter((e) => !e.hidden);
     return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries, hidden: empty ? 0 : 1, unreadable: 0, truncated: 0, searchable: phase !== "noFolder", select: null };
   }
   const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1 });
   const status = { phase, root: phase === "noFolder" ? null : ROOT(), docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
+
+  // --- Jalon 14 : fausses vignettes (SVG) et faux accueil
+  function pageSvg(n, small) {
+    const lines = Array.from({ length: small ? 9 : 22 }, (_, i) => `<rect x='40' y='${120 + i * 30}' width='${i % 5 === 4 ? 260 : 520}' height='9' fill='#c7ccd4'/>`).join("");
+    return svg(`<svg xmlns='http://www.w3.org/2000/svg' width='600' height='848' viewBox='0 0 600 848'><rect width='600' height='848' fill='#fff'/><rect x='40' y='50' width='330' height='26' fill='#1d2330'/>${lines}<rect x='40' y='${small ? 420 : 820 - 140}' width='520' height='110' fill='#e4e8ee'/><text x='300' y='830' font-size='16' font-family='Arial' fill='#888' text-anchor='middle'>${n}</text></svg>`);
+  }
+  const slideSvg = svg(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 180'><rect width='320' height='180' fill='#c4572a'/><rect x='20' y='22' width='170' height='16' fill='#fff'/><rect x='20' y='60' width='130' height='90' fill='#ffffffd9'/><rect x='170' y='64' width='120' height='7' fill='#ffffffcc'/><rect x='170' y='82' width='120' height='7' fill='#ffffffcc'/><rect x='170' y='100' width='80' height='7' fill='#ffffffcc'/></svg>`);
+  const photoSvg = svg(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 214'><rect width='320' height='214' fill='#cfd8e0'/><rect x='24' y='104' width='272' height='88' fill='#8b98a5'/><circle cx='104' cy='88' r='42' fill='#e9eef2' stroke='#5b6773' stroke-width='6'/><path d='M104 88 L128 64' stroke='#d0453a' stroke-width='6'/><rect x='190' y='40' width='100' height='56' fill='#2b2f38'/><path d='M198 80 l16 -12 l16 8 l16 -18 l22 14' fill='none' stroke='#3fc9a3' stroke-width='3'/></svg>`);
+  function fakeThumb(path, size) {
+    const ext = path.includes(".") ? path.split(".").pop().toLowerCase() : "";
+    const base = { path, width: size, height: size, skipped: false };
+    if (ext === "pdf" || ext === "docx" || ext === "md") return { ...base, image: pageSvg(1, true), real: true };
+    if (ext === "pptx") return { ...base, image: slideSvg, real: true };
+    if (["png", "jpg", "jpeg"].includes(ext)) return { ...base, image: photoSvg, real: true };
+    if (!ext || path.endsWith("Desktop") || path.endsWith("Documents") || path.endsWith("Downloads")) return { ...base, image: ICONS.dir, real: false };
+    return { ...base, image: ICONS["." + ext] || ICONS[".txt"], real: false };
+  }
+  let savedHome = null;
+  const PALETTE = ["#f08a4b", "#4fb3ff", "#3fc9a3", "#b58cff", "#f2c94c", "#ff7a90", "#8fd14f", "#5ad1e0"];
+  function homeView() {
+    const U = "C:\\Users\\camille";
+    const cfg = savedHome || {
+      places: [["Bureau", "Desktop"], ["Documents", "Documents"], ["Téléchargements", "Downloads"], ["Images", "Pictures"], ["Vidéos", "Videos"], ["Musique", "Music"]].map(([l, d]) => ({ path: `${U}\\${d}`, label: l, color: null })),
+      courses: ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((n) => ({ path: `${ROOT()}\\${n}`, label: null, color: null })),
+      coursesTitle: "Mes cours",
+    };
+    const item = (it, i, colored) => ({ path: it.path, name: it.label || it.path.split("\\").pop(), label: it.label, color: it.color || (colored ? PALETTE[i % 8] : ""), customColor: !!it.color, exists: true });
+    return { places: cfg.places.map((p, i) => item(p, i, false)), courses: cfg.courses.map((c, i) => item(c, i, true)), coursesTitle: cfg.coursesTitle, drives: commands.explorer_places().drives, customized: !!savedHome, palette: PALETTE };
+  }
 
   const commands = {
     "plugin:event|listen": (a) => { (handlers[a.event] ||= []).push(a.handler); return a.handler; },
@@ -123,7 +158,14 @@
     explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
     search: () => ({ seq: 1, total: 23, corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
     snippets: (a) => commands.explorer_snippets(a),
-    get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)
+    explorer_thumbnails: (a) => a.paths.map((p) => fakeThumb(p, a.size)),
+    explorer_pdf_page: (a) => ({ path: a.path, page: a.page, pageCount: 34, image: pageSvg(a.page + 1, false), width: 600, height: 848 }),
+    home_get: () => homeView(),
+    home_save: (a) => { savedHome = a.config; return homeView(); },
+    home_reset: () => { savedHome = null; return homeView(); },
+    home_card: (a) => ({ path: a.path, files: 12 + (a.path.length % 30), truncated: false, error: null, recent: ["Chapitre 3 - Cycles.pdf", "Fiche de révision.md", "TD4.pdf", "Projet.pptx"].slice(0, a.recent).map((n, i) => ({ path: a.path + "\\" + n, name: n, ext: n.split(".").pop(), modified: now - (i + (a.path.length % 5)) * day })) }),
     explorer_rename: (a) => a.path,
     explorer_new_folder: (a) => a.dir + "\\Nouveau dossier",
   };
@@ -148,7 +190,7 @@
   const $$ = (s) => [...document.querySelectorAll(s)];
   async function play() {
     await wait(400);
-    const rows = $$(".row[role=row]");
+    const rows = $$(".tile, .row[role=row]");
     const mouse = (el, type, opts = {}) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: opts.button || 0, ctrlKey: !!opts.ctrl, shiftKey: !!opts.shift, clientX: r.left + 40, clientY: r.top + r.height / 2 })); };
     const pickRow = (i, o) => { if (rows[i]) { mouse(rows[i], "mousedown", o); mouse(rows[i], "click", o); } };
     const key = (k, o = {}) => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, ...o }));
@@ -171,6 +213,13 @@
     if (scene === "settings") window.__emit("shown", "settings");
     if (scene === "long") { pickRow(0); await wait(50); key("End"); }
     if (scene === "cut") { pickRow(5); key("x", { ctrlKey: true }); }
+    // Jalon 14
+    const button = (text) => $$("button").find((b) => b.textContent.trim().startsWith(text));
+    if (scene === "homeEdit") { button("Modifier l'accueil")?.click(); await wait(100); $$(".swatch-button")[1]?.click(); }
+    if (scene === "flyout") { pickRow(4); const chevrons = $$(".steps .chevron"); chevrons[q.get("step") ? Number(q.get("step")) : 3]?.click(); }
+    if (scene === "viewer") { pickRow(Number(q.get("row") ?? 4)); await wait(50); key(" "); }
+    if (scene === "many") { pickRow(0); await wait(50); for (let i = 0; i < 30; i++) key("ArrowDown"); }
+    if (scene === "pick") { pickRow(Number(q.get("row") ?? 4)); }
   }
   addEventListener("load", () => void play());
 })();

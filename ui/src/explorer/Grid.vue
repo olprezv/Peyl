@@ -1,0 +1,501 @@
+<script setup lang="ts">
+// La grille de vignettes (jalon 14) : la vue principale de l'explorateur.
+// Même données et mêmes événements que la liste (FileList) : l'explorateur
+// garde la sélection, le curseur et le clavier ; la grille dit seulement
+// combien de colonnes elle a (flèches haut et bas). Virtuelle : seules les
+// rangées visibles (plus une marge) existent dans la page.
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { family, type EntryView } from "../api";
+import * as dnd from "./dnd";
+import { date, indexLabel, size as fmtSize } from "./format";
+import { icons, want as wantIcons } from "./icons";
+import { thumbOf, want as wantThumbs } from "./thumbs";
+
+const props = defineProps<{
+  entries: EntryView[];
+  selected: Set<string>;
+  cursor: number;
+  renaming: string | null;
+  cut: Set<string>;
+  dir: string;
+  loaded: boolean;
+  /** `large` ou `small`. */
+  tiles: "large" | "small";
+  /** Vignettes de Windows (réglage) ; sinon, les icônes seulement. */
+  thumbnails: boolean;
+}>();
+
+const emit = defineEmits<{
+  pick: [index: number, mode: "single" | "toggle" | "range"];
+  open: [index: number];
+  menu: [index: number, x: number, y: number];
+  rename: [path: string, name: string];
+  cancelRename: [];
+  drag: [index: number, e: DragEvent];
+  drop: [dest: string, e: DragEvent];
+  openTab: [index: number];
+}>();
+
+// Dimensions d'une tuile (le cadre de la vignette, puis deux lignes de nom
+// et une ligne d'informations). Doivent rester égales aux styles plus bas.
+const DIMS = {
+  large: { min: 170, frame: 132, height: 206, request: 256 },
+  small: { min: 118, frame: 86, height: 152, request: 160 },
+};
+const GAP = 12;
+const PAD = 16;
+const MARGIN = 2;
+
+const dims = computed(() => DIMS[props.tiles]);
+
+const body = ref<HTMLElement | null>(null);
+const scrollTop = ref(0);
+const width = ref(800);
+const height = ref(500);
+let observer: ResizeObserver | undefined;
+
+onMounted(() => {
+  if (!body.value) return;
+  observer = new ResizeObserver(([e]) => {
+    width.value = e.contentRect.width;
+    height.value = e.contentRect.height;
+  });
+  observer.observe(body.value);
+});
+onUnmounted(() => observer?.disconnect());
+
+const columns = computed(() => Math.max(1, Math.floor((width.value - 2 * PAD + GAP) / (dims.value.min + GAP))));
+const tileWidth = computed(() => (width.value - 2 * PAD - (columns.value - 1) * GAP) / columns.value);
+const rowHeight = computed(() => dims.value.height + GAP);
+const rows = computed(() => Math.ceil(props.entries.length / columns.value));
+
+const firstRow = computed(() => Math.max(0, Math.floor((scrollTop.value - PAD) / rowHeight.value) - MARGIN));
+const lastRow = computed(() => Math.min(rows.value, Math.ceil((scrollTop.value + height.value) / rowHeight.value) + MARGIN));
+
+const visible = computed(() => {
+  const from = firstRow.value * columns.value;
+  const to = Math.min(props.entries.length, lastRow.value * columns.value);
+  return props.entries.slice(from, to).map((entry, i) => {
+    const index = from + i;
+    const col = index % columns.value;
+    const row = Math.floor(index / columns.value);
+    return { entry, index, x: PAD + col * (tileWidth.value + GAP), y: PAD + row * rowHeight.value };
+  });
+});
+
+// Les icônes et vignettes des tuiles visibles seulement.
+watch(
+  [visible, () => props.thumbnails, () => props.tiles],
+  ([tiles]) => {
+    wantIcons(tiles.map((t) => t.entry.icon));
+    if (props.thumbnails) wantThumbs(tiles.filter((t) => t.entry.valid).map((t) => t.entry.path), dims.value.request);
+  },
+  { immediate: true },
+);
+
+const thumb = (entry: EntryView) => (props.thumbnails ? thumbOf(entry.path, dims.value.request) : undefined);
+
+/** Garde la tuile du curseur visible (clavier). */
+function reveal(index: number) {
+  const el = body.value;
+  if (!el || index < 0) return;
+  const top = PAD + Math.floor(index / columns.value) * rowHeight.value;
+  if (top - PAD < el.scrollTop) el.scrollTop = top - PAD;
+  else if (top + dims.value.height + PAD > el.scrollTop + el.clientHeight)
+    el.scrollTop = top + dims.value.height + PAD - el.clientHeight;
+}
+
+function toTop() {
+  if (body.value) body.value.scrollTop = 0;
+}
+
+watch(
+  () => props.cursor,
+  (i) => reveal(i),
+);
+
+// Sélection à la souris : comme la liste (une sélection multiple n'est
+// réduite qu'au relâchement, pour permettre de la glisser en entier).
+let pendingSingle = -1;
+
+function onDown(e: MouseEvent, index: number) {
+  const entry = props.entries[index];
+  if (!e.shiftKey && !e.ctrlKey && entry && props.selected.size > 1 && props.selected.has(entry.path)) {
+    pendingSingle = index;
+    return;
+  }
+  pendingSingle = -1;
+  emit("pick", index, e.shiftKey ? "range" : e.ctrlKey ? "toggle" : "single");
+}
+
+function onRelease(index: number) {
+  if (pendingSingle === index) emit("pick", index, "single");
+  pendingSingle = -1;
+}
+
+function onMenu(e: MouseEvent, index: number) {
+  e.preventDefault();
+  e.stopPropagation();
+  emit("menu", index, e.clientX, e.clientY);
+}
+
+function onAux(e: MouseEvent, index: number) {
+  if (e.button === 1 && props.entries[index]?.dir) {
+    e.preventDefault();
+    emit("openTab", index);
+  }
+}
+
+const dropTarget = ref<string | null>(null);
+
+function onOver(e: DragEvent, entry: EntryView | null) {
+  const dest = entry ? entry.path : props.dir;
+  if (entry && !entry.dir) return;
+  if (dnd.over(e, dest)) {
+    e.stopPropagation();
+    dropTarget.value = dest;
+  }
+}
+
+function onDrop(e: DragEvent, entry: EntryView | null) {
+  const dest = entry ? entry.path : props.dir;
+  if (entry && !entry.dir) return;
+  dropTarget.value = null;
+  if (!dnd.ours(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  emit("drop", dest, e);
+}
+
+// Renommage dans la tuile : le nom sans l'extension est sélectionné.
+const editor = ref<HTMLTextAreaElement[] | null>(null);
+const draft = ref("");
+let committed = false;
+
+watch(
+  () => props.renaming,
+  async (path) => {
+    if (!path) return;
+    const entry = props.entries.find((e) => e.path === path);
+    if (!entry) return;
+    draft.value = entry.name;
+    committed = false;
+    await nextTick();
+    const input = editor.value?.[0];
+    if (!input) return;
+    input.focus();
+    const dot = entry.dir ? -1 : entry.name.lastIndexOf(".");
+    input.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+  },
+);
+
+function commit(path: string) {
+  if (committed) return;
+  committed = true;
+  emit("rename", path, draft.value.replace(/[\r\n]+/g, " "));
+}
+
+function onEditKey(e: KeyboardEvent, path: string) {
+  e.stopPropagation();
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commit(path);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    committed = true;
+    emit("cancelRename");
+  }
+}
+
+function meta(entry: EntryView): string {
+  return entry.dir ? date(entry.modified) : `${fmtSize(entry.size)}, ${date(entry.modified)}`;
+}
+
+defineExpose({ reveal, toTop, columns: () => columns.value });
+</script>
+
+<template>
+  <div
+    ref="body"
+    class="grid"
+    :class="[tiles, { target: dropTarget === dir }]"
+    role="grid"
+    :aria-rowcount="rows"
+    @scroll="scrollTop = ($event.target as HTMLElement).scrollTop"
+    @contextmenu.prevent="emit('menu', -1, $event.clientX, $event.clientY)"
+    @dragover="onOver($event, null)"
+    @dragleave.self="dropTarget = null"
+    @drop="onDrop($event, null)"
+  >
+    <div class="sheet" :style="{ height: `${rows * rowHeight + PAD * 2 - GAP}px` }">
+      <div
+        v-for="{ entry, index, x, y } in visible"
+        :key="entry.path"
+        class="tile"
+        role="gridcell"
+        :class="{
+          sel: selected.has(entry.path),
+          cur: index === cursor,
+          dim: entry.hidden || entry.system,
+          cut: cut.has(entry.path),
+          target: dropTarget === entry.path,
+        }"
+        :style="{ transform: `translate(${x}px, ${y}px)`, width: `${tileWidth}px` }"
+        :aria-selected="selected.has(entry.path)"
+        :title="entry.path"
+        :draggable="renaming !== entry.path && entry.valid"
+        @mousedown.left="onDown($event, index)"
+        @mousedown.middle.prevent
+        @click="onRelease(index)"
+        @auxclick="onAux($event, index)"
+        @dblclick="emit('open', index)"
+        @contextmenu="onMenu($event, index)"
+        @dragstart="(pendingSingle = -1), emit('drag', index, $event)"
+        @dragend="dnd.end()"
+        @dragover="onOver($event, entry)"
+        @dragleave="dropTarget = null"
+        @drop="onDrop($event, entry)"
+      >
+        <div class="frame">
+          <img v-if="thumb(entry)?.image && thumb(entry)!.real" class="pic" :src="thumb(entry)!.image!" alt="" />
+          <img v-else-if="thumb(entry)?.image" class="big-icon" :src="thumb(entry)!.image!" alt="" />
+          <img v-else-if="icons.get(entry.icon)?.image" class="icon" :src="icons.get(entry.icon)!.image!" alt="" />
+          <svg v-else-if="entry.dir" class="icon folder" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
+          </svg>
+          <span v-if="!entry.dir && entry.ext" class="tag" :data-family="family(entry.ext)">{{ entry.ext.slice(0, 5) }}</span>
+          <span
+            v-if="entry.index.state === 'failed'"
+            class="flag"
+            :title="indexLabel(entry.index.state, entry.index.reason)"
+            aria-label="Illisible pour la recherche"
+          ></span>
+        </div>
+        <textarea
+          v-if="renaming === entry.path"
+          ref="editor"
+          v-model="draft"
+          class="edit"
+          rows="2"
+          spellcheck="false"
+          aria-label="Nouveau nom"
+          @keydown="onEditKey($event, entry.path)"
+          @blur="commit(entry.path)"
+          @mousedown.stop
+          @dblclick.stop
+        ></textarea>
+        <span v-else class="name">{{ entry.name }}</span>
+        <span class="meta">{{ meta(entry) }}</span>
+      </div>
+    </div>
+    <div v-if="loaded && entries.length === 0" class="empty">
+      <p class="empty-title">Ce dossier est vide.</p>
+      <p class="empty-hint">Colle ou glisse des fichiers ici, ou crée un dossier avec <kbd>Ctrl Maj N</kbd>.</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  position: relative;
+  background: var(--deep);
+}
+
+.grid.target {
+  box-shadow: inset 0 0 0 2px var(--subject);
+}
+
+.sheet {
+  position: relative;
+}
+
+.tile {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 206px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--r-tile);
+  background: var(--surface);
+  border: 1px solid transparent;
+  cursor: default;
+}
+
+.small .tile {
+  height: 152px;
+  padding: 6px;
+}
+
+.tile:hover {
+  border-color: var(--rule-strong);
+}
+
+.tile.sel {
+  background: var(--sel);
+  border-color: color-mix(in srgb, var(--subject) 55%, transparent);
+}
+
+.tile.cur {
+  box-shadow: 0 0 0 2px var(--subject);
+}
+
+.tile.dim {
+  opacity: 0.6;
+}
+
+.tile.cut {
+  opacity: 0.45;
+}
+
+.tile.target {
+  box-shadow: 0 0 0 2px var(--subject);
+  background: var(--sel);
+}
+
+.frame {
+  position: relative;
+  height: 132px;
+  flex: none;
+  border-radius: 7px;
+  background: var(--thumb);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.small .frame {
+  height: 86px;
+}
+
+/* Une vraie vignette : le contenu du fichier, posé comme une feuille. */
+.pic {
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  object-fit: contain;
+  border-radius: 2px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+/* Pas de vignette : la grande icône de Windows, plus petite que le cadre. */
+.big-icon {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.small .big-icon {
+  width: 48px;
+  height: 48px;
+}
+
+.icon {
+  width: 40px;
+  height: 40px;
+}
+
+.folder {
+  fill: var(--folder);
+}
+
+.tag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  font: 600 10px / 1 var(--din);
+  text-transform: uppercase;
+  padding: 3px 5px 2px;
+  border-radius: 4px;
+  color: #ffffff;
+  background: #4b5563;
+}
+
+.tag[data-family="pdf"] {
+  background: #c4322a;
+}
+
+.tag[data-family="office"] {
+  background: #2b5cb8;
+}
+
+.tag[data-family="code"] {
+  background: #23784a;
+}
+
+.tag[data-family="image"] {
+  background: #7a3fa8;
+}
+
+.flag {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--thumb);
+}
+
+.name {
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 0 2px;
+}
+
+.small .name {
+  font-size: var(--t-small);
+}
+
+.meta {
+  margin-top: auto;
+  font: var(--t-xs) / 1.2 var(--din);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+}
+
+.edit {
+  resize: none;
+  border: 1px solid var(--subject);
+  border-radius: 6px;
+  padding: 2px 5px;
+  background: var(--field);
+  font-weight: 600;
+  line-height: 1.3;
+  outline: none;
+  user-select: text;
+}
+
+.empty {
+  position: absolute;
+  inset: 56px 24px auto;
+  text-align: center;
+  pointer-events: none;
+}
+
+.empty-title {
+  margin: 0 0 4px;
+  font: 600 var(--t-read) / 1.4 var(--din);
+}
+
+.empty-hint {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--text-2);
+}
+</style>

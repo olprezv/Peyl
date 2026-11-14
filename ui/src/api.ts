@@ -62,6 +62,8 @@ export interface Settings {
   excludes: string[];
   shortcut: string;
   autostart: boolean;
+  /** Jalon 14 : vignettes et aperçu en grand. */
+  previews: { thumbnails: boolean; full: boolean };
 }
 
 export interface SettingsView {
@@ -264,3 +266,93 @@ export interface TransferView {
 /** Un transfert a avancé (ou s'est fini). */
 export const onTransfer = (f: (t: TransferView) => void): Promise<UnlistenFn> =>
   listen<TransferView>("transfer", (e) => f(e.payload));
+
+// ---------------------------------------------------------------------------
+// Jalon 14 : vignettes, pages de PDF, accueil
+// ---------------------------------------------------------------------------
+
+export interface ThumbView {
+  path: string;
+  /** `data:image/png;base64,…`, ou `null`. */
+  image: string | null;
+  /** Vraie vignette (le contenu du fichier) ; sinon, une grande icône. */
+  real: boolean;
+  width: number;
+  height: number;
+  /** Demande périmée (dossier quitté) : à redemander au besoin. */
+  skipped: boolean;
+}
+
+export interface PageView {
+  path: string;
+  page: number;
+  /** 0 : PDF illisible. */
+  pageCount: number;
+  image: string | null;
+  width: number;
+  height: number;
+}
+
+export interface HomeItemView {
+  path: string;
+  name: string;
+  label: string | null;
+  color: string;
+  customColor: boolean;
+  exists: boolean;
+}
+
+export interface HomeView {
+  places: HomeItemView[];
+  courses: HomeItemView[];
+  coursesTitle: string;
+  drives: PlaceView[];
+  customized: boolean;
+  palette: string[];
+}
+
+export interface HomeItem {
+  path: string;
+  label: string | null;
+  color: string | null;
+}
+
+export interface HomeConfig {
+  places: HomeItem[];
+  courses: HomeItem[];
+  coursesTitle: string;
+}
+
+export interface RecentView {
+  path: string;
+  name: string;
+  ext: string;
+  modified: number;
+}
+
+export interface CardView {
+  path: string;
+  files: number;
+  truncated: boolean;
+  recent: RecentView[];
+  error: string | null;
+}
+
+export const media = {
+  thumbnails: (generation: number, paths: string[], size: number) =>
+    invoke<ThumbView[]>("explorer_thumbnails", { generation, paths, size }),
+  pdfPage: (path: string, page: number, size: number) => invoke<PageView>("explorer_pdf_page", { path, page, size }),
+};
+
+export const home = {
+  get: () => invoke<HomeView>("home_get"),
+  save: (config: HomeConfig) => invoke<HomeView>("home_save", { config }),
+  reset: () => invoke<HomeView>("home_reset"),
+  card: (path: string, recent: number) => invoke<CardView>("home_card", { path, recent }),
+};
+
+/** La configuration à enregistrer, depuis ce que l'accueil affiche. */
+export function homeConfig(view: HomeView): HomeConfig {
+  const item = (i: HomeItemView): HomeItem => ({ path: i.path, label: i.label, color: i.customColor ? i.color : null });
+  return { places: view.places.map(item), courses: view.courses.map(item), coursesTitle: view.coursesTitle };
+}

@@ -1,25 +1,31 @@
 <script setup lang="ts">
 // L'explorateur de fichiers (jalon 10) : une fenêtre ordinaire, qui parcourt
 // tous les lecteurs et cherche dans le dossier affiché quand il est indexé.
-// Jalon 11 : onglets, arbre, copier/couper/coller, glisser-déposer, transferts,
+// Jalon 11 : onglets, copier/couper/coller, glisser-déposer, transferts,
 // ouverture à la bonne page.
+// Jalon 14 (choisi sur maquettes) : l'accueil (accès direct, dossiers de
+// cours éditables), l'escalier d'intercalaires à la place de l'arbre, la
+// grille de vignettes comme vue principale (la liste reste), l'aperçu en
+// grand (Espace), une couleur par dossier de cours.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   api,
   atOf,
   explorer,
+  home,
+  homeConfig,
   onDirChanged,
   onExplore,
   onStatus,
   onTransfer,
   openSettings,
+  type At,
   type EntryView,
   type ExplorerSearch,
   type Hit,
+  type HomeView,
   type Listing,
   type ListOptions,
-  type Places,
-  type Preview,
   type Snippet,
   type SortBy,
   type Status,
@@ -27,60 +33,72 @@ import {
   type TransferView,
 } from "../api";
 import FileList from "./FileList.vue";
-import PreviewPane from "./PreviewPane.vue";
+import Grid from "./Grid.vue";
+import Home from "./Home.vue";
 import SearchResults from "./SearchResults.vue";
-import Sidebar from "./Sidebar.vue";
+import Steps from "./Steps.vue";
 import TransferPanel from "./TransferPanel.vue";
+import Viewer from "./Viewer.vue";
 import * as dnd from "./dnd";
-import * as tree from "./tree";
 import { size } from "./format";
-import { icons, want } from "./icons";
+import { forget, nextGeneration } from "./thumbs";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
 // sans stockage, on repart des valeurs par défaut).
+type ViewMode = "large" | "small" | "list";
 const STORE = "indexfiles.explorer";
-function loadPrefs(): { options: ListOptions; preview: boolean } {
-  const fallback = { options: { showHidden: false, sort: "name" as SortBy, descending: false }, preview: true };
+function loadPrefs(): { options: ListOptions; view: ViewMode } {
+  const fallback = { options: { showHidden: false, sort: "name" as SortBy, descending: false }, view: "large" as ViewMode };
   try {
     const raw = localStorage.getItem(STORE);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    const saved = raw ? JSON.parse(raw) : {};
+    return {
+      options: { ...fallback.options, ...(saved.options ?? {}) },
+      view: ["large", "small", "list"].includes(saved.view) ? saved.view : fallback.view,
+    };
   } catch {
     return fallback;
   }
 }
 const prefs = loadPrefs();
 const options = reactive<ListOptions>({ ...prefs.options });
-const showPreview = ref(prefs.preview);
-// Jalon 13 : sous 800 px de large, la liste passe avant l'aperçu. Une seule
-// condition pour le volet, son bouton et l'extraction (rien n'est extrait pour
-// un volet caché) ; le choix Alt+P est gardé pour une fenêtre plus large.
-const wideQuery = window.matchMedia("(min-width: 801px)");
-const wide = ref(wideQuery.matches);
-wideQuery.addEventListener("change", (e) => (wide.value = e.matches));
-const paneShown = computed(() => showPreview.value && wide.value);
-watch([options, showPreview], () => {
+const viewMode = ref<ViewMode>(prefs.view);
+watch([options, viewMode], () => {
   try {
-    localStorage.setItem(STORE, JSON.stringify({ options, preview: showPreview.value }));
+    localStorage.setItem(STORE, JSON.stringify({ options, view: viewMode.value }));
   } catch {
     // Stockage indisponible : tant pis.
   }
 });
 
+// Les aperçus (réglages, jalon 14), relus quand la fenêtre revient au premier plan.
+const previews = ref({ thumbnails: true, full: true });
+async function readPreviews() {
+  try {
+    const next = (await api.getSettings()).settings.previews;
+    if (next && !next.thumbnails && previews.value.thumbnails) forget();
+    if (next) previews.value = next;
+  } catch {
+    // Réglages illisibles : valeurs par défaut.
+  }
+}
+
 // --- État
 const listing = ref<Listing | null>(null);
-const places = ref<Places | null>(null);
 const status = ref<Status | null>(null);
+const homeView = ref<HomeView | null>(null);
 const selected = ref(new Set<string>());
 const cursor = ref(-1);
 let anchor = -1;
 const renaming = ref<string | null>(null);
-// Les onglets (jalon 11) : chacun garde son dossier et son historique ; la
-// liste affichée est celle de l'onglet actif, relue en changeant d'onglet.
+// Les onglets (jalon 11) : chacun garde son dossier et son historique. Jalon
+// 14 : `dir` vaut `null` sur l'accueil, qui n'est pas un dossier (jamais une
+// destination de collage, de dépôt ou de nouveau dossier).
 interface Tab {
   id: number;
-  dir: string;
-  back: string[];
-  forward: string[];
+  dir: string | null;
+  back: Array<string | null>;
+  forward: Array<string | null>;
   /** L'élément sous le curseur quand on a quitté l'onglet. */
   cursorPath: string | null;
 }
@@ -88,15 +106,17 @@ let tabSeq = 0;
 const tabs = ref<Tab[]>([]);
 const active = ref(0);
 const tab = computed<Tab | undefined>(() => tabs.value[active.value]);
-const back = computed(() => tab.value?.back ?? []);
-const forward = computed(() => tab.value?.forward ?? []);
+const atHome = computed(() => tab.value?.dir === null);
+const canBack = computed(() => (tab.value?.back.length ?? 0) > 0);
+const canForward = computed(() => (tab.value?.forward.length ?? 0) > 0);
 const notice = ref<{ text: string; error: boolean } | null>(null);
 const loading = ref(false);
-const list = ref<InstanceType<typeof FileList> | null>(null);
+const pane = ref<{ reveal: (i: number) => void; toTop: () => void; columns?: () => number } | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
 const addressInput = ref<HTMLInputElement | null>(null);
 const editingAddress = ref(false);
 const address = ref("");
+const viewing = ref(false);
 
 const entries = computed(() => listing.value?.entries ?? []);
 const current = computed<EntryView | null>(() => entries.value[cursor.value] ?? null);
@@ -104,6 +124,25 @@ const current = computed<EntryView | null>(() => entries.value[cursor.value] ?? 
 function say(text: string, error = false) {
   notice.value = { text, error };
 }
+
+// --- La couleur du dossier de cours où l'on se trouve (jalon 14)
+const norm = (p: string) => p.toLowerCase().replace(/[\\/]+$/, "");
+const subject = computed(() => {
+  const dir = listing.value?.dir;
+  if (!dir || atHome.value) return null;
+  const here = norm(dir);
+  let best: HomeView["courses"][number] | null = null;
+  for (const c of homeView.value?.courses ?? []) {
+    const p = norm(c.path);
+    if ((here === p || here.startsWith(`${p}\\`)) && (!best || p.length > norm(best.path).length)) best = c;
+  }
+  return best;
+});
+const subjectFrom = computed(() => {
+  const s = subject.value;
+  if (!s || !listing.value) return -1;
+  return listing.value.crumbs.findIndex((c) => norm(c.path) === norm(s.path));
+});
 
 // --- Navigation
 let listSeq = 0;
@@ -121,14 +160,15 @@ async function load(path: string, how: LoadOptions = {}) {
     const next = await explorer.list(path, { ...options });
     if (mine !== listSeq) return;
     const previous = listing.value;
-    const same = previous?.dir === next.dir;
-    if (how.push !== false && previous && !same && tab.value) {
-      tab.value.back.push(previous.dir);
+    const same = !atHome.value && previous?.dir === next.dir;
+    if (how.push !== false && tab.value && tab.value.dir !== next.dir) {
+      tab.value.back.push(tab.value.dir);
       tab.value.forward = [];
     }
     if (tab.value) tab.value.dir = next.dir;
     const keep = same ? [...selected.value] : [];
     const cursorPath = same ? current.value?.path : undefined;
+    if (!same) nextGeneration();
     listing.value = next;
     renaming.value = null;
     // Une relecture du même dossier (changement sur le disque) ne ferme pas
@@ -147,7 +187,7 @@ async function load(path: string, how: LoadOptions = {}) {
     } else {
       cursor.value = next.entries.length > 0 ? 0 : -1;
       selected.value = new Set(cursor.value === 0 ? [next.entries[0].path] : []);
-      void nextTick(() => list.value?.toTop());
+      void nextTick(() => pane.value?.toTop());
     }
     anchor = cursor.value;
     if (!same) {
@@ -161,49 +201,95 @@ async function load(path: string, how: LoadOptions = {}) {
   }
 }
 
+/** L'accueil (jalon 14). */
+function openHome(push = true) {
+  const t = tab.value;
+  if (!t || t.dir === null) return;
+  if (push) {
+    t.back.push(t.dir);
+    t.forward = [];
+  }
+  t.dir = null;
+  ++listSeq;
+  loading.value = false;
+  listing.value = null;
+  selected.value = new Set();
+  cursor.value = -1;
+  renaming.value = null;
+  editingAddress.value = false;
+  query.value = "";
+  notice.value = null;
+  nextGeneration();
+  void loadHome();
+}
+
+async function loadHome() {
+  try {
+    homeView.value = await home.get();
+  } catch (e) {
+    say(String(e), true);
+  }
+}
+
 function selectOnly(path: string) {
   const i = entries.value.findIndex((e) => e.path.toLowerCase() === path.toLowerCase());
   cursor.value = i;
   anchor = i;
   selected.value = new Set(i >= 0 ? [entries.value[i].path] : []);
-  void nextTick(() => list.value?.reveal(i));
+  void nextTick(() => pane.value?.reveal(i));
 }
 
 function refresh() {
-  if (listing.value) void load(listing.value.dir, { push: false });
+  if (atHome.value) void loadHome();
+  else if (listing.value) void load(listing.value.dir, { push: false });
+}
+
+function goTo(target: string | null, select?: string | null) {
+  if (target === null) openHome(false);
+  else void load(target, { push: false, select });
 }
 
 function goBack() {
-  const dir = tab.value?.back.pop();
-  if (!dir || !listing.value) return;
-  tab.value?.forward.push(listing.value.dir);
-  void load(dir, { push: false, select: listing.value.dir });
+  const t = tab.value;
+  if (!t || !t.back.length) return;
+  const target = t.back.pop()!;
+  t.forward.push(t.dir);
+  goTo(target, t.dir);
 }
 
 function goForward() {
-  const dir = tab.value?.forward.pop();
-  if (!dir || !listing.value) return;
-  tab.value?.back.push(listing.value.dir);
-  void load(dir, { push: false });
+  const t = tab.value;
+  if (!t || !t.forward.length) return;
+  const target = t.forward.pop()!;
+  t.back.push(t.dir);
+  goTo(target);
 }
 
 function goUp() {
   const l = listing.value;
-  if (l?.parent) void load(l.parent, { select: l.dir });
+  if (atHome.value || !l) return;
+  if (l.parent) void load(l.parent, { select: l.dir });
+  else openHome();
 }
 
 function go(path: string) {
   void load(path);
 }
 
+/** Va au dossier d'un fichier, fichier sélectionné. */
+function reveal(path: string) {
+  const parent = path.replace(/[\\/][^\\/]+$/, "");
+  void load(parent.endsWith(":") ? `${parent}\\` : parent, { select: path });
+}
+
 // --- Onglets (jalon 11)
-function makeTab(dir: string): Tab {
+function makeTab(dir: string | null): Tab {
   return { id: ++tabSeq, dir, back: [], forward: [], cursorPath: null };
 }
 
 /** Ouvre `dir` dans un nouvel onglet ; en arrière-plan si `activate` est faux
  * (clic du milieu, comme un navigateur). */
-function newTab(dir: string, activate = true) {
+function newTab(dir: string | null, activate = true) {
   tabs.value.splice(active.value + 1, 0, makeTab(dir));
   if (activate) void switchTab(active.value + 1);
 }
@@ -214,12 +300,18 @@ async function switchTab(index: number) {
   active.value = index;
   query.value = "";
   const t = tabs.value[index];
-  await load(t.dir, { push: false, select: t.cursorPath });
+  if (t.dir === null) {
+    // Afficher l'accueil sans toucher à l'historique de l'onglet.
+    t.dir = "";
+    openHome(false);
+  } else {
+    await load(t.dir, { push: false, select: t.cursorPath });
+  }
 }
 
 /** Va à l'onglet déjà ouvert sur `dir`, sinon en ouvre un. */
 function focusTab(dir: string) {
-  const i = tabs.value.findIndex((t) => t.dir.toLowerCase() === dir.toLowerCase());
+  const i = tabs.value.findIndex((t) => t.dir !== null && t.dir.toLowerCase() === dir.toLowerCase());
   if (i >= 0) void switchTab(i);
   else newTab(dir);
 }
@@ -232,6 +324,7 @@ function closeTab(index: number) {
 }
 
 function tabName(t: Tab): string {
+  if (t.dir === null) return "Accueil";
   const parts = t.dir.split(/[\\/]/).filter(Boolean);
   return parts.at(-1) ?? t.dir;
 }
@@ -250,10 +343,10 @@ watch(
   { deep: true },
 );
 
-function savedTabs(): { dirs: string[]; active: number } | null {
+function savedTabs(): { dirs: Array<string | null>; active: number } | null {
   try {
     const saved = JSON.parse(localStorage.getItem(TABS) ?? "null");
-    if (saved && Array.isArray(saved.dirs) && saved.dirs.every((d: unknown) => typeof d === "string")) return saved;
+    if (saved && Array.isArray(saved.dirs) && saved.dirs.every((d: unknown) => d === null || typeof d === "string")) return saved;
   } catch {
     // Rien de lisible : un seul onglet.
   }
@@ -275,7 +368,8 @@ function toClip(mode: TransferMode) {
 }
 
 function paste(dest = listing.value?.dir) {
-  if (!clip.value || !dest) return;
+  if (!clip.value) return;
+  if (!dest || atHome.value) return say("Ouvre un dossier pour y coller.");
   void startTransfer(clip.value.paths, dest, clip.value.mode);
   // Couper puis coller : une seule fois (les fichiers ont changé de place).
   if (clip.value.mode === "move") clip.value = null;
@@ -299,10 +393,9 @@ function onTransferEvent(t: TransferView) {
   if (t.state !== "done") return;
   // Le dossier visé est affiché : le relire en sélectionnant ce qui est arrivé.
   const shown = listing.value?.dir.toLowerCase();
-  if (shown && t.dest.toLowerCase() === shown && t.targets.length) {
+  if (!atHome.value && shown && t.dest.toLowerCase() === shown && t.targets.length) {
     void load(listing.value!.dir, { push: false, select: t.targets[0] });
   }
-  void tree.refresh(t.dest);
   // Un succès sans histoire disparaît seul ; un problème reste affiché.
   if (!t.failures.length && !t.cancelled) {
     window.setTimeout(() => dismissTransfer(t.id), 4000);
@@ -324,12 +417,8 @@ function onDrag(index: number, e: DragEvent) {
 function onDrop(dest: string, e: DragEvent) {
   const sources = dnd.read(e);
   dnd.end();
-  if (!sources.length) return;
+  if (!sources.length || !dest) return;
   void startTransfer(sources, dest, dnd.mode(e, sources, dest));
-}
-
-function onCrumbOver(e: DragEvent, path: string) {
-  dnd.over(e, path);
 }
 
 // --- Sélection
@@ -359,6 +448,9 @@ function move(delta: number, extend: boolean) {
   pick(next, extend ? "range" : "single");
 }
 
+/** Colonnes de la vue (la grille en a plusieurs ; la liste, une). */
+const columns = () => (viewMode.value === "list" ? 1 : (pane.value?.columns?.() ?? 1));
+
 /** Les chemins visés par une action : la sélection, sinon le curseur. */
 function targets(): EntryView[] {
   const chosen = entries.value.filter((e) => selected.value.has(e.path));
@@ -367,12 +459,12 @@ function targets(): EntryView[] {
 }
 
 // --- Actions
-async function openEntry(entry: EntryView | null, reveal = false) {
+async function openEntry(entry: EntryView | null, revealIt = false, at: At | null = null) {
   if (!entry) return;
   if (!entry.valid) return say("ce nom n'est pas de l'Unicode valide : impossible de l'ouvrir d'ici", true);
-  if (entry.dir && !reveal) return void load(entry.path);
+  if (entry.dir && !revealIt) return void load(entry.path);
   try {
-    await explorer.open(entry.path, reveal);
+    await explorer.open(entry.path, revealIt, at);
   } catch (e) {
     say(String(e), true);
   }
@@ -398,7 +490,7 @@ async function rename(path: string, name: string) {
 }
 
 async function newFolder() {
-  if (!listing.value) return;
+  if (!listing.value || atHome.value) return;
   try {
     const path = await explorer.newFolder(listing.value.dir);
     await load(listing.value.dir, { push: false, select: path });
@@ -439,6 +531,7 @@ async function recycle() {
 async function copyPaths() {
   const paths = targets().map((e) => e.path);
   if (!paths.length && listing.value) paths.push(listing.value.dir);
+  if (!paths.length) return;
   try {
     await navigator.clipboard.writeText(paths.join("\r\n"));
     say(paths.length > 1 ? `${paths.length} chemins copiés.` : "Chemin copié.");
@@ -456,27 +549,47 @@ function sortBy(key: SortBy) {
   refresh();
 }
 
+function setSort(value: string) {
+  const [key, dir] = value.split(":") as [SortBy, string];
+  options.sort = key;
+  options.descending = dir === "desc";
+  refresh();
+}
+
 function toggleHidden() {
   options.showHidden = !options.showHidden;
   refresh();
-  void tree.reload(options.showHidden);
 }
 
-// L'arbre suit le dossier affiché.
-watch(
-  () => listing.value?.dir,
-  (dir) => dir && void tree.reveal(dir),
-);
+// --- Accueil : épingler un dossier (jalon 14)
+const pinned = (path: string) => (homeView.value?.courses ?? []).some((c) => norm(c.path) === norm(path));
+
+async function togglePin(entry: EntryView | null) {
+  const view = homeView.value;
+  if (!entry || !entry.dir || !view) return;
+  const config = homeConfig(view);
+  if (pinned(entry.path)) {
+    config.courses = config.courses.filter((c) => norm(c.path) !== norm(entry.path));
+  } else {
+    config.courses.push({ path: entry.path, label: null, color: null });
+  }
+  try {
+    homeView.value = await home.save(config);
+    say(pinned(entry.path) ? `« ${entry.name} » est sur l'accueil.` : `« ${entry.name} » n'est plus sur l'accueil.`);
+  } catch (e) {
+    say(String(e), true);
+  }
+}
 
 // --- Menu contextuel (le menu de WebView2 n'a rien d'utile ici)
-/** `entry` : l'élément visé ; `null` : le fond de la liste (le dossier affiché). */
+/** `entry` : l'élément visé ; `null` : le fond (le dossier affiché). */
 const menu = ref<{ x: number; y: number; entry: EntryView | null } | null>(null);
 
 function openMenu(index: number, x: number, y: number) {
   const entry = entries.value[index] ?? null;
   if (entry && !selected.value.has(entry.path)) pick(index, "single");
   else if (entry) cursor.value = index;
-  const height = entry ? 340 : 150;
+  const height = entry ? 400 : 150;
   menu.value = { x: Math.min(x, window.innerWidth - 330), y: Math.min(y, window.innerHeight - height), entry };
 }
 
@@ -492,10 +605,9 @@ function menuAction(action: (entry: EntryView | null) => void) {
   action(entry);
 }
 
-// --- Barre d'adresse
+// --- Barre d'adresse (Ctrl+L, ou clic sur le titre)
 function editAddress() {
-  if (!listing.value) return;
-  address.value = listing.value.dir;
+  address.value = listing.value && !atHome.value ? listing.value.dir : "";
   editingAddress.value = true;
   void nextTick(() => {
     addressInput.value?.focus();
@@ -508,14 +620,14 @@ function onAddressKey(e: KeyboardEvent) {
   if (e.key === "Enter") {
     e.preventDefault();
     editingAddress.value = false;
-    void load(address.value);
+    if (address.value.trim()) void load(address.value);
   } else if (e.key === "Escape") {
     e.preventDefault();
     editingAddress.value = false;
   }
 }
 
-// --- Recherche dans le dossier affiché
+// --- Recherche dans le dossier affiché (sur l'accueil : tout l'index)
 const query = ref("");
 const result = ref<ExplorerSearch | null>(null);
 const pendingError = ref<string | null>(null);
@@ -543,9 +655,9 @@ watch(query, (text) => {
 });
 
 async function runSearch(text: string) {
-  if (!listing.value) return;
   const mine = ++searchSeq;
-  const r = await explorer.search(mine, text, listing.value.dir);
+  const dir = atHome.value ? "" : (listing.value?.dir ?? "");
+  const r = await explorer.search(mine, text, dir);
   if (mine !== searchSeq) return;
   if (r.error && result.value && resultItems.value.length > 0) {
     pendingError.value = r.error;
@@ -568,7 +680,7 @@ async function openHit(index: number, inFolder: boolean) {
   if (!hit) return;
   if (inFolder) {
     query.value = "";
-    return void load(hit.path);
+    return reveal(hit.path);
   }
   try {
     await explorer.open(hit.path, false, atOf(hit));
@@ -601,24 +713,19 @@ function onSearchKey(e: KeyboardEvent) {
   }
 }
 
-// --- Aperçu
-const preview = ref<Preview | null>(null);
-let previewSeq = 0;
-let previewTimer: number | undefined;
+// --- Aperçu en grand (jalon 14)
+function openViewer() {
+  if (!current.value || !previews.value.full) return;
+  viewing.value = true;
+}
 
-watch(
-  [() => current.value?.path, paneShown],
-  () => {
-    window.clearTimeout(previewTimer);
-    const entry = current.value;
-    if (!entry || !paneShown.value || !entry.valid) return;
-    const mine = ++previewSeq;
-    // Défilement rapide au clavier : on n'extrait que là où l'on s'arrête.
-    previewTimer = window.setTimeout(async () => {
-      const p = await explorer.preview(mine, entry.path);
-      if (mine === previewSeq) preview.value = p;
-    }, 120);
-  },
+function onViewerOpen(page: number | null) {
+  viewing.value = false;
+  void openEntry(current.value, false, page ? { page, line: null } : null);
+}
+
+const viewerPosition = computed(() =>
+  entries.value.length ? `${cursor.value + 1} sur ${entries.value.length.toLocaleString("fr-FR")}` : "",
 );
 
 // --- Clavier
@@ -626,6 +733,7 @@ let typed = "";
 let typedAt = 0;
 
 function onKey(e: KeyboardEvent) {
+  if (viewing.value) return;
   if (confirming.value) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -642,9 +750,8 @@ function onKey(e: KeyboardEvent) {
   if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
   const ctrl = e.ctrlKey;
   const k = e.key;
-  // Pendant une recherche, la liste du dossier est cachée : le clavier agit
-  // sur les résultats (après un clic sur l'un d'eux, le champ n'a plus le
-  // focus), jamais sur des fichiers qu'on ne voit pas.
+  // Pendant une recherche, le clavier agit sur les résultats, jamais sur des
+  // fichiers qu'on ne voit pas.
   if (searching.value) {
     if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(k)) onSearchKey(e);
     else if ((ctrl && (k === "f" || k === "F")) || k === "F3") {
@@ -657,17 +764,10 @@ function onKey(e: KeyboardEvent) {
     if (e.altKey && k === "ArrowLeft") return goBack(), true;
     if (e.altKey && k === "ArrowRight") return goForward(), true;
     if (e.altKey && k === "ArrowUp") return goUp(), true;
+    if (e.altKey && k === "Home") return openHome(), true;
     if (e.altKey && (k === "d" || k === "D")) return editAddress(), true;
-    if (e.altKey && (k === "p" || k === "P")) return (showPreview.value = !showPreview.value), true;
     if (e.altKey) return false;
-    if (ctrl && e.shiftKey && (k === "N" || k === "n")) return void newFolder(), true;
-    if (ctrl && e.shiftKey && (k === "C" || k === "c")) return void copyPaths(), true;
-    // Du texte est sélectionné (l'aperçu) : Ctrl+C le copie, comme partout.
-    if (ctrl && (k === "c" || k === "C") && window.getSelection()?.toString()) return false;
-    if (ctrl && (k === "c" || k === "C")) return toClip("copy"), true;
-    if (ctrl && (k === "x" || k === "X")) return toClip("move"), true;
-    if (ctrl && (k === "v" || k === "V")) return paste(), true;
-    if (ctrl && (k === "t" || k === "T")) return listing.value && newTab(listing.value.dir), true;
+    if (ctrl && (k === "t" || k === "T")) return newTab(tab.value?.dir ?? null), true;
     if (ctrl && (k === "w" || k === "W")) return closeTab(active.value), true;
     if (ctrl && k === "Tab") {
       const n = tabs.value.length;
@@ -675,32 +775,48 @@ function onKey(e: KeyboardEvent) {
     }
     if (ctrl && (k === "l" || k === "L")) return editAddress(), true;
     if ((ctrl && (k === "f" || k === "F")) || k === "F3") return searchInput.value?.focus(), true;
+    if (k === "F5") return refresh(), true;
+    // L'accueil n'a pas de fichiers : le reste du clavier ne s'y applique pas.
+    if (atHome.value) return false;
+    if (ctrl && e.shiftKey && (k === "N" || k === "n")) return void newFolder(), true;
+    if (ctrl && e.shiftKey && (k === "C" || k === "c")) return void copyPaths(), true;
+    // Du texte est sélectionné : Ctrl+C le copie, comme partout.
+    if (ctrl && (k === "c" || k === "C") && window.getSelection()?.toString()) return false;
+    if (ctrl && (k === "c" || k === "C")) return toClip("copy"), true;
+    if (ctrl && (k === "x" || k === "X")) return toClip("move"), true;
+    if (ctrl && (k === "v" || k === "V")) return paste(), true;
     if (ctrl && (k === "h" || k === "H")) return toggleHidden(), true;
     if (ctrl && (k === "a" || k === "A")) {
       selected.value = new Set(entries.value.map((x) => x.path));
       return true;
     }
+    const cols = columns();
+    const grid = viewMode.value !== "list";
     switch (k) {
       case "ArrowDown":
-        return move(1, e.shiftKey), true;
+        return move(cols, e.shiftKey), true;
       case "ArrowUp":
-        return move(-1, e.shiftKey), true;
+        return move(-cols, e.shiftKey), true;
+      case "ArrowRight":
+        return grid ? (move(1, e.shiftKey), true) : false;
+      case "ArrowLeft":
+        return grid ? (move(-1, e.shiftKey), true) : false;
       case "PageDown":
-        return move(15, e.shiftKey), true;
+        return move(grid ? cols * 3 : 15, e.shiftKey), true;
       case "PageUp":
-        return move(-15, e.shiftKey), true;
+        return move(grid ? -cols * 3 : -15, e.shiftKey), true;
       case "Home":
         return move(-entries.value.length, e.shiftKey), true;
       case "End":
         return move(entries.value.length, e.shiftKey), true;
       case "Enter":
         return void openEntry(current.value, ctrl), true;
+      case " ":
+        return openViewer(), true;
       case "Backspace":
         return goBack(), true;
       case "F2":
         return startRename(), true;
-      case "F5":
-        return refresh(), true;
       case "Delete":
         return askRecycle(), true;
       case "Escape":
@@ -708,7 +824,7 @@ function onKey(e: KeyboardEvent) {
         return true;
     }
     // Saisie au vol : taper « td » va au premier nom qui commence par « td ».
-    if (!ctrl && k.length === 1 && k !== " ") {
+    if (!ctrl && k.length === 1) {
       const now = Date.now();
       typed = now - typedAt > 800 ? k.toLowerCase() : typed + k.toLowerCase();
       typedAt = now;
@@ -735,11 +851,13 @@ function onDocMouseDown(e: MouseEvent) {
 // --- Démarrage
 const unlisten: Array<() => void> = [];
 let changeTimer: number | undefined;
+const onFocus = () => void readPreviews();
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("mousedown", onDocMouseDown);
   window.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("focus", onFocus);
   unlisten.push(await onStatus((s) => (status.value = s)));
   // Déjà ouvert, et appelé depuis la fenêtre de recherche (Ctrl+E) : un
   // nouvel onglet, pour ne pas perdre le dossier en cours.
@@ -747,38 +865,35 @@ onMounted(async () => {
   unlisten.push(await onTransfer(onTransferEvent));
   unlisten.push(
     await onDirChanged((dir) => {
-      void tree.refresh(dir);
-      if (dir !== listing.value?.dir || renaming.value) return;
+      if (atHome.value || dir !== listing.value?.dir || renaming.value) return;
       window.clearTimeout(changeTimer);
       changeTimer = window.setTimeout(refresh, 50);
     }),
   );
-  const [target, s, p] = await Promise.all([explorer.target(), api.status(), explorer.places()]);
+  const [target, s] = await Promise.all([explorer.target(), api.status(), readPreviews()]);
   status.value = s;
-  places.value = p;
-  tree.setRoots(p.drives);
-  if (options.showHidden) void tree.reload(true);
-  const home = p.places.find((x) => x.kind === "home")?.path;
-  const start = s.root ?? home ?? p.drives[0]?.path;
+  await loadHome();
   // Les onglets de la dernière fois, plus celui demandé (Ctrl+E, --explorer).
+  // Sans onglet enregistré : l'accueil.
   const saved = savedTabs();
-  tabs.value = (saved?.dirs.length ? saved.dirs : start ? [start] : []).map(makeTab);
+  tabs.value = (saved?.dirs.length ? saved.dirs : [null]).map(makeTab);
   active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
   if (target) {
-    // Un onglet déjà sur ce dossier sert ; sinon, un de plus. (Un fichier
-    // demandé ouvre un onglet de plus, sur son dossier, fichier sélectionné.)
-    const i = tabs.value.findIndex((t) => t.dir.toLowerCase() === target.toLowerCase());
+    const i = tabs.value.findIndex((t) => t.dir !== null && t.dir.toLowerCase() === target.toLowerCase());
     if (i >= 0) active.value = i;
     else {
       tabs.value.push(makeTab(target));
       active.value = tabs.value.length - 1;
     }
   }
-  if (tab.value) await load(tab.value.dir, { push: false });
-  // Un dossier de la dernière fois a disparu : l'onglet repart du départ.
-  if (!listing.value && start && tab.value) {
-    tab.value.dir = start;
-    await load(start, { push: false });
+  const t = tab.value;
+  if (t && t.dir !== null) {
+    await load(t.dir, { push: false });
+    // Un dossier de la dernière fois a disparu : l'onglet repart de l'accueil.
+    if (!listing.value) {
+      t.dir = "";
+      openHome(false);
+    }
   }
 });
 
@@ -786,18 +901,23 @@ onUnmounted(() => {
   unlisten.forEach((f) => f());
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("mousedown", onDocMouseDown);
+  window.removeEventListener("focus", onFocus);
 });
 
-// --- Barre d'état
+// --- Titre et barre d'état
+const title = computed(() => (atHome.value ? "Accueil" : (listing.value?.crumbs.at(-1)?.name ?? "")));
+
 /** Les mentions de la barre d'état, affichées côte à côte (comme Windows). */
 const statusParts = computed<string[]>(() => {
   const l = listing.value;
-  if (!l) return [];
+  if (atHome.value || !l) return [];
   const parts = [`${l.entries.length.toLocaleString("fr-FR")} élément${l.entries.length > 1 ? "s" : ""}`];
   const chosen = entries.value.filter((e) => selected.value.has(e.path));
   if (chosen.length > 1) {
     const bytes = chosen.reduce((sum, e) => sum + (e.dir ? 0 : e.size), 0);
     parts.push(`${chosen.length} sélectionnés (${size(bytes)})`);
+  } else if (chosen.length === 1) {
+    parts.push(chosen[0].name);
   }
   if (l.hidden) parts.push(`${l.hidden} caché${l.hidden > 1 ? "s" : ""} (Ctrl+H)`);
   if (l.unreadable) parts.push(`${l.unreadable} illisible${l.unreadable > 1 ? "s" : ""}`);
@@ -805,8 +925,7 @@ const statusParts = computed<string[]>(() => {
   return parts;
 });
 
-// Jalon 13 : l'explorateur passe d'abord ; l'index n'est plus qu'une courte
-// mention en bas à droite (cliquable : les réglages), sauf s'il a un problème.
+// L'index au second plan (jalon 13) : une courte mention, cliquable.
 const indexLine = computed(() => {
   const s = status.value;
   if (!s) return "";
@@ -836,18 +955,16 @@ const indexTitle = computed(() => {
 
 const searchPlaceholder = computed(() => {
   if (status.value?.phase === "noFolder") return "Rechercher (sans index)";
-  const name = listing.value?.crumbs.at(-1)?.name;
-  return listing.value?.searchable && name ? "Rechercher dans ce dossier" : "Rechercher dans les dossiers indexés";
+  if (atHome.value) return "Rechercher un fichier, un passage…";
+  return listing.value?.searchable ? "Rechercher dans ce dossier" : "Rechercher dans les dossiers indexés";
 });
 
-// L'icône de dossier de Windows, pour les onglets.
-want(["dir"]);
-const dirIcon = computed(() => icons.get("dir")?.image ?? null);
+const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" : "asc"}`);
 </script>
 
 <template>
-  <div class="explorer">
-    <nav class="tabs" role="tablist" aria-label="Onglets">
+  <div class="explorer" :style="subject ? { '--subject': subject.color } : undefined">
+    <nav v-if="tabs.length > 1" class="tabs" role="tablist" aria-label="Onglets">
       <div
         v-for="(t, i) in tabs"
         :key="t.id"
@@ -855,80 +972,53 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
         role="tab"
         :class="{ on: i === active }"
         :aria-selected="i === active"
-        :title="t.dir"
+        :title="t.dir ?? 'Accueil'"
         @mousedown.left="switchTab(i)"
         @auxclick.prevent="$event.button === 1 && closeTab(i)"
         @mousedown.middle.prevent
-        @dragover="dnd.over($event, t.dir)"
-        @drop.prevent="onDrop(t.dir, $event)"
+        @dragover="t.dir && dnd.over($event, t.dir)"
+        @drop.prevent="t.dir && onDrop(t.dir, $event)"
       >
-        <img v-if="dirIcon" class="tab-ico" :src="dirIcon" alt="" />
         <span class="tab-name">{{ tabName(t) }}</span>
-        <button
-          v-if="tabs.length > 1"
-          class="tab-close"
-          title="Fermer l'onglet (Ctrl+W)"
-          aria-label="Fermer l'onglet"
-          @mousedown.stop
-          @click="closeTab(i)"
-        >
+        <button class="tab-close" title="Fermer l'onglet (Ctrl+W)" aria-label="Fermer l'onglet" @mousedown.stop @click="closeTab(i)">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" /></svg>
         </button>
       </div>
-      <button
-        class="tab-new"
-        title="Nouvel onglet (Ctrl+T)"
-        aria-label="Nouvel onglet"
-        @click="listing && newTab(listing.dir)"
-      >
+      <button class="tab-new" title="Nouvel onglet (Ctrl+T)" aria-label="Nouvel onglet" @click="newTab(tab?.dir ?? null)">
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
       </button>
     </nav>
 
-    <header class="toolbar">
+    <header class="top">
       <div class="nav">
-        <button class="icon" title="Précédent (Alt+←)" aria-label="Précédent" :disabled="!back.length" @click="goBack">
+        <button class="icon" title="Précédent (Alt+←)" aria-label="Précédent" :disabled="!canBack" @click="goBack">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4.5M9 5 4 10l5 5" /></svg>
         </button>
-        <button class="icon" title="Suivant (Alt+→)" aria-label="Suivant" :disabled="!forward.length" @click="goForward">
+        <button class="icon" title="Suivant (Alt+→)" aria-label="Suivant" :disabled="!canForward" @click="goForward">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11.5M11 5l5 5-5 5" /></svg>
         </button>
-        <button class="icon" title="Dossier parent (Alt+↑)" aria-label="Dossier parent" :disabled="!listing?.parent" @click="goUp">
+        <button class="icon" title="Dossier parent (Alt+↑)" aria-label="Dossier parent" :disabled="atHome" @click="goUp">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.5M5 9l5-5 5 5" /></svg>
-        </button>
-        <button class="icon" title="Actualiser (F5)" aria-label="Actualiser" @click="refresh">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3.5H12" /></svg>
         </button>
       </div>
 
-      <div class="address" :class="{ editing: editingAddress }" @click.self="editAddress">
+      <div class="title" :class="{ editing: editingAddress }">
         <input
           v-if="editingAddress"
           ref="addressInput"
           v-model="address"
           class="address-input"
           spellcheck="false"
+          placeholder="Chemin d'un dossier (D:\…)"
           aria-label="Adresse"
           @keydown="onAddressKey"
           @blur="editingAddress = false"
         />
-        <span v-else-if="listing" class="trail" @click.self="editAddress">
-          <template v-for="(c, i) in listing.crumbs" :key="c.path">
-            <svg v-if="i > 0" class="sep" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
-            <button
-              class="crumb"
-              :class="{ last: i === listing.crumbs.length - 1 }"
-              :title="c.path"
-              @click="go(c.path)"
-              @dragover="onCrumbOver($event, c.path)"
-              @drop.prevent="onDrop(c.path, $event)"
-            >
-              {{ c.name }}
-            </button>
-          </template>
-          <span class="grow" title="Saisir un chemin (Ctrl+L)" @click="editAddress"></span>
-        </span>
-        <span v-if="loading" class="pulse" aria-hidden="true"></span>
+        <button v-else class="title-button" title="Saisir un chemin (Ctrl+L)" @click="editAddress">
+          <span v-if="!atHome" class="subject-dot" aria-hidden="true"></span>
+          <h1>{{ title }}</h1>
+          <span v-if="loading" class="pulse" aria-hidden="true"></span>
+        </button>
       </div>
 
       <label class="search" :class="{ off: status?.phase === 'noFolder' }">
@@ -950,66 +1040,132 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
       </label>
 
       <div class="actions">
-        <button class="tool" title="Nouveau dossier (Ctrl+Maj+N)" @click="newFolder">
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5zM10 8.5v5M7.5 11h5" />
-          </svg>
-          <span>Nouveau dossier</span>
-        </button>
+        <template v-if="!atHome">
+          <button class="tool" title="Nouveau dossier (Ctrl+Maj+N)" @click="newFolder">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5zM10 8.5v5M7.5 11h5" />
+            </svg>
+            <span>Nouveau dossier</span>
+          </button>
+          <div class="seg" role="group" aria-label="Affichage">
+            <button :class="{ on: viewMode === 'large' }" :aria-pressed="viewMode === 'large'" title="Grandes vignettes" aria-label="Grandes vignettes" @click="viewMode = 'large'">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1" /><rect x="11" y="3" width="6" height="6" rx="1" /><rect x="3" y="11" width="6" height="6" rx="1" /><rect x="11" y="11" width="6" height="6" rx="1" /></svg>
+            </button>
+            <button :class="{ on: viewMode === 'small' }" :aria-pressed="viewMode === 'small'" title="Petites vignettes" aria-label="Petites vignettes" @click="viewMode = 'small'">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="4" height="4" /><rect x="8" y="3" width="4" height="4" /><rect x="13" y="3" width="4" height="4" /><rect x="3" y="8" width="4" height="4" /><rect x="8" y="8" width="4" height="4" /><rect x="13" y="8" width="4" height="4" /><rect x="3" y="13" width="4" height="4" /><rect x="8" y="13" width="4" height="4" /><rect x="13" y="13" width="4" height="4" /></svg>
+            </button>
+            <button :class="{ on: viewMode === 'list' }" :aria-pressed="viewMode === 'list'" title="Liste détaillée" aria-label="Liste détaillée" @click="viewMode = 'list'">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12" /></svg>
+            </button>
+          </div>
+          <label v-if="viewMode !== 'list'" class="sort">
+            <span class="visually-hidden">Trier par</span>
+            <select :value="sortValue" aria-label="Trier par" @change="setSort(($event.target as HTMLSelectElement).value)">
+              <option value="name:asc">Nom</option>
+              <option value="modified:desc">Plus récents</option>
+              <option value="modified:asc">Plus anciens</option>
+              <option value="size:desc">Plus gros</option>
+              <option value="kind:asc">Type</option>
+            </select>
+          </label>
+          <button
+            class="icon"
+            title="Aperçu en grand (Espace)"
+            aria-label="Aperçu en grand"
+            :disabled="!current || !previews.full"
+            @click="openViewer"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5z" /><circle cx="10" cy="10" r="2.2" /></svg>
+          </button>
+        </template>
         <button class="icon" title="Réglages" aria-label="Réglages" @click="openSettings()">
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <circle cx="10" cy="10" r="2.6" />
-            <path
-              d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1 4.7 4.7"
-            />
+            <path d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1 4.7 4.7" />
           </svg>
         </button>
       </div>
     </header>
 
     <div class="main">
-      <Sidebar
-        :places="places"
-        :current="listing?.dir ?? ''"
+      <Home
+        v-if="atHome && !searching"
+        :view="homeView"
+        :thumbnails="previews.thumbnails"
         @go="go"
-        @drop="onDrop"
+        @reveal="reveal"
         @open-tab="(p) => newTab(p, false)"
-      />
-
-      <SearchResults
-        v-if="searching"
-        :response="result"
-        :snippets="snippets"
-        :cursor="hitCursor"
-        :pending="pendingError"
-        @pick="(i) => (hitCursor = i)"
-        @open="(i) => openHit(i, false)"
-        @show="(i) => openHit(i, true)"
-      />
-      <FileList
-        v-else
-        ref="list"
-        :entries="entries"
-        :loaded="!!listing"
-        :selected="selected"
-        :cursor="cursor"
-        :renaming="renaming"
-        :sort="options.sort"
-        :descending="options.descending"
-        :cut="cutSet"
-        :dir="listing?.dir ?? ''"
-        @pick="pick"
-        @drag="onDrag"
         @drop="onDrop"
-        @open-tab="(i) => entries[i] && newTab(entries[i].path, false)"
-        @open="(i) => openEntry(entries[i] ?? null)"
-        @menu="openMenu"
-        @sort="sortBy"
-        @rename="rename"
-        @cancel-rename="renaming = null"
+        @changed="(v) => (homeView = v)"
+        @say="say"
       />
-
-      <PreviewPane v-if="paneShown && !searching" :entry="current" :preview="preview" :count="entries.length" />
+      <div v-else class="panel">
+        <Steps
+          v-if="!atHome && listing"
+          :crumbs="listing.crumbs"
+          :subject-from="subjectFrom"
+          :places="homeView?.places ?? []"
+          :drives="homeView?.drives ?? []"
+          :show-hidden="options.showHidden"
+          @go="go"
+          @home="openHome()"
+          @drop="onDrop"
+          @open-tab="(p) => newTab(p, false)"
+        />
+        <SearchResults
+          v-if="searching"
+          :response="result"
+          :snippets="snippets"
+          :cursor="hitCursor"
+          :pending="pendingError"
+          @pick="(i) => (hitCursor = i)"
+          @open="(i) => openHit(i, false)"
+          @show="(i) => openHit(i, true)"
+        />
+        <Grid
+          v-else-if="viewMode !== 'list'"
+          ref="pane"
+          :entries="entries"
+          :loaded="!!listing"
+          :selected="selected"
+          :cursor="cursor"
+          :renaming="renaming"
+          :cut="cutSet"
+          :dir="listing?.dir ?? ''"
+          :tiles="viewMode === 'small' ? 'small' : 'large'"
+          :thumbnails="previews.thumbnails"
+          @pick="pick"
+          @drag="onDrag"
+          @drop="onDrop"
+          @open-tab="(i) => entries[i] && newTab(entries[i].path, false)"
+          @open="(i) => openEntry(entries[i] ?? null)"
+          @menu="openMenu"
+          @rename="rename"
+          @cancel-rename="renaming = null"
+        />
+        <FileList
+          v-else
+          ref="pane"
+          :entries="entries"
+          :loaded="!!listing"
+          :selected="selected"
+          :cursor="cursor"
+          :renaming="renaming"
+          :sort="options.sort"
+          :descending="options.descending"
+          :cut="cutSet"
+          :dir="listing?.dir ?? ''"
+          @pick="pick"
+          @drag="onDrag"
+          @drop="onDrop"
+          @open-tab="(i) => entries[i] && newTab(entries[i].path, false)"
+          @open="(i) => openEntry(entries[i] ?? null)"
+          @menu="openMenu"
+          @sort="sortBy"
+          @rename="rename"
+          @cancel-rename="renaming = null"
+        />
+      </div>
     </div>
 
     <TransferPanel :transfers="transfers" @cancel="(id) => explorer.cancelTransfer(id)" @dismiss="dismissTransfer" />
@@ -1023,40 +1179,33 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
         <span v-if="status?.phase === 'indexing' || status?.phase === 'error' || status?.phase === 'readOnly'" class="state-dot" aria-hidden="true"></span>
         {{ indexLine }}
       </button>
-      <span class="toggles">
-        <button
-          class="toggle"
-          :class="{ on: options.showHidden }"
-          title="Fichiers cachés (Ctrl+H)"
-          aria-label="Fichiers cachés"
-          :aria-pressed="options.showHidden"
-          @click="toggleHidden"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5z" />
-            <circle cx="10" cy="10" r="2.2" />
-          </svg>
-        </button>
-        <button
-          v-if="wide"
-          class="toggle"
-          :class="{ on: showPreview }"
-          title="Volet d'aperçu (Alt+P)"
-          aria-label="Volet d'aperçu"
-          :aria-pressed="showPreview"
-          @click="showPreview = !showPreview"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M12 4v12" /></svg>
-        </button>
-      </span>
+      <button
+        v-if="!atHome"
+        class="toggle"
+        :class="{ on: options.showHidden }"
+        title="Fichiers cachés (Ctrl+H)"
+        aria-label="Fichiers cachés"
+        :aria-pressed="options.showHidden"
+        @click="toggleHidden"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M3 3l14 14M8.2 5.3A7.7 7.7 0 0 1 10 5c4.8 0 7.5 5 7.5 5a12.6 12.6 0 0 1-2.2 2.8M5.4 6.6A12.4 12.4 0 0 0 2.5 10s2.7 5 7.5 5a7.4 7.4 0 0 0 3.2-.7" />
+        </svg>
+      </button>
     </footer>
 
     <ul v-if="menu" class="menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
       <template v-if="menu.entry">
         <li><button role="menuitem" @click="menuAction(() => openEntry(current))">Ouvrir <kbd>Entrée</kbd></button></li>
+        <li v-if="!menu.entry.dir && previews.full">
+          <button role="menuitem" @click="menuAction(() => openViewer())">Aperçu en grand <kbd>Espace</kbd></button>
+        </li>
         <li v-if="menu.entry.dir">
-          <button role="menuitem" @click="menuAction((e) => e && newTab(e.path))">
-            Ouvrir dans un nouvel onglet
+          <button role="menuitem" @click="menuAction((e) => e && newTab(e.path))">Ouvrir dans un nouvel onglet</button>
+        </li>
+        <li v-if="menu.entry.dir">
+          <button role="menuitem" @click="menuAction((e) => togglePin(e))">
+            {{ pinned(menu.entry.path) ? "Retirer de l'accueil" : "Épingler à l'accueil" }}
           </button>
         </li>
         <li>
@@ -1083,6 +1232,15 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
         <li><button role="menuitem" @click="menuAction(() => refresh())">Actualiser <kbd>F5</kbd></button></li>
       </template>
     </ul>
+
+    <Viewer
+      v-if="viewing && current"
+      :entry="current"
+      :position="viewerPosition"
+      @close="viewing = false"
+      @open="onViewerOpen"
+      @step="(d) => move(d, false)"
+    />
 
     <div v-if="confirming" class="veil" @mousedown.self="confirming = null">
       <div class="dialog" role="alertdialog" aria-labelledby="confirm-title">
@@ -1111,60 +1269,41 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   display: flex;
   flex-direction: column;
   position: relative;
-  background: var(--surface);
+  background: var(--rail);
 }
 
-/* --- Onglets : des intercalaires posés sur le calque */
+/* --- Onglets (seulement s'il y en a plusieurs) */
 .tabs {
   display: flex;
   align-items: flex-end;
-  gap: 1px;
-  padding: 6px 8px 0;
-  background: var(--rail);
+  gap: 2px;
+  padding: 8px 14px 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .tab {
-  position: relative;
   flex: 0 1 200px;
   min-width: 90px;
-  height: 32px;
+  height: 30px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 6px 0 10px;
-  border-radius: var(--r-float) var(--r-float) 0 0;
+  gap: 6px;
+  padding: 0 6px 0 12px;
+  border-radius: 9px;
   color: var(--text-2);
   cursor: default;
 }
 
 .tab:hover:not(.on) {
   background: var(--hover);
-  color: var(--text);
 }
 
 .tab.on {
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
-}
-
-/* Un filet entre deux onglets inactifs, comme des intercalaires. */
-.tab:not(.on) + .tab:not(.on)::before {
-  content: "";
-  position: absolute;
-  left: -1px;
-  top: 9px;
-  bottom: 9px;
-  width: 1px;
-  background: var(--rule-strong);
-}
-
-.tab-ico {
-  flex: none;
-  width: 16px;
-  height: 16px;
+  box-shadow: inset 0 0 0 1px var(--rule);
 }
 
 .tab-name {
@@ -1181,7 +1320,7 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: var(--r-row);
+  border-radius: 6px;
   background: transparent;
   color: var(--text-2);
   cursor: pointer;
@@ -1191,20 +1330,12 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 .tab-close {
   width: 20px;
   height: 20px;
-  opacity: 0;
-}
-
-.tab:hover .tab-close,
-.tab.on .tab-close,
-.tab-close:focus-visible {
-  opacity: 1;
 }
 
 .tab-new {
   align-self: center;
   width: 28px;
   height: 26px;
-  margin-left: 4px;
 }
 
 .tab-close svg,
@@ -1223,32 +1354,32 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   color: var(--text);
 }
 
-/* --- Barre d'outils */
-.toolbar {
+/* --- Barre du haut */
+.top {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px 8px;
-  border-bottom: 1px solid var(--rule);
+  gap: 10px;
+  padding: 10px 16px;
+  flex-wrap: wrap;
 }
 
 .nav,
 .actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: none;
 }
 
 .icon,
 .tool,
 .toggle {
-  height: 30px;
+  height: 34px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  border: 0;
+  gap: 7px;
+  border: 1px solid transparent;
   border-radius: var(--r-field);
   background: transparent;
   color: var(--text);
@@ -1256,11 +1387,12 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 }
 
 .icon {
-  width: 32px;
+  width: 34px;
 }
 
 .tool {
-  padding: 0 10px 0 8px;
+  padding: 0 12px 0 10px;
+  border-color: var(--rule);
   white-space: nowrap;
 }
 
@@ -1277,9 +1409,10 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 
 .icon svg,
 .tool svg,
-.toggle svg {
-  width: 18px;
-  height: 18px;
+.toggle svg,
+.seg svg {
+  width: 17px;
+  height: 17px;
   flex: none;
   fill: none;
   stroke: currentColor;
@@ -1288,103 +1421,73 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   stroke-linejoin: round;
 }
 
-.address,
-.search {
-  height: 32px;
+.title {
+  flex: 1 1 200px;
+  min-width: 0;
   display: flex;
   align-items: center;
+}
+
+.title-button {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: var(--r-field);
+  background: transparent;
+  padding: 4px 8px;
+  cursor: text;
+}
+
+.title-button:hover {
+  background: var(--hover);
+}
+
+.subject-dot {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 3px;
+  background: var(--subject);
+}
+
+h1 {
+  margin: 0;
+  min-width: 0;
+  font: 600 var(--t-title) / 1.2 var(--din);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.address-input {
+  flex: 1;
+  height: 38px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-field);
+  padding: 0 12px;
+  background: var(--field);
+  outline: none;
+  user-select: text;
+}
+
+.search {
+  flex: 0 1 340px;
+  min-width: 180px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px 0 12px;
   border: 1px solid var(--rule);
   border-radius: var(--r-field);
   background: var(--field);
 }
 
-.address {
-  flex: 1;
-  min-width: 0;
-  padding: 0 4px;
-  overflow: hidden;
-  cursor: text;
-}
-
-.address.editing,
 .search:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
-}
-
-.address-input {
-  flex: 1;
-  height: 100%;
-  border: 0;
-  padding: 0 6px;
-  background: transparent;
-  outline: none;
-  user-select: text;
-}
-
-.crumb {
-  flex: none;
-  max-width: 220px;
-  border: 0;
-  border-radius: var(--r-row);
-  background: transparent;
-  padding: 3px 6px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.crumb.last {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.crumb:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.sep {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  fill: none;
-  stroke: var(--text-2);
-  stroke-width: 1.4;
-  opacity: 0.7;
-}
-
-/* Fil d'Ariane trop long : les premiers dossiers sortent par la gauche, le
-   dossier affiché reste visible. L'espace qui suit les crumbs absorbe la place
-   libre tant qu'il y en a (crumbs à gauche) ; sinon `flex-end` fait déborder
-   le début. */
-.trail {
-  flex: 1;
-  min-width: 0;
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 1px;
-  padding-left: 4px;
-  overflow: hidden;
-  /* Le début d'un chemin trop long s'efface au lieu d'être coupé net. */
-  mask-image: linear-gradient(to right, transparent 0, #000 12px);
-}
-
-.grow {
-  flex: 1 1 0;
-  min-width: 0;
-  align-self: stretch;
-}
-
-.search {
-  width: clamp(200px, 26vw, 320px);
-  flex: none;
-  gap: 8px;
-  padding: 0 8px 0 10px;
 }
 
 .search input {
@@ -1407,12 +1510,8 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   flex: none;
   fill: none;
   stroke: var(--text-2);
-  stroke-width: 1.6;
+  stroke-width: 1.7;
   stroke-linecap: round;
-}
-
-.search:focus-within .lens {
-  stroke: var(--accent);
 }
 
 .search-key {
@@ -1424,13 +1523,57 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   display: none;
 }
 
+.seg {
+  display: flex;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-field);
+  overflow: hidden;
+}
+
+.seg button {
+  width: 34px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.seg button:hover {
+  color: var(--text);
+}
+
+.seg button.on {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sort select {
+  height: 34px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-field);
+  background: var(--field);
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .pulse {
   flex: none;
   width: 6px;
   height: 6px;
-  margin: 0 8px 0 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--subject);
   animation: breathe 1.2s ease-in-out infinite;
 }
 
@@ -1440,12 +1583,22 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   }
 }
 
-/* --- Corps */
+/* --- Corps : le panneau (escalier + grille), ou l'accueil */
 .main {
   flex: 1;
   min-height: 0;
   display: flex;
-  position: relative;
+}
+
+.panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  margin: 0 16px 10px;
+  border-radius: var(--r-panel);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  overflow: hidden;
 }
 
 /* --- Barre d'état */
@@ -1454,9 +1607,7 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   align-items: center;
   gap: 14px;
   height: 30px;
-  padding: 0 6px 0 14px;
-  border-top: 1px solid var(--rule);
-  background: var(--rail);
+  padding: 0 12px 4px 18px;
   font: var(--t-small) / 1 var(--din);
   color: var(--text-2);
 }
@@ -1475,6 +1626,12 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   gap: 18px;
 }
 
+.parts span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .notice {
   font-family: var(--ui);
   color: var(--text);
@@ -1489,10 +1646,10 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--r-row);
+  border-radius: 6px;
   background: transparent;
   color: var(--text-2);
   font: inherit;
@@ -1524,17 +1681,9 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   animation: breathe 1.4s ease-in-out infinite;
 }
 
-.toggles {
-  flex: none;
-  display: flex;
-  gap: 2px;
-  padding-left: 8px;
-  border-left: 1px solid var(--rule);
-}
-
 .toggle {
-  width: 28px;
-  height: 22px;
+  width: 30px;
+  height: 24px;
   color: var(--text-2);
 }
 
@@ -1550,17 +1699,17 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 
 .toggle.on {
   background: var(--sel);
-  color: var(--accent);
+  color: var(--text);
 }
 
 /* --- Menu contextuel */
 .menu {
   position: fixed;
   z-index: 10;
-  min-width: 240px;
+  min-width: 250px;
   list-style: none;
   margin: 0;
-  padding: 4px;
+  padding: 5px;
   border: 1px solid var(--rule);
   border-radius: var(--r-float);
   background: var(--raise);
@@ -1569,12 +1718,12 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 
 .menu button {
   width: 100%;
-  height: 28px;
+  height: 30px;
   display: flex;
   align-items: center;
   gap: 16px;
   border: 0;
-  border-radius: var(--r-row);
+  border-radius: 7px;
   background: transparent;
   padding: 0 8px 0 10px;
   text-align: left;
@@ -1629,15 +1778,16 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
 
 .dialog h2 {
   margin: 0 0 12px;
-  font: 600 16px / 1.35 var(--ui-display);
+  font: 600 16px / 1.35 var(--din);
 }
 
 .doomed {
   margin: 0 0 12px;
   padding: 8px 12px;
   list-style: none;
-  border-radius: var(--r-field);
+  border-radius: 8px;
   background: var(--field);
+  border: 1px solid var(--rule);
   max-height: 160px;
   overflow: auto;
   word-break: break-word;
@@ -1663,18 +1813,28 @@ const dirIcon = computed(() => icons.get("dir")?.image ?? null);
   gap: 8px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1240px) {
   .tool span {
     display: none;
   }
 
   .tool {
-    width: 32px;
+    width: 34px;
     padding: 0;
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 1120px) {
+  .sort {
+    display: none;
+  }
+
+  .search {
+    flex-basis: 260px;
+  }
+}
+
+@media (max-width: 760px) {
   .search-key {
     display: none;
   }
