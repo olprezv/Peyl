@@ -26,7 +26,14 @@ headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l
     aperçus de tout type (planche 4), l'ambiance sombre « atelier » à couleur par matière.
   - **demandé par l'auteur : une option d'aperçus pour tout type de fichier** (vignettes de
     Windows pour tout, aperçu complet quand c'est possible).
-- Prochaine étape : le **jalon 14**, l'implémentation de cette direction, sur feu vert.
+- **Jalon 14 codé et commité (2026-11-14), à finir** : accueil éditable, escalier
+  d'intercalaires, grille de vignettes (Windows + PDF par Windows.Data.Pdf), aperçu en grand
+  (Espace), réglages d'aperçu. 276 tests verts. **Reste** : écrire `docs/jalon14.md` ; tester
+  le vrai pont (quitter l'appli installée, puis lancer `target/debug/indexfiles-app.exe
+  --hidden --explorer <dossier>` avec INDEXFILES_TRACE=1) ; `npm run bundle` ; ajouter
+  `runtimeobject` et `shcore` à la liste des DLL de CLAUDE.md. Retirés : arbre, volet d'aperçu
+  latéral (Alt+P), bouton Actualiser, barre d'onglets quand il n'y en a qu'un. Une fenêtre
+  d'explorateur cachée a été ouverte par erreur dans l'appli installée (sans effet).
 
 ## À faire par l'auteur
 - **Réinstaller l'application** avec l'installeur du jalon 13 (`docs/jalon12.md`,
