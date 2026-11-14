@@ -1,33 +1,43 @@
 # À faire à la reprise (état au 2026-11-14)
 
-Jalon 15 **terminé et commité** (`docs/jalon15.md`) : vignettes faites par deux threads
-(file à deux étages, pages de PDF d'abord), cache des vignettes sur le disque
-(`<données>/vignettes`, 256 Mo, « Vider » dans les réglages) : la vignette d'un PDF passe
-de 192 ms à 2 ms au lancement suivant. **Aperçu Office écarté** après une sonde : les
-modules d'aperçu d'Office lancent Word/PowerPoint invisibles ; `WINWORD.EXE` (186 Mo) est
-resté ouvert, le `.docx` a été refusé (`0x80004005`), seul le `.pptx` s'est affiché. Le
-Word laissé par la sonde a été arrêté. 281 tests verts. Installeur reconstruit
+Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
+- **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
+  vignettes demandées seulement quand le défilement se calme, un seul PDF rendu à la fois,
+  images servies par les protocoles `ifimg`/`ifmedia` au lieu de base64 ; CPU d'un
+  défilement complet ≈ −50 %, mémoire privée −34 % ;
+- **vue compacte** sans aperçu (4e bouton de la barre) ;
+- **aperçu Office maison** (DOCX, PPTX, XLSX lus par IndexFiles, sans Office) ; **vidéos et
+  sons** dans l'aperçu en grand ; vignettes oubliées à la Corbeille ;
+- **lien avec Norl** : « Téléchargé depuis … · Ouvrir la page dans Norl » (flux
+  `Zone.Identifier`), « Ouvrir dans Norl » (`.html`, `.url`), `indexfiles-app --search`.
+
+298 tests verts. Installeur reconstruit
 (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`). Rien n'est en cours.
 
-Jalon 14 (avant) : escalier d'intercalaires, grille de vignettes, aperçu en grand, accueil
-éditable, ambiance « atelier » (`docs/jalon14.md` ; maquettes :
-https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).
+**Norl** (`D:\Code\Norl`, le navigateur de l'auteur) : commit sur la branche **locale**
+`indexfiles` (téléchargements ouverts dans IndexFiles, mot-clé `!f` dans la palette,
+réglage « Ouvrir avec IndexFiles ») ; 1784 tests et typecheck verts. **Ni poussée ni
+fusionnée** : chez Norl, fusionner publie une version chez ses amis.
+
+Jalons 14-15 (avant) : escalier d'intercalaires, grille de vignettes, aperçu en grand,
+accueil éditable (maquettes : https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo) ; deux
+threads et cache disque des vignettes ; aperçu par les modules d'Office écarté.
 
 Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`) :
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- Attendre l'avis de l'auteur sur la vraie fenêtre. **Pas encore validés** : l'accueil en
-  cartes par matière (planche « 1 bis ») et l'ambiance « atelier ».
-- **Décision à prendre par l'auteur** (`docs/jalon15.md`, section 4) : aperçu natif pour
-  les modules de Windows seulement (texte, polices, RTF, courriels), ou aperçu Office en
-  option désactivée par défaut, ou rien.
-- Suite possible (sur demande seulement) : `docs/jalon15.md`, section 7.
+- Attendre l'avis de l'auteur sur la vraie fenêtre (fluidité dans Téléchargements, vue
+  compacte, aperçu Office maison). **Pas encore validés** : l'accueil en cartes par matière
+  et l'ambiance « atelier ».
+- Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9.
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 15 (`docs/jalon12.md`,
-  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon14.md`, section 9,
-  et `docs/jalon15.md`, section 6. L'installeur n'a pas été lancé pendant le jalon.
+- **Réinstaller l'application** avec l'installeur du jalon 16 (`docs/jalon12.md`,
+  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon16.md`, section 8.
+  L'installeur n'a pas été lancé pendant le jalon.
+- **Norl** : essayer la branche `indexfiles` avec `npm run dev` dans `D:\Code\Norl`, puis
+  décider de la PR (la fusionner la publie).
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
   sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
   bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
@@ -50,6 +60,10 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   `explorer.exe` a ses propres limites).
 
 ## Questions réglées
+- Jalon 16 : aperçu Office par lecture maison du ZIP/XML (pas d'Office lancé, pas de
+  `v-html`) ; images par protocoles internes (`ifimg`, `ifmedia`) au lieu de base64 ; lien
+  avec Norl par arguments de lancement seulement (aucun serveur local, aucun port) ; Norl
+  modifié sur une branche locale, jamais poussée sans demande.
 - Jalon 15 : « vas-y » compris comme les trois pistes du jalon 14 ; deux threads (pas
   plus : laptop modeste) ; cache disque dans le dossier de données, pas dans l'index ;
   aperçu Office écarté (processus Office laissés derrière lui).

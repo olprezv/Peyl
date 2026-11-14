@@ -78,8 +78,16 @@ est écrit de zéro.
     (`<données>/vignettes`, 256 Mo). Aperçu Office (`IPreviewHandler`) essayé par une
     sonde puis écarté : il lance Word/PowerPoint invisibles, et Word ne se referme pas.
     **✔ terminé** (explication et mesures : `docs/jalon15.md`)
-   - La suite (pistes de `docs/jalon15.md` section 7, `docs/jalon11.md` section 11 et
+16. Performance de l'explorateur (vignettes seulement quand le défilement se calme, un PDF
+    à la fois, protocoles `ifimg`/`ifmedia` au lieu de base64), vue compacte sans aperçu,
+    aperçu Office maison (`extract/document.rs`), vidéos et sons, lien avec Norl (`web.rs` ;
+    côté Norl : branche locale `indexfiles` de `D:\Code\Norl`, ni poussée ni fusionnée).
+    **✔ terminé** (explication et mesures : `docs/jalon16.md`)
+   - La suite (pistes de `docs/jalon16.md` section 9, `docs/jalon11.md` section 11 et
      `docs/jalon12.md`) ne démarre que sur demande explicite.
+   - Norl (`D:\Code\Norl`) est le **navigateur** de l'auteur, un autre dépôt avec ses
+     propres règles (son README) : fusionner une PR y publie une version chez ses amis. Ne
+     jamais pousser ni fusionner sans demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -150,7 +158,10 @@ L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour
 essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
 écraser l'index réel de l'utilisateur. Pour l'application, définir
 `INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer ;
-`INDEXFILES_TRACE=1` journalise les commandes sur stderr. Ne pas faire de captures
+`INDEXFILES_TRACE=1` journalise les commandes sur stderr (jalon 16 : avec aussi les
+tâches longues et temps d'affichage de l'interface ; `INDEXFILES_PERF=defile` ajoute un
+défilement automatique ; `tools/mesure-explorateur.ps1` mesure CPU, mémoire et vignettes
+sur un dossier, application cachée, voir `docs/jalon16.md`). Ne pas faire de captures
 d'écran ni simuler de frappes : l'écran est celui de l'auteur, souvent en cours
 d'utilisation. Pour voir l'interface, la rendre hors écran avec
 `tools/apercu-ui/rendre.sh` (Chrome headless, faux pont Tauri, données inventées ; voir
@@ -170,13 +181,17 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
 (`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32,
-shlwapi, runtimeobject et shcore : watcher, priorités, mémoire ; lecteurs, dossiers connus,
-Corbeille au jalon 10 ; copie, déplacement, dates locales, icônes, programme associé au
-jalon 11 ; vignettes et pages de PDF (WinRT `Windows.Data.Pdf`) au jalon 14),
+shlwapi, runtimeobject, shcore et advapi32 : watcher, priorités, mémoire ; lecteurs,
+dossiers connus, Corbeille au jalon 10 ; copie, déplacement, dates locales, icônes,
+programme associé au jalon 11 ; vignettes et pages de PDF (WinRT `Windows.Data.Pdf`) au
+jalon 14 ; programmes installés, registre en lecture seule, au jalon 16),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de
-`crates/app/tauri.conf.json` reste stricte. Les arguments `additionalBrowserArgs` coupent
+`crates/app/tauri.conf.json` reste stricte. Depuis le jalon 16, elle ne s'ouvre qu'aux
+protocoles de l'application `http://ifimg.localhost` (vignettes) et
+`http://ifmedia.localhost` (fichiers montrés par l'aperçu), interceptés par WebView2 dans le
+processus, sans réseau. Les arguments `additionalBrowserArgs` coupent
 le réseau de WebView2 : les garder si on les modifie (ils remplacent ceux de Tauri).
 
 Les binaires compilés s'appellent `indexfiles` (CLI, `target/debug/indexfiles.exe`) et
