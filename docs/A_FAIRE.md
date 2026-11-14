@@ -20,9 +20,9 @@ headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l
   miniatures, colonnes redimensionnables, presse-papiers de Windows.
 
 ## À faire par l'auteur
-- **Installer l'application** : `docs/jalon12.md`, section 5 (choisir
-  `D:\Programs\IndexFiles` sur la page du dossier ; SmartScreen peut prévenir : installeur
-  non signé). L'installeur n'a pas été lancé pendant le jalon.
+- **Réinstaller l'application** avec l'installeur du jalon 13 (`docs/jalon12.md`,
+  section 5 ; choisir `D:\Programs\IndexFiles`). L'installeur n'a pas été lancé pendant le
+  jalon.
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
   sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
   bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
