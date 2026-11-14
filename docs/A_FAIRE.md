@@ -4,14 +4,14 @@ Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
   vignettes demandées seulement quand le défilement se calme, un seul PDF rendu à la fois,
   images servies par les protocoles `ifimg`/`ifmedia` au lieu de base64 ; CPU d'un
-  défilement complet ≈ −50 %, mémoire privée −34 % ;
+  défilement complet : CPU −80 %, 44 vignettes au lieu de 515, mémoire privée −50 % ;
 - **vue compacte** sans aperçu (4e bouton de la barre) ;
 - **aperçu Office maison** (DOCX, PPTX, XLSX lus par IndexFiles, sans Office) ; **vidéos et
   sons** dans l'aperçu en grand ; vignettes oubliées à la Corbeille ;
 - **lien avec Norl** : « Téléchargé depuis … · Ouvrir la page dans Norl » (flux
   `Zone.Identifier`), « Ouvrir dans Norl » (`.html`, `.url`), `indexfiles-app --search`.
 
-298 tests verts. Installeur reconstruit
+300 tests verts. Installeur reconstruit
 (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`). Rien n'est en cours.
 
 **Norl** (`D:\Code\Norl`, le navigateur de l'auteur) : commit sur la branche **locale**

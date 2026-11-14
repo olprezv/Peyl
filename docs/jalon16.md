@@ -57,30 +57,39 @@ Téléchargements, sur ce portable, c'est `D:\Basics` : 515 fichiers, dont 240 P
 | 1 | Les vignettes ne sont demandées que **quand le défilement se calme** (100 ms sans défiler) ; chaque demandeur (grille, accueil, aperçu) redonne tout ce qu'il montre, et ce qu'il ne montre plus est **retiré de la file avant d'être fait** | `Grid.vue`, `thumbs.ts` |
 | 2 | **Un seul PDF rendu à la fois** (le moteur PDF de Windows prend plusieurs cœurs) ; les autres types continuent sur le second thread | `thumbs.rs` (`Queue::take`) |
 | 3 | Vignettes à la **taille affichée** (cadre × densité de l'écran, arrondie au pas de 32) au lieu de 256 px fixes | `thumbs.ts` (`requestSize`) |
-| 4 | Les images passent par un **protocole de l'application** (`http://ifimg.localhost/<id>.png`) au lieu de base64 dans le JSON : la WebView charge, décode (hors du fil principal, `decoding="async"`) et garde l'image ; la page ne garde que l'adresse | `main.rs`, `thumbs.rs` |
+| 4 | Les images passent par un **protocole de l'application** (`http://ifimg.localhost/<id>.png`) au lieu de base64 dans le JSON : la WebView charge et décode l'image (hors du fil principal, `decoding="async"`) ; la page ne garde que l'adresse | `main.rs`, `thumbs.rs` |
 | 5 | Les photos, vidéos et sons de l'aperçu passent par un second protocole (`http://ifmedia.localhost`), **par morceaux** (`Range`) | `media.rs` |
 | 6 | Pendant une rafale de changements sur le disque (un téléchargement qui écrit dans le dossier affiché), **au plus une relecture du dossier par seconde** ; avant, une relecture complète 50 ms après chaque changement | `ExplorerApp.vue` |
-| 7 | Le cache mémoire du Rust passe de 40 à 24 Mo (la WebView garde aussi les images décodées) | `thumbs.rs` |
+| 7 | Le cache mémoire du Rust passe de 40 à 24 Mo (des octets PNG, plus du base64) | `thumbs.rs` |
 
-**Mesures** (application release, `D:\Basics`, cache des vignettes vide, défilement
-automatique de toute la liste en 6,4 s, 25 s au total) :
+**Mesures** (application release, `D:\Basics`, cache des vignettes vide, 25 s au total).
+Avec défilement automatique de toute la liste en 6,4 s ; le défilement de mesure envoie
+un événement `scroll` à chaque pas, comme une vraie fenêtre (une fenêtre cachée ne les
+livre que de loin en loin, ce qui faussait mes premières mesures) :
 
-| | Jalon 15 | Jalon 16 |
+| Défilement complet | Jalon 15 | Jalon 16 |
 |---|---:|---:|
-| CPU de l'application | 21,5 à 26,5 s | **11,4 à 13,0 s** (≈ −50 %) |
-| Mémoire privée à la fin | 172 Mo | **114 Mo** (−34 %) |
-| Vignettes produites | 515 (toutes) | 271 à 343 |
-| Affichage du dossier | 87 ms | 55 à 61 ms |
+| CPU de l'application | 21,5 à 26,5 s | **4,1 s** (−80 %) |
+| Vignettes produites | 515 (toutes) | **44** (premier et dernier écran) |
+| Mémoire privée à la fin | 172 Mo | **86 Mo** (−50 %) |
+| Pointe de mémoire | 258 Mo | **178 Mo** |
+| Pire écart entre deux pas du défilement | 24 ms | 19 ms |
 
-La **pointe** de mémoire (≈ 260 Mo) ne change pas : c'est le moteur PDF de Windows
-pendant ses rendus, et elle redescend ensuite.
+Ouverture du dossier, sans défiler :
 
-**Limite de la mesure** : dans une fenêtre cachée, la WebView ne livre les événements de
-défilement que de loin en loin (elle ne dessine pas), et l'attente « défilement calmé »
-se déclenche entre deux événements. D'où les 271 à 343 vignettes au lieu d'une
-cinquantaine (le premier et le dernier écran). Dans une vraie fenêtre, ces événements
-arrivent à chaque image affichée et l'attente tient pendant tout le défilement : le gain
-réel devrait être plus grand, mais je ne peux pas le mesurer sans voir ton écran.
+| Ouverture | Jalon 15 | Jalon 16 |
+|---|---:|---:|
+| Affichage du dossier par la page | 70 ms | 68 ms |
+| Premier écran de vignettes complet (25), après l'affichage | 594 ms | 574 ms |
+| CPU sur 20 s | 1,4 s | 1,5 s |
+
+La règle « un seul PDF à la fois » ne ralentit donc pas l'ouverture : les vignettes plus
+petites compensent. Ces mesures n'expliquent pas un ralentissement **à la seule
+ouverture** : c'est le défilement qui faisait exploser le CPU (et, pendant un
+téléchargement en cours dans le dossier, les relectures en rafale). La version que tu as
+installée n'est peut-être pas celle du jalon 15 (aucun dossier de vignettes n'existait
+dans `%LOCALAPPDATA%\IndexFiles`) : la base de comparaison est le jalon 15, pas forcément
+ce que tu as vu.
 
 **Vérifié dans la vraie WebView2** (application cachée, trace) : la vignette est bien
 chargée par le protocole (`ifimg aa2b68f21a52c759.png : 2085 octets`), CSP comprise.
@@ -96,12 +105,14 @@ de WebView2 sont inchangés.
   l'empreinte FNV-1a de leur clé (la même qui nomme le fichier du cache disque). Un
   identifiant qui n'est pas 16 chiffres hexadécimaux est refusé ; une image sortie du
   cache mémoire est relue sur le disque ; sinon `404`, et la page la redemande (`@error`).
-  `Cache-Control: immutable` : l'identifiant change avec le fichier.
+  `Cache-Control: no-store` : rien dans le cache HTTP de la WebView, pour que « Vider » et
+  la Corbeille retirent vraiment tout (le Rust garde 24 Mo d'images en mémoire).
 - **`ifmedia`** sert les fichiers **que l'interface a demandé à montrer** : la commande
   `media_url(path)` donne un jeton (les 64 derniers sont gardés), et seul un jeton donné
   ouvre un fichier. Seulement des photos, vidéos et sons (liste fermée d'extensions, pas
   de SVG), jamais un fichier dans le nuage (il serait téléchargé). Les requêtes `Range`
-  sont servies par morceaux de 4 Mo au plus. Il sert aussi les images tirées d'un document
+  sont servies par morceaux de 4 Mo au plus, en `no-store` (aucune copie de tes fichiers
+  dans le cache de la WebView). Il sert aussi les images tirées d'un document
   Office (« blobs » en mémoire, 48 Mo au plus).
 - La CSP (`crates/app/tauri.conf.json`) ne s'ouvre qu'à ces deux origines :
   `img-src 'self' data: http://ifimg.localhost http://ifmedia.localhost` et
@@ -154,7 +165,9 @@ garde au plus 3 000 blocs, 300 000 caractères et 40 images de 8 Mo. Rien n'est 
 pas de Word ni de PowerPoint invisibles (le problème du jalon 15).
 
 **Ce que ce n'est pas** : la mise en page exacte (polices, marges, colonnes, positions des
-formes sur une diapositive). C'est tout le contenu, lisible. Entrée ouvre toujours le
+formes sur une diapositive). Le texte, les titres, les listes, les tableaux et les images
+sont là ; les zones de texte d'un DOCX sont lues (comme un paragraphe à part), mais les
+notes de bas de page et de fin, les en-têtes et les pieds de page ne sont pas montrés. Entrée ouvre toujours le
 fichier dans son programme.
 
 ## 5. Vidéos et sons dans l'aperçu en grand
@@ -168,7 +181,8 @@ gardent leur vignette.
 
 **Nettoyage du cache à la Corbeille** (autre piste du jalon 15) : quand l'explorateur met
 des fichiers à la Corbeille, leurs vignettes et pages sont oubliées en mémoire et
-**retirées du cache disque**, en arrière-plan (`Thumbnails::forget_files`). Le cache disque
+**retirées du cache disque**, en arrière-plan (`Thumbnails::forget_files`). Un dossier mis
+à la Corbeille emporte les images de tout ce qu'il contenait. Le cache disque
 ne connaît les chemins que par la clé écrite dans chaque fichier : on ne lit que les
 en-têtes.
 
@@ -218,7 +232,12 @@ serveur local n'est nécessaire.
 - IndexFiles est trouvé par `reg query` sur la clé `IndexFiles` de son installeur, et
   lancé **sans shell** (chaque argument passé tel quel). Module `src/main/indexfiles.ts`,
   tests `tests/indexfiles.test.ts`.
-- Vérifié : `npm test` (1784 tests, dont les 3 nouveaux) et `npm run typecheck` verts.
+- Le lancement d'IndexFiles attend l'événement `spawn` (ou `error`) : s'il échoue, c'est
+  l'Explorateur de Windows.
+- Vérifié comme le fait sa CI : `npm run typecheck`, `npm test` (1784 tests, dont les 3
+  nouveaux) et `npm run build` verts.
+- Ta copie de Norl est **revenue sur `main`** (ton `npm run update` l'attend) ; les deux
+  commits sont sur la branche `indexfiles`.
 
 ### 6.3 Ce qu'il te reste à faire pour Norl
 
@@ -229,7 +248,7 @@ dans le message du commit, section « Nouveautés ».
 
 ## 7. Tests
 
-**IndexFiles : 298 tests verts** (281 au jalon 15), 4 ignorés (sondes manuelles), clippy
+**IndexFiles : 300 tests verts** (281 au jalon 15), 4 ignorés (sondes manuelles), clippy
 sans avertissement. Nouveaux :
 
 - `document` : structure d'un DOCX (titre, gras, puce, tableau, image, EMF signalé, rien
@@ -244,12 +263,26 @@ sans avertissement. Nouveaux :
   commande sans shell, **le vrai flux NTFS écrit puis relu** ;
 - `thumbs` : un seul PDF à la fois (et un autre fichier pendant ce temps), images servies
   par identifiant, relues du disque par un service neuf, oubliées à la Corbeille ;
+- `document` : une zone de texte dans un paragraphe ne l'écrase plus ;
+- `thumbs` : un dossier mis à la Corbeille emporte les images de ses fichiers, pas celles
+  d'un voisin au nom proche (`TD` et `TD2`) ;
 - `document` (application) : vue des fixtures, blocs étiquetés pour l'interface, images
   servies en blob.
 
-**Rendus hors écran** (`tools/apercu-ui/rendre.sh`, faux pont étendu) : vue compacte,
-aperçu d'un DOCX, ligne « Téléchargé depuis … · Ouvrir la page dans Norl ». **Rien n'a été
-vu dans la vraie fenêtre.**
+**Rendus hors écran** (`tools/apercu-ui/rendre.sh`, faux pont étendu, données inventées),
+dans `target/apercu-ui/` : `j16-compact.png` (vue compacte), `j16-docx.png`,
+`j16-pptx.png` (une diapositive de 20 puces, qui s'allonge au lieu d'être coupée),
+`j16-xlsx.png`, `j16-pdf-origine.png` (« Téléchargé depuis … · Ouvrir la page dans
+Norl »). Ces nouveaux visuels **n'ont pas été validés sur maquette** (la règle des
+jalons 13-14) : à juger dans la vraie fenêtre.
+
+**Vérifié dans la vraie application** (cachée, trace) : le protocole `ifimg` (une vignette
+chargée par la WebView2), et les mesures de la section 2.
+
+**Pas essayé dans la vraie application** (seulement par les tests et les rendus hors
+écran) : le protocole `ifmedia` (l'aperçu des photos en dépend désormais), la lecture des
+vidéos et des sons, l'aperçu Office, la vue compacte, `--search`, et les deux sens du lien
+avec Norl.
 
 ## 8. Comment tester
 
