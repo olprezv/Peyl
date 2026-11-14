@@ -52,21 +52,34 @@ impl From<ZipError> for ExtractError {
 }
 
 /// Lit les parties d'une archive en tenant un budget total décompressé.
-struct Parts<'a> {
-    archive: Archive<'a>,
+pub(super) struct Parts<'a> {
+    pub(super) archive: Archive<'a>,
     budget: u64,
 }
 
 impl<'a> Parts<'a> {
-    fn open(bytes: &'a [u8]) -> Result<Self, ExtractError> {
+    pub(super) fn open(bytes: &'a [u8]) -> Result<Self, ExtractError> {
         Ok(Parts {
             archive: Archive::open(bytes)?,
             budget: MAX_TOTAL,
         })
     }
 
+    /// Les octets bruts d'une partie (une image), au plus `limit`, dans le budget.
+    pub(super) fn bytes(&mut self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, ExtractError> {
+        let Some(entry) = self.archive.entry(name) else {
+            return Ok(None);
+        };
+        // Trop grande, ou abîmée : pas d'image (le reste du document s'affiche).
+        let Ok(bytes) = self.archive.read(entry, limit.min(self.budget)) else {
+            return Ok(None);
+        };
+        self.budget -= bytes.len() as u64;
+        Ok(Some(bytes))
+    }
+
     /// Le contenu texte de la partie `name`, ou `None` si elle n'existe pas.
-    fn read(&mut self, name: &str) -> Result<Option<String>, ExtractError> {
+    pub(super) fn read(&mut self, name: &str) -> Result<Option<String>, ExtractError> {
         let Some(entry) = self.archive.entry(name) else {
             return Ok(None);
         };
@@ -197,7 +210,7 @@ pub fn extract_docx(bytes: &[u8]) -> Result<Extracted, ExtractError> {
 
 /// Le chemin d'une cible de relation, relatif au dossier de la partie qui la
 /// cite : `ppt/` + `slides/slide1.xml`, ou `ppt/slides/` + `../notesSlides/n.xml`.
-fn resolve(base_dir: &str, target: &str) -> String {
+pub(super) fn resolve(base_dir: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
         return absolute.to_string();
     }
@@ -215,7 +228,7 @@ fn resolve(base_dir: &str, target: &str) -> String {
 }
 
 /// Les relations d'une partie : `(Id, Type, Target)`.
-fn relations(xml_text: &str) -> Vec<(String, String, String)> {
+pub(super) fn relations(xml_text: &str) -> Vec<(String, String, String)> {
     xml::Reader::new(xml_text)
         .filter_map(|e| match e {
             Event::Start { name, attrs, .. } if local_name(name) == "Relationship" => {
@@ -236,7 +249,7 @@ fn slide_number(name: &str) -> Option<u32> {
 }
 
 /// Les fichiers des diapositives, dans l'ordre d'affichage.
-fn slide_order(parts: &mut Parts<'_>) -> Result<Vec<String>, ExtractError> {
+pub(super) fn slide_order(parts: &mut Parts<'_>) -> Result<Vec<String>, ExtractError> {
     let presentation = parts.read("ppt/presentation.xml")?;
     let rels = parts.read("ppt/_rels/presentation.xml.rels")?;
     if let (Some(presentation), Some(rels)) = (presentation, rels) {

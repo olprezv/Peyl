@@ -323,3 +323,16 @@ fn ecrire_vignettes() {
         }
     }
 }
+
+/// Vrai si `path` est un fichier « dans le nuage » (OneDrive…) dont le contenu
+/// n'est pas sur le disque : le lire le téléchargerait (jalon 16, pour ne pas
+/// le servir à l'aperçu).
+#[cfg(windows)]
+pub fn cloud_only(path: &Path) -> bool {
+    crate::watch::win32::cloud_placeholder(path)
+}
+
+#[cfg(not(windows))]
+pub fn cloud_only(_path: &Path) -> bool {
+    false
+}

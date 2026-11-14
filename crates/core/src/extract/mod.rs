@@ -12,6 +12,7 @@
 //! | PPTX | `office` (`zip` + `xml`) | diapositive |
 //! | images | `ocr` (Tesseract) | ligne |
 
+pub mod document;
 pub mod ocr;
 pub mod office;
 pub mod pdf;

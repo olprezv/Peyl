@@ -22,6 +22,7 @@ pub mod sync;
 pub mod transfer;
 pub mod walk;
 pub mod watch;
+pub mod web;
 
 use std::path::{Path, PathBuf};
 

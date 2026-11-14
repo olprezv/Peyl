@@ -39,6 +39,7 @@
 //! | `GetFileAttributesW`     | fichiers dans le nuage, à ne pas télécharger (jalon 14) |
 //! | `RoActivateInstance`, `RoGetActivationFactory`, `WindowsCreateString` | `runtimeobject` : WinRT, pour `Windows.Data.Pdf` (jalon 14) |
 //! | `CreateRandomAccessStreamOnFile`, `CreateStreamOverRandomAccessStream` | `shcore` : flux pour le moteur PDF de Windows (jalon 14) |
+//! | `RegOpenKeyExW`, `RegEnumKeyExW`, `RegGetValueW`, `RegCloseKey` | `advapi32` : programmes installés, en lecture seule (Norl, jalon 16) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -1779,4 +1780,125 @@ pub fn pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfRender> {
     }
     png.starts_with(b"\x89PNG")
         .then_some(PdfRender { png, page_count })
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 16 : trouver un programme installé pour l'utilisateur (Norl), par la
+// liste « Applications installées » du registre :
+// `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<clé>`, valeurs
+// `DisplayName` et `DisplayIcon` (ou `InstallLocation`). Lecture seule.
+// ---------------------------------------------------------------------------
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(key: Handle, sub_key: *const u16, options: u32, sam: u32, result: *mut Handle) -> i32;
+    fn RegEnumKeyExW(
+        key: Handle,
+        index: u32,
+        name: *mut u16,
+        name_len: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_len: *mut u32,
+        last_write: *mut c_void,
+    ) -> i32;
+    fn RegGetValueW(
+        key: Handle,
+        sub_key: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        data_len: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(key: Handle) -> i32;
+}
+
+/// `HKEY_CURRENT_USER` (`winreg.h`), une clé prédéfinie.
+const HKEY_CURRENT_USER: Handle = 0x8000_0001_usize as Handle;
+const KEY_READ: u32 = 0x2_0019;
+/// `RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ` (avec expansion des variables).
+const RRF_RT_SZ: u32 = 0x0000_0002 | 0x0000_0004;
+const ERROR_SUCCESS: i32 = 0;
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// Une clé de registre ouverte, refermée à la fin.
+struct RegKey(Handle);
+
+impl Drop for RegKey {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` vient d'un `RegOpenKeyExW` réussi ; fermé une fois.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// La valeur texte `value` de la sous-clé `sub_key` de `key`.
+fn reg_string(key: &RegKey, sub_key: &[u16], value: &str) -> Option<String> {
+    use std::os::windows::ffi::OsStringExt;
+    let value = wide_nul(std::ffi::OsStr::new(value));
+    let mut buffer = vec![0u16; 1024];
+    let mut len = (buffer.len() * 2) as u32;
+    // SAFETY: `sub_key` et `value` sont terminés par un zéro ; `buffer` vit
+    // pendant l'appel et sa taille en octets est passée dans `len`.
+    let status = unsafe {
+        RegGetValueW(
+            key.0,
+            sub_key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let chars = (len as usize / 2).min(buffer.len());
+    let end = buffer[..chars].iter().position(|&c| c == 0).unwrap_or(chars);
+    std::ffi::OsString::from_wide(&buffer[..end]).into_string().ok()
+}
+
+/// Les programmes installés pour l'utilisateur : (nom affiché, icône, dossier).
+pub fn installed_programs() -> Vec<(String, Option<String>, Option<String>)> {
+    let path = wide_nul(std::ffi::OsStr::new(UNINSTALL_KEY));
+    let mut raw = null_mut();
+    // SAFETY: clé prédéfinie ; `path` est terminé par un zéro ; `raw` reçoit
+    // une clé ouverte, refermée par `RegKey`.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut raw) } != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let key = RegKey(raw);
+    let mut out = Vec::new();
+    for index in 0..4096u32 {
+        let mut name = vec![0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `key` est ouverte ; `name` a la place de `len` caractères ;
+        // les paramètres facultatifs sont nuls.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key.0,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        let mut sub = name[..len as usize].to_vec();
+        sub.push(0);
+        if let Some(display) = reg_string(&key, &sub, "DisplayName") {
+            out.push((
+                display,
+                reg_string(&key, &sub, "DisplayIcon"),
+                reg_string(&key, &sub, "InstallLocation"),
+            ));
+        }
+    }
+    out
 }
