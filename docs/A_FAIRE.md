@@ -12,12 +12,21 @@ Vérifié uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`, Ch
 headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **Avis de l'auteur sur la refonte** après réinstallation (`docs/jalon13.md`, section 7) :
-  ce qui plaît, ce qui gêne. « Le design » a été compris comme la compétence de design
-  d'interface de Claude Code ; à confirmer.
-- Puis, sur demande, le **jalon 14, l'explorateur d'abord** (`docs/jalon13.md`, section 8) :
-  dossiers épinglés, sélection au lasso, filtre instantané par nom, vue en icônes et
-  miniatures, colonnes redimensionnables, presse-papiers de Windows.
+- **Avis de l'auteur (2026-11-14) : la refonte du jalon 13 « ressemble trop à l'explorateur
+  de base ».** Nouvelle direction choisie sur maquettes (page privée claude.ai :
+  https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo) :
+  - **validé : planche « 3B + 3C », l'escalier d'intercalaires** : le chemin une seule fois,
+    à gauche, en marches décalées dessinées comme des intercalaires (couleur de la matière
+    sur le bord) ; le dossier ouvert est le plus grand intercalaire, raccordé à la grille ;
+    un clic sur une marche ouvre ses dossiers voisins ; sous l'escalier, le reste du dossier
+    parent ; à droite, une **grille de grandes vignettes** ; en haut, titre, recherche,
+    taille des vignettes. Au-delà de 7-8 niveaux : premières marches repliées (« … 3 niveaux »).
+  - rejeté : colonnes en cascade (illisibles en profondeur).
+  - pas encore validés explicitement : l'accueil en cartes par matière (planche 1), les
+    aperçus de tout type (planche 4), l'ambiance sombre « atelier » à couleur par matière.
+  - **demandé par l'auteur : une option d'aperçus pour tout type de fichier** (vignettes de
+    Windows pour tout, aperçu complet quand c'est possible).
+- Prochaine étape : le **jalon 14**, l'implémentation de cette direction, sur feu vert.
 
 ## À faire par l'auteur
 - **Réinstaller l'application** avec l'installeur du jalon 13 (`docs/jalon12.md`,
