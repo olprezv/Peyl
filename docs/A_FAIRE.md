@@ -1,44 +1,29 @@
 # À faire à la reprise (état au 2026-11-14)
 
-Jalon 13 **terminé et commité** : refonte de l'interface, l'explorateur d'abord
-(`docs/jalon13.md`). Nouveau langage visuel (cahier clair et ardoise sombre, Bahnschrift
-et Sitka, aperçu en cartouche), colonnes qui suivent la largeur de la liste, fil d'Ariane
-qui garde le dossier affiché entier, jauges des lecteurs. L'index passe au second plan :
-plus de bandeau ni de pastille par ligne, une courte mention cliquable en bas à droite.
-Interface seulement : 269 tests inchangés et verts. Installeur reconstruit
+Jalon 14 **terminé et commité** : deuxième refonte, choisie sur maquettes
+(`docs/jalon14.md` ; maquettes : https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).
+Escalier d'intercalaires (le chemin une fois, à gauche, teinté par la matière), grille de
+vignettes (Windows pour tout type, PDF rendus par `Windows.Data.Pdf`), aperçu en grand
+(Espace : PDF feuilleté, image, vignette + texte), accueil éditable (`home.json`), ambiance
+« atelier ». Retirés : arbre, volet d'aperçu (Alt+P), bouton Actualiser, barre d'onglets
+quand il n'y en a qu'un. 276 tests verts. Vrai pont essayé (application de debug cachée,
+trace) : listes, escalier, icônes et vignettes répondent. Installeur reconstruit
 (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`). Rien n'est en cours.
 
-Vérifié uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`, Chrome
-headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l'application**.
+Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/rendre.sh`) :
+**rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **Avis de l'auteur (2026-11-14) : la refonte du jalon 13 « ressemble trop à l'explorateur
-  de base ».** Nouvelle direction choisie sur maquettes (page privée claude.ai :
-  https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo) :
-  - **validé : planche « 3B + 3C », l'escalier d'intercalaires** : le chemin une seule fois,
-    à gauche, en marches décalées dessinées comme des intercalaires (couleur de la matière
-    sur le bord) ; le dossier ouvert est le plus grand intercalaire, raccordé à la grille ;
-    un clic sur une marche ouvre ses dossiers voisins ; sous l'escalier, le reste du dossier
-    parent ; à droite, une **grille de grandes vignettes** ; en haut, titre, recherche,
-    taille des vignettes. Au-delà de 7-8 niveaux : premières marches repliées (« … 3 niveaux »).
-  - rejeté : colonnes en cascade (illisibles en profondeur).
-  - pas encore validés explicitement : l'accueil en cartes par matière (planche 1), les
-    aperçus de tout type (planche 4), l'ambiance sombre « atelier » à couleur par matière.
-  - **demandé par l'auteur : une option d'aperçus pour tout type de fichier** (vignettes de
-    Windows pour tout, aperçu complet quand c'est possible).
-- **Jalon 14 codé et commité (2026-11-14), à finir** : accueil éditable, escalier
-  d'intercalaires, grille de vignettes (Windows + PDF par Windows.Data.Pdf), aperçu en grand
-  (Espace), réglages d'aperçu. 276 tests verts. **Reste** : écrire `docs/jalon14.md` ; tester
-  le vrai pont (quitter l'appli installée, puis lancer `target/debug/indexfiles-app.exe
-  --hidden --explorer <dossier>` avec INDEXFILES_TRACE=1) ; `npm run bundle` ; ajouter
-  `runtimeobject` et `shcore` à la liste des DLL de CLAUDE.md. Retirés : arbre, volet d'aperçu
-  latéral (Alt+P), bouton Actualiser, barre d'onglets quand il n'y en a qu'un. Une fenêtre
-  d'explorateur cachée a été ouverte par erreur dans l'appli installée (sans effet).
+- Attendre l'avis de l'auteur sur la vraie fenêtre. **Pas encore validés** : l'accueil en
+  cartes par matière (planche « 1 bis ») et l'ambiance « atelier ». Rejeté sur maquettes :
+  les colonnes en cascade.
+- Suite possible (sur demande seulement) : `docs/jalon14.md`, section 10 (cache de
+  vignettes sur disque, aperçu complet des documents Office, second thread de vignettes).
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 13 (`docs/jalon12.md`,
-  section 5 ; choisir `D:\Programs\IndexFiles`). L'installeur n'a pas été lancé pendant le
-  jalon.
+- **Réinstaller l'application** avec l'installeur du jalon 14 (`docs/jalon12.md`,
+  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon14.md`, section 9.
+  L'installeur n'a pas été lancé pendant le jalon.
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,
   sections 8 et 10 (glisser-déposer, onglets, Ctrl+Tab, panneau des transferts, Chrome à la
   bonne page, VS Code à la bonne ligne), puis `docs/jalon10.md`, sections 13 et 15. Zone de notification → « Explorateur », Ctrl+E dans la fenêtre de recherche, ou
@@ -61,6 +46,9 @@ headless, données inventées) : **rien n'a été vu dans la vraie fenêtre de l
   `explorer.exe` a ses propres limites).
 
 ## Questions réglées
+- Jalon 14 : direction choisie sur maquettes (escalier d'intercalaires + grille de
+  vignettes) ; vignettes et PDF demandés à Windows, sans dépendance ; fichiers dans le nuage
+  jamais lus ; accueil dans `home.json`, à part des réglages ; format de l'index inchangé.
 - Jalon 13 : refonte visuelle seulement (pas de nouvelle fonction), logique de
   l'explorateur gardée ; index rétrogradé, pas retiré ; polices de Windows seulement.
 - Jalon 11 : copier/coller, bonne page, filtres, onglets et arbre, icônes ; pas plusieurs

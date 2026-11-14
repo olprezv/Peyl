@@ -69,7 +69,12 @@ est écrit de zéro.
     conteneur, index rétrogradé au second plan. Interface seulement (`ui/src`).
     **✔ terminé** (explication : `docs/jalon13.md`)
    - Priorité de l'auteur depuis le jalon 13 : l'explorateur avant l'indexeur.
-   - La suite (pistes de `docs/jalon13.md` section 8, `docs/jalon11.md` section 11 et
+14. Deuxième refonte, choisie sur maquettes : escalier d'intercalaires (le chemin une fois,
+    à gauche), grille de vignettes (Windows pour tout, PDF par `Windows.Data.Pdf`), aperçu
+    en grand (Espace), accueil éditable (`home.json`), ambiance « atelier ». Arbre et volet
+    d'aperçu retirés. **✔ terminé** (explication : `docs/jalon14.md`)
+   - Pas encore validés par l'auteur : l'accueil en cartes et l'ambiance « atelier ».
+   - La suite (pistes de `docs/jalon14.md` section 10, `docs/jalon11.md` section 11 et
      `docs/jalon12.md`) ne démarre que sur demande explicite.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
@@ -160,9 +165,10 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
-(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32 et
-shlwapi : watcher, priorités, mémoire ; lecteurs, dossiers connus, Corbeille au jalon 10 ;
-copie, déplacement, dates locales, icônes, programme associé au jalon 11),
+(`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32,
+shlwapi, runtimeobject et shcore : watcher, priorités, mémoire ; lecteurs, dossiers connus,
+Corbeille au jalon 10 ; copie, déplacement, dates locales, icônes, programme associé au
+jalon 11 ; vignettes et pages de PDF (WinRT `Windows.Data.Pdf`) au jalon 14),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de
