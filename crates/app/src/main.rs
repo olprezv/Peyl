@@ -401,6 +401,19 @@ fn explorer_pdf_page(state: State<'_, AppState>, path: String, page: u32, size: 
     state.thumbs.pdf_page(&path, page, size)
 }
 
+/// Jalon 15 : le cache des vignettes sur le disque (nombre d'images, octets).
+#[tauri::command(async)]
+fn thumbs_cache_info(state: State<'_, AppState>) -> (u64, u64) {
+    state.thumbs.disk_usage()
+}
+
+/// Jalon 15 : vide le cache des vignettes (mémoire et disque).
+#[tauri::command(async)]
+fn thumbs_cache_clear(state: State<'_, AppState>) -> Result<(u64, u64), String> {
+    state.thumbs.clear().map_err(|e| e.to_string())?;
+    Ok(state.thumbs.disk_usage())
+}
+
 /// Jalon 14 : l'accueil (dossiers d'accès direct, dossiers de cours, lecteurs).
 #[tauri::command(async)]
 fn home_get(state: State<'_, AppState>) -> home::HomeView {
@@ -715,7 +728,7 @@ fn main() {
                 folders: FolderWatch::default(),
                 explore_target: Mutex::new(None),
                 icons: Icons::default(),
-                thumbs: thumbs::Thumbnails::new(),
+                thumbs: thumbs::Thumbnails::new(Some(paths.thumbs())),
                 home: Mutex::new(home::HomeConfig::load(&paths.home())),
                 transfers: Transfers::default(),
             });
@@ -790,7 +803,9 @@ fn main() {
             home_get,
             home_save,
             home_reset,
-            home_card
+            home_card,
+            thumbs_cache_info,
+            thumbs_cache_clear
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer l'interface")

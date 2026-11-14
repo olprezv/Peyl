@@ -342,6 +342,9 @@ export const media = {
   thumbnails: (generation: number, paths: string[], size: number) =>
     invoke<ThumbView[]>("explorer_thumbnails", { generation, paths, size }),
   pdfPage: (path: string, page: number, size: number) => invoke<PageView>("explorer_pdf_page", { path, page, size }),
+  // Jalon 15 : le cache des vignettes sur le disque, [images, octets].
+  cacheInfo: () => invoke<[number, number]>("thumbs_cache_info"),
+  cacheClear: () => invoke<[number, number]>("thumbs_cache_clear"),
 };
 
 export const home = {

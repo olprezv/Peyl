@@ -15,7 +15,9 @@ export const thumbs = reactive(new Map<string, ThumbView>());
 
 /** Budget du cache de l'interface (texte `data:`), environ 48 Mo. */
 const BUDGET = 48 << 20;
-const BATCH = 6;
+const BATCH = 4;
+const LANES = 2;
+let lanes = 0;
 
 // La génération ne repart jamais en arrière : la fenêtre de l'explorateur
 // peut être fermée puis recréée, alors que le Rust garde la plus haute vue.
@@ -70,6 +72,18 @@ function store(key: string, view: ThumbView) {
 
 async function drain() {
   scheduled = false;
+  // Jalon 15 : deux lots en vol au plus. Le Rust a deux threads ; un lot qui
+  // attend un PDF lent ne retient plus les vignettes suivantes.
+  while (pending.length && lanes < LANES) {
+    lanes += 1;
+    void lane().finally(() => {
+      lanes -= 1;
+      if (pending.length) void drain();
+    });
+  }
+}
+
+async function lane() {
   while (pending.length) {
     const mine = generation;
     // Les plus récentes d'abord, groupées par taille.

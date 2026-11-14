@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api, type Settings, type SettingsView, type Status } from "../api";
+import { api, media, type Settings, type SettingsView, type Status } from "../api";
 
 defineProps<{ status: Status | null }>();
 const emit = defineEmits<{ back: [] }>();
@@ -30,6 +30,34 @@ async function load() {
 }
 
 onMounted(load);
+
+// Jalon 15 : le cache des vignettes sur le disque.
+const cache = ref<[number, number] | null>(null);
+const clearing = ref(false);
+onMounted(async () => {
+  try {
+    cache.value = await media.cacheInfo();
+  } catch {
+    cache.value = null;
+  }
+});
+async function clearCache() {
+  clearing.value = true;
+  try {
+    cache.value = await media.cacheClear();
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    clearing.value = false;
+  }
+}
+const cacheText = computed(() => {
+  if (!cache.value) return "";
+  const [n, bytes] = cache.value;
+  if (!n) return "Aucune vignette gardée sur le disque.";
+  const mo = bytes / (1 << 20);
+  return `${n} vignette${n > 1 ? "s" : ""} gardée${n > 1 ? "s" : ""} sur le disque (${mo < 10 ? mo.toFixed(1) : Math.round(mo)} Mo sur 256).`;
+});
 
 /** Un autre dossier ou une autre option OCR reconstruit l'index. */
 const rebuilds = computed(() => {
@@ -126,6 +154,12 @@ function onKey(e: KeyboardEvent) {
         <p class="hint">
           L'explorateur montre l'aperçu de chaque fichier (première page d'un PDF, photo, diapositive…), demandé à
           Windows. Sans, les icônes seulement.
+        </p>
+        <p v-if="cacheText" class="hint cache">
+          {{ cacheText }}
+          <button v-if="cache && cache[0]" type="button" class="secondary" :disabled="clearing" @click="clearCache">
+            Vider
+          </button>
         </p>
       </div>
 
@@ -275,6 +309,13 @@ textarea {
   margin: 6px 0 0;
   font-size: var(--t-small);
   color: var(--text-2);
+}
+
+.hint.cache {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .hint strong {

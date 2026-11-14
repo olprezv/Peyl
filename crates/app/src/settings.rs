@@ -100,6 +100,11 @@ impl Paths {
     pub fn home(&self) -> PathBuf {
         self.data.join("home.json")
     }
+
+    /// Le cache des vignettes sur le disque (jalon 15).
+    pub fn thumbs(&self) -> PathBuf {
+        self.data.join("vignettes")
+    }
 }
 
 impl Settings {

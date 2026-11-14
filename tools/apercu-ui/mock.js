@@ -162,6 +162,8 @@
     // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)
     explorer_thumbnails: (a) => a.paths.map((p) => fakeThumb(p, a.size)),
     explorer_pdf_page: (a) => ({ path: a.path, page: a.page, pageCount: 34, image: pageSvg(a.page + 1, false), width: 600, height: 848 }),
+    thumbs_cache_info: () => [412, 23_800_000],
+    thumbs_cache_clear: () => [0, 0],
     home_get: () => homeView(),
     home_save: (a) => { savedHome = a.config; return homeView(); },
     home_reset: () => { savedHome = null; return homeView(); },
