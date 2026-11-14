@@ -522,8 +522,24 @@ impl Thumbnails {
     /// Oublie les images de ces fichiers (mis à la Corbeille, jalon 16) : en
     /// mémoire et sur le disque, toutes tailles et pages confondues.
     pub fn forget_files(&self, paths: &[PathBuf]) {
-        let suffixes: Vec<String> = paths.iter().map(|p| format!("|{}", p.display())).collect();
-        let gone = |key: &str| suffixes.iter().any(|s| key.ends_with(s.as_str()));
+        // Le chemin est le dernier champ de la clé (un chemin Windows n'a pas de `|`).
+        // Un dossier mis à la Corbeille emporte les images de tout ce qu'il contenait.
+        let gone_paths: Vec<String> = paths
+            .iter()
+            .map(|p| p.display().to_string().to_lowercase())
+            .collect();
+        let gone = |key: &str| {
+            let Some(path) = key.splitn(5, '|').nth(4) else {
+                return false;
+            };
+            let path = path.to_lowercase();
+            gone_paths.iter().any(|g| {
+                path == *g
+                    || path
+                        .strip_prefix(g.as_str())
+                        .is_some_and(|rest| rest.starts_with('\\'))
+            })
+        };
         {
             let mut memory = self.memory();
             let keys: Vec<String> = memory.map.keys().filter(|k| gone(k)).cloned().collect();
@@ -1052,6 +1068,34 @@ mod tests {
             started.elapsed() >= Duration::from_millis(790),
             "4 PDF l'un après l'autre"
         );
+    }
+
+    /// Jalon 16 : un dossier mis à la Corbeille emporte les images de ses
+    /// fichiers (en mémoire et sur le disque), pas celles d'un voisin au nom proche.
+    #[test]
+    fn corbeille_d_un_dossier() {
+        let run: Runner = Arc::new(|_: &Work| Some(image(10)));
+        let dir = scratch("corbeille");
+        let cache = dir.join("cache");
+        let thumbs = Thumbnails::with_runner(Some(cache.clone()), run);
+        let inside = dir.join("TD").join("a.jpg");
+        let neighbour = dir.join("TD2").join("b.jpg");
+        for p in [&inside, &neighbour] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+        let paths = [inside.display().to_string(), neighbour.display().to_string()];
+        let views = thumbs.thumbnails(1, &paths, 64);
+        assert!(views.iter().all(|v| v.image.is_some()));
+        assert_eq!(DiskCache::new(cache.clone()).usage().0, 2);
+        thumbs.forget_files(&[dir.join("TD")]);
+        assert_eq!(
+            DiskCache::new(cache).usage().0,
+            1,
+            "seule l'image du voisin reste"
+        );
+        assert_eq!(thumbs.memory().map.len(), 1);
+        assert!(thumbs.memory().map.keys().all(|k| k.ends_with("b.jpg")));
     }
 
     #[cfg(windows)]

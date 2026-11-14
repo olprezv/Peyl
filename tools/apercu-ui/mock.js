@@ -180,6 +180,14 @@
     explorer_new_folder: (a) => a.dir + "\\Nouveau dossier",
   };
 
+  // Jalon 16 : une diapositive chargée (20 puces) doit s'allonger, pas être coupée.
+  const baseDocument = commands.explorer_document;
+  commands.explorer_document = (a) => {
+    const d = baseDocument(a);
+    if (d.kind === "slides") for (let i = 1; i <= 20; i++) d.sections[0].blocks.push({ type: "paragraph", bullet: i % 3 === 0 ? 1 : 0, runs: [{ text: `Point ${i} : rendement du cycle et pertes`, bold: false, italic: false, underline: false }] });
+    return d;
+  };
+
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: win }, currentWebview: { windowLabel: win, label: win } },
     transformCallback(cb, once) { const id = cbId++; callbacks.set(id, cb); return id; },

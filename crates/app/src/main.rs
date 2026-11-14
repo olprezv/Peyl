@@ -926,8 +926,9 @@ fn main() {
                 let response = match png {
                     Some(png) => tauri::http::Response::builder()
                         .header("Content-Type", "image/png")
-                        // L'identifiant change avec le fichier : l'image ne change jamais.
-                        .header("Cache-Control", "max-age=31536000, immutable")
+                        // Pas dans le cache de la WebView : « Vider » et la Corbeille
+                        // doivent tout retirer. Le Rust la garde en mémoire (24 Mo).
+                        .header("Cache-Control", "no-store")
                         .body(png.as_ref().clone()),
                     None => tauri::http::Response::builder().status(404).body(Vec::new()),
                 };

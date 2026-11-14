@@ -235,7 +235,9 @@ pub fn respond(path: &Path, range: Option<&str>) -> Reply {
     let mut headers = vec![
         ("Content-Type", mime.to_string()),
         ("Accept-Ranges", "bytes".to_string()),
-        ("Cache-Control", "private, max-age=300".to_string()),
+        // Jamais gardé par la WebView : une copie de tes fichiers n'a rien à faire dans
+        // son cache (et une photo modifiée se montre à jour).
+        ("Cache-Control", "no-store".to_string()),
     ];
     let (status, start, end) = match range {
         Some(range) => match parse_range(range, len) {

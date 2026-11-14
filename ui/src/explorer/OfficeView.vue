@@ -129,11 +129,10 @@ const isEmpty = computed(() => props.doc.sections.every((s) => !s.title && s.blo
 /* PowerPoint : des diapositives au format 16:9, l'une sous l'autre. */
 .slides .section {
   max-width: 820px;
-  min-height: 300px;
+  /* Environ 16:9 à vide ; une diapositive plus chargée s'allonge au lieu d'être coupée. */
+  min-height: 440px;
   margin: 0 auto 20px;
   padding: 28px 36px;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
   background: #ffffff;
   color: #1f2328;
   border-radius: 4px;
@@ -227,6 +226,8 @@ th {
 .sheets .section {
   background: var(--surface);
   color: var(--text);
+  padding: 14px 16px;
+  border-radius: 4px;
 }
 
 .sheets td,

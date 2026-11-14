@@ -244,7 +244,9 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
         .map(|r| relations(&r))
         .unwrap_or_default();
     let mut section = Section::default();
-    let mut para: Option<Para> = None;
+    // Une pile : un paragraphe d'une zone de texte (`<w:txbxContent>`) s'ouvre
+    // à l'intérieur de celui qui la contient, sans l'écraser.
+    let mut paras: Vec<Para> = Vec::new();
     let mut run = Run::default();
     let (mut in_text, mut in_ppr, mut in_rpr) = (0usize, false, false);
     // Tableaux : profondeur, et la ligne et la cellule du plus extérieur.
@@ -289,22 +291,22 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                                 cell.push('\n');
                             }
                         } else {
-                            para = Some(Para::default());
+                            paras.push(Para::default());
                         }
                     }
                     "pPr" if !empty => in_ppr = true,
                     "pStyle" if in_ppr => {
-                        if let Some(p) = para.as_mut() {
+                        if let Some(p) = paras.last_mut() {
                             p.style = xml::attr(attrs, "w:val").map(Cow::into_owned);
                         }
                     }
                     "ilvl" if in_ppr => {
-                        if let Some(p) = para.as_mut() {
+                        if let Some(p) = paras.last_mut() {
                             p.bullet = xml::attr(attrs, "w:val").and_then(|v| v.parse().ok()).or(Some(0));
                         }
                     }
                     "numPr" if in_ppr => {
-                        if let Some(p) = para.as_mut() {
+                        if let Some(p) = paras.last_mut() {
                             p.bullet.get_or_insert(0);
                         }
                     }
@@ -314,8 +316,8 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                     "i" if in_rpr => run.italic = on(attrs, "w:val"),
                     "u" if in_rpr => run.underline = on(attrs, "w:val"),
                     "t" if !empty => in_text += 1,
-                    "tab" if !in_ppr => text_into(&mut para, &mut cell, table_depth, "\t", &run),
-                    "br" | "cr" => text_into(&mut para, &mut cell, table_depth, "\n", &run),
+                    "tab" if !in_ppr => text_into(&mut paras, &mut cell, table_depth, "\t", &run),
+                    "br" | "cr" => text_into(&mut paras, &mut cell, table_depth, "\n", &run),
                     "blip" => {
                         let id = xml::attr(attrs, "r:embed")
                             .map(Cow::into_owned)
@@ -323,7 +325,7 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                         if let Some((_, _, target)) = rels.iter().find(|(rid, _, _)| *rid == id)
                             && let Some(index) = add_image(parts, doc, &resolve("word", target))?
                         {
-                            match para.as_mut() {
+                            match paras.last_mut() {
                                 Some(p) if table_depth == 0 => p.images.push(index),
                                 _ => push(&mut section, Block::Image { index }, budget),
                             }
@@ -368,7 +370,7 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                         }
                     }
                     "p" if table_depth == 0 => {
-                        if let Some(p) = para.take() {
+                        if let Some(p) = paras.pop() {
                             finish_paragraph(p, &mut section, budget);
                         }
                     }
@@ -377,7 +379,7 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
             }
             Event::Text(t) => {
                 if in_text > 0 {
-                    text_into(&mut para, &mut cell, table_depth, &t, &run);
+                    text_into(&mut paras, &mut cell, table_depth, &t, &run);
                 }
             }
         }
@@ -386,10 +388,10 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
     Ok(())
 }
 
-fn text_into(para: &mut Option<Para>, cell: &mut String, table_depth: usize, text: &str, run: &Run) {
+fn text_into(paras: &mut [Para], cell: &mut String, table_depth: usize, text: &str, run: &Run) {
     if table_depth > 0 {
         cell.push_str(text);
-    } else if let Some(p) = para.as_mut() {
+    } else if let Some(p) = paras.last_mut() {
         p.push_text(text, run);
     }
 }
@@ -836,6 +838,28 @@ mod tests {
         assert_eq!(doc.images[0].mime, "image/png");
         assert_eq!(doc.skipped_images, 1, "EMF non affichable");
         assert_eq!(blocks.len(), 5, "rien de <mc:Fallback>");
+    }
+
+    #[test]
+    fn docx_zone_de_texte_dans_un_paragraphe() {
+        let document = r#"<w:document><w:body>
+            <w:p><w:r><w:t>avant</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>boîte</w:t></w:r></w:p></w:txbxContent></w:pict></w:r><w:r><w:t xml:space="preserve"> après</w:t></w:r></w:p>
+        </w:body></w:document>"#;
+        let zip = testing::build(&[("word/document.xml", document.as_bytes(), true)]);
+        let doc = read(Kind::Word, &zip).unwrap();
+        let texts: Vec<String> = doc.sections[0]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { runs, .. } => runs.iter().map(|r| r.text.as_str()).collect(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            ["boîte", "avant après"],
+            "le paragraphe qui contient la zone de texte reste entier"
+        );
     }
 
     #[test]

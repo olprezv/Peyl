@@ -56,6 +56,9 @@ export async function scrollTest(el: HTMLElement, ms = 6000) {
     if (gap > 50) late += 1;
     last = now;
     el.scrollTop = (total * i) / steps;
+    // Une fenêtre cachée ne livre ses événements de défilement que de loin en loin ;
+    // une vraie fenêtre en livre un par image affichée : on fait comme elle.
+    el.dispatchEvent(new Event("scroll"));
   }
   perf(
     `défilement de ${Math.round(total)} px en ${Math.round(performance.now() - started)} ms : pire écart ${Math.round(worst)} ms, ${late} écart(s) de plus de 50 ms sur ${steps}`,
