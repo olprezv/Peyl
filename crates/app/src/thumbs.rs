@@ -29,7 +29,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use indexfiles_core::icons;
 use serde::Serialize;
@@ -121,6 +121,8 @@ fn windows_runner(work: &Work) -> Option<Image> {
 struct Job {
     generation: u64,
     work: Work,
+    /// Mise en file (jalon 17 : trace du temps d'attente).
+    queued: Instant,
     /// Le rang de la réponse dans la demande.
     index: usize,
     reply: mpsc::Sender<(usize, Done)>,
@@ -195,12 +197,43 @@ impl Shared {
     }
 }
 
+/// Jalon 17 : une ligne de trace par demande faite par un thread (type de
+/// fichier, attente en file, durée chez Windows et encodage, résultat), pour
+/// voir si un lot lent cache un seul fichier lent.
+fn trace_job(job: &Job, done: &Done, started: Instant) {
+    let (what, path) = match &job.work {
+        Work::Thumb { path, .. } => ("vignette", path),
+        Work::Page { path, .. } => ("page", path),
+    };
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let result = match done {
+        Done::Skipped => "périmée".to_string(),
+        Done::Image(None) => "rien".to_string(),
+        Done::Image(Some(i)) => format!(
+            "{}×{} {}, {} octets",
+            i.width,
+            i.height,
+            if i.real { "vraie" } else { "icône" },
+            i.png.len()
+        ),
+    };
+    crate::trace(format_args!(
+        "{what} .{ext} : attente {} ms, travail {} ms, {result}",
+        started.duration_since(job.queued).as_millis(),
+        started.elapsed().as_millis()
+    ));
+}
+
 fn worker(shared: Arc<Shared>, run: Runner) {
     let _ = indexfiles_core::watch::background_thread();
     while let Some(job) = shared.next() {
         let pdf = job.work.is_pdf();
         let stale = matches!(job.work, Work::Thumb { .. })
             && job.generation < shared.generation.load(Ordering::SeqCst);
+        let started = Instant::now();
         let done = if stale {
             Done::Skipped
         } else {
@@ -213,6 +246,7 @@ fn worker(shared: Arc<Shared>, run: Runner) {
                     .flatten(),
             )
         };
+        trace_job(&job, &done, started);
         if pdf {
             shared.pdf_done();
         }
@@ -361,6 +395,7 @@ impl Thumbnails {
                 let job = Job {
                     generation,
                     index,
+                    queued: Instant::now(),
                     reply: reply.clone(),
                     work,
                 };
@@ -406,14 +441,18 @@ impl Thumbnails {
             skipped: false,
         };
         let mut views: Vec<ThumbView> = paths.iter().map(blank).collect();
-        // Les manquantes : (rang, clé).
-        let mut missing: Vec<(usize, String)> = Vec::new();
+        // Les manquantes : (rangs, clé). Plusieurs rangs pour une même clé (des
+        // dossiers ordinaires, jalon 17) : un seul travail.
+        let mut missing: Vec<(Vec<usize>, String)> = Vec::new();
         for (i, path) in paths.iter().enumerate() {
-            let Some(key) = key(Path::new(path), size, 0) else {
+            let Some(key) = thumb_key(Path::new(path), size) else {
                 continue;
             };
             if let Some(View::Thumb(hit)) = self.memory().get(&key) {
-                views[i] = hit;
+                views[i] = ThumbView {
+                    path: path.clone(),
+                    ..hit
+                };
                 continue;
             }
             if let Some(image) = self.disk.as_ref().and_then(|d| d.get(&key)) {
@@ -422,31 +461,42 @@ impl Thumbnails {
                 views[i] = view;
                 continue;
             }
-            missing.push((i, key));
+            match missing.iter_mut().find(|(_, k)| *k == key) {
+                Some((ranks, _)) => ranks.push(i),
+                None => missing.push((vec![i], key)),
+            }
         }
         let works = missing
             .iter()
-            .map(|(i, _)| Work::Thumb {
-                path: PathBuf::from(&paths[*i]),
+            .map(|(ranks, _)| Work::Thumb {
+                path: PathBuf::from(&paths[ranks[0]]),
                 size,
             })
             .collect();
-        for ((i, key), done) in missing.into_iter().zip(self.run(generation, works)) {
+        for ((ranks, key), done) in missing.into_iter().zip(self.run(generation, works)) {
             match done {
                 Some(Done::Image(Some(image))) => {
-                    let view = thumb_view(&paths[i], &key, &image);
-                    // Sur le disque, les vraies vignettes seulement : une icône
-                    // se refait vite, et c'est elle qu'on a pour un fichier dans
-                    // le nuage, qu'on n'a jamais lu.
-                    if image.real
+                    let first = &paths[ranks[0]];
+                    // Sur le disque : les vraies vignettes, et depuis le jalon 17
+                    // les icônes aussi (une icône de repli coûte un essai de
+                    // vignette raté, jusqu'à 150 ms, refait à chaque visite).
+                    // Jamais l'icône d'un fichier dans le nuage : une fois
+                    // téléchargé (même date), il aura une vraie vignette.
+                    if (image.real || !icons::cloud_only(Path::new(first)))
                         && let Some(disk) = &self.disk
                     {
                         disk.put(&key, &image);
                     }
+                    let view = thumb_view(first, &key, &image);
                     self.memory().put(key, View::Thumb(view.clone()), image.png);
-                    views[i] = view;
+                    for i in ranks {
+                        views[i] = ThumbView {
+                            path: paths[i].clone(),
+                            ..view.clone()
+                        };
+                    }
                 }
-                Some(Done::Skipped) => views[i].skipped = true,
+                Some(Done::Skipped) => ranks.into_iter().for_each(|i| views[i].skipped = true),
                 _ => {}
             }
         }
@@ -584,16 +634,47 @@ fn page_size(size: u32) -> u32 {
 /// fichier sur le disque. `None` : fichier absent.
 fn key(path: &Path, size: u32, page: u32) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
+    Some(key_of(path, size, page, &meta))
+}
+
+/// Jalon 17 : la clé de la vignette de `path`. Un dossier ordinaire n'a que
+/// l'icône de dossier de Windows (sa vignette lirait ses fichiers) : tous les
+/// dossiers ordinaires partagent donc une seule image par taille, au lieu d'un
+/// appel à Windows par dossier, refait chaque fois que le contenu du dossier
+/// change sa date. (Champs vides : `forget_files` n'y trouve aucun chemin.)
+fn thumb_key(path: &Path, size: u32) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if plain_folder(&meta) {
+        return Some(format!("{size}|0|dossier|0|"));
+    }
+    Some(key_of(path, size, 0, &meta))
+}
+
+/// Un dossier sans icône à lui. Windows ne lit le `desktop.ini` d'un dossier
+/// (icône personnalisée, dossiers connus comme Téléchargements) que s'il porte
+/// l'attribut lecture seule ou système (`PathIsSystemFolder`) : sans eux, son
+/// icône est celle de tous les dossiers.
+fn plain_folder(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        meta.is_dir() && meta.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM) == 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
+fn key_of(path: &Path, size: u32, page: u32, meta: &fs::Metadata) -> String {
     let modified = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    Some(format!(
-        "{size}|{page}|{}|{modified}|{}",
-        meta.len(),
-        path.display()
-    ))
+    format!("{size}|{page}|{}|{modified}|{}", meta.len(), path.display())
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,6 +1110,70 @@ mod tests {
         }
         let lens: Vec<usize> = views.iter().map(|v| v.image.as_ref().unwrap().len()).collect();
         assert!(lens.windows(2).all(|w| w[0] <= w[1]), "dans l'ordre : {lens:?}");
+    }
+
+    /// Jalon 17 : les dossiers ordinaires partagent une image (un seul travail),
+    /// un dossier à icône personnalisée (lecture seule) garde la sienne, et une
+    /// icône de repli est gardée sur le disque.
+    #[test]
+    fn dossiers_partages_et_icones_sur_le_disque() {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let run: Runner = Arc::new(move |_: &Work| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(Image {
+                real: false,
+                ..image(40)
+            })
+        });
+        let dir = scratch("dossiers");
+        let cache = dir.join("cache");
+        let (a, b, custom, file) = (
+            dir.join("a"),
+            dir.join("b"),
+            dir.join("perso"),
+            dir.join("f.pksz"),
+        );
+        for d in [&a, &b, &custom] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(&file, "x").unwrap();
+        let mut perms = fs::metadata(&custom).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&custom, perms).unwrap();
+        let paths: Vec<String> = [&a, &b, &custom, &file]
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+
+        let thumbs = Thumbnails::with_runner(Some(cache.clone()), run.clone());
+        let views = thumbs.thumbnails(1, &paths, 64);
+        // a et b : un seul travail ; perso et le fichier : un chacun.
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(views[0].image, views[1].image);
+        assert_ne!(views[0].image, views[2].image);
+        for (v, p) in views.iter().zip(&paths) {
+            assert_eq!(&v.path, p);
+            assert!(v.image.is_some() && !v.real);
+        }
+        // Un nouveau dossier ordinaire : déjà connu, sans travail.
+        let c = dir.join("c");
+        fs::create_dir_all(&c).unwrap();
+        thumbs.thumbnails(1, &[c.display().to_string()], 64);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        drop(thumbs);
+
+        // Relancé : tout vient du disque, icônes comprises.
+        let thumbs = Thumbnails::with_runner(Some(cache), run);
+        let again = thumbs.thumbnails(2, &paths, 64);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(again.iter().all(|v| v.image.is_some()));
+
+        let mut perms = fs::metadata(&custom).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&custom, perms).unwrap();
     }
 
     /// Jalon 16 : deux PDF ne sont jamais rendus en même temps (le moteur PDF de

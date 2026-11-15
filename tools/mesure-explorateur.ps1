@@ -60,4 +60,15 @@ $lignes = Get-Content $trace -Encoding UTF8
 $images = 0
 foreach ($l in $lignes) { if ($l -match 'explorer_thumbnails .* (\d+) image\(s\)') { $images += [int]$matches[1] } }
 "CPU application : {0:N1} s ; CPU WebView2 : {7:N1} s ; CPU dllhost : {1:N1} s ; mémoire application : pointe {2} Mo, à la fin {5} Mo (privée {6} Mo) ; WebView2 privée {8} Mo ; vignettes : {3} en {4} s" -f $cpuApp, $cpuHotes, $memApp, $images, $Secondes, $memFin, $prive, $cpuWeb, $memWeb
+# Jalon 17 : du dossier affiché à la dernière vignette reçue (sans -Defile :
+# celles du premier écran), la mesure à faire baisser.
+$affiche = $null; $derniere = $null
+foreach ($l in $lignes) {
+    if ($l -match '^\[indexfiles \+(\d+) ms\] (.*)$') {
+        $t = [int]$matches[1]; $quoi = $matches[2]
+        if ($null -eq $affiche -and $quoi -match '^ui : dossier ') { $affiche = $t }
+        if ($quoi -match '^explorer_thumbnails ') { $derniere = $t }
+    }
+}
+if ($null -ne $affiche -and $null -ne $derniere) { "Dossier affiché à +{0} ms ; dernière vignette {1} ms après" -f $affiche, ($derniere - $affiche) }
 $lignes | Where-Object { $_ -match 'ui :' }

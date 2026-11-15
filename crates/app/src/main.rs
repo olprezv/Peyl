@@ -101,7 +101,7 @@ struct SettingsView {
 /// Le lancement de l'application, pour dater la trace (jalon 16).
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-fn trace(what: std::fmt::Arguments<'_>) {
+pub(crate) fn trace(what: std::fmt::Arguments<'_>) {
     if std::env::var_os("INDEXFILES_TRACE").is_some() {
         let ms = STARTED.get_or_init(std::time::Instant::now).elapsed().as_millis();
         eprintln!("[indexfiles +{ms} ms] {what}");
