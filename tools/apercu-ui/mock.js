@@ -84,7 +84,7 @@
   }
   const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1, isDir: false });
   const dirHit = (name, folder) => ({ ...hit(4294967295, name, folder, null, null, null), ext: "", isDir: true });
-  const status = { phase, root: phase === "noFolder" ? null : ROOT(), docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
+  const status = { phase, roots: phase === "noFolder" ? [] : [ROOT()], docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
 
   // --- Jalon 14 : fausses vignettes (SVG) et faux accueil
   function pageSvg(n, small) {
@@ -159,7 +159,7 @@
     explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
     search: () => ({ seq: 1, total: 23, namesTotal: 3, namesPartial: false, names: [dirHit("Carnot", "S5 Thermodynamique\\TD"), { ...hit(4294967295, "Carnot - schéma.png", "S5 Thermodynamique", null, null, null), ext: "png" }, hit(4294967295, "Carnot - exercices.xlsx", "S5 Thermodynamique\\TD", null, null, null)], corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
     snippets: (a) => commands.explorer_snippets(a),
-    get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    get_settings: () => ({ settings: { roots: phase === "noFolder" ? [] : [ROOT(), "D:\\Projets"], ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
     // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)
     explorer_thumbnails: (a) => a.paths.map((p) => fakeThumb(p, a.size)),
     explorer_pdf_page: (a) => ({ path: a.path, page: a.page, pageCount: 34, image: pageSvg(a.page + 1, false), width: 600, height: 848 }),
@@ -185,7 +185,31 @@
     explorer_clipboard_write: (a) => { fakeClip = { seq: fakeClip.seq + 1, paths: a.paths, mode: a.mode }; return fakeClip.seq; },
     explorer_clipboard_clear: (a) => { if (a.seq !== fakeClip.seq) return false; fakeClip = { seq: fakeClip.seq + 1, paths: [], mode: "copy" }; return true; },
     explorer_transfer: () => 1,
+    // Jalon 18 : la Corbeille (scènes `bin`, `binRestore`, `binEmpty`, avec start=home).
+    recycle_bin_list: () => binView(),
+    recycle_bin_restore: (a) => {
+      const out = a.ids.map((id, i) => {
+        const it = binItems.find((x) => x.id === id);
+        if (i === 1) return { id, name: it.name, target: null, renamed: false, recreated: false, error: "accès refusé : rien n'a été déplacé" };
+        const renamed = i === 0;
+        const name = renamed ? it.name.replace(/(\.[^.]+)?$/, " (2)$1") : it.name;
+        return { id, name: it.name, target: it.folder + "\\" + name, renamed, recreated: i === 2, error: null };
+      });
+      binItems = binItems.filter((x) => !out.some((r) => r.id === x.id && !r.error));
+      return out;
+    },
+    explorer_recycle_bin: () => null,
   };
+  let binItems = scene === "binEmpty" ? [] : [
+    ["Chapitre 3 - Cycles.pdf", ROOT() + "\\S5 Thermodynamique", 2_400_000, 0.02],
+    ["TD4 corrigé.docx", ROOT() + "\\S5 Thermodynamique\\TD", 81_000, 0.3],
+    ["Brouillon", ROOT() + "\\S5 Mécanique des fluides\\Projet", 14_200_000, 1.2],
+    ["notes-amphi.md", "C:\\Users\\camille\\Desktop", 3_100, 2.5],
+    ["capture 2026-11-02.png", "C:\\Users\\camille\\Pictures\\Captures d'écran", 640_000, 9],
+    ["mesures banc 2.xlsx", "D:\\Projets\\robot-suiveur\\Données", 1_250_000, 21],
+    ["ancien rapport.pdf", "D:\\Projets\\robot-suiveur", 5_800_000, 60],
+  ].map(([name, folder, size, ago], i) => ({ id: `C:\\$Recycle.Bin\\S-1-5-21-0-0-0-1001\\$I${i}AB${i}C`, name, folder, original: folder + "\\" + name, deleted: now - ago * day, size, dir: !name.includes("."), ext: name.includes(".") ? name.split(".").pop() : "", icon: name.includes(".") ? "." + name.split(".").pop() : "dir" }));
+  function binView() { return { items: binItems, drives: ["C:", "D:"], problems: [] }; }
   let fakeClip = { seq: 1, paths: [], mode: "copy" };
 
   // Jalon 16 : une diapositive chargée (20 puces) doit s'allonger, pas être coupée.
@@ -246,6 +270,15 @@
     if (scene === "viewer") { pickRow(Number(q.get("row") ?? 4)); await wait(50); key(" "); }
     if (scene === "many") { pickRow(0); await wait(50); for (let i = 0; i < 30; i++) key("ArrowDown"); }
     if (scene === "pick") { pickRow(Number(q.get("row") ?? 4)); }
+    // Jalon 18 : la Corbeille, ouverte depuis l'accueil.
+    if (scene.startsWith("bin")) {
+      $(".drive.bin")?.click();
+      await wait(200);
+      const binRows = $$(".bin-view .row[role=row]");
+      const pickBin = (i, o) => binRows[i] && mouse(binRows[i], "mousedown", o);
+      pickBin(0); pickBin(1, { ctrl: true }); pickBin(2, { ctrl: true });
+      if (scene === "binRestore") { await wait(50); button("Restaurer")?.click(); }
+    }
   }
   addEventListener("load", () => void play());
 })();

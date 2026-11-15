@@ -7,7 +7,8 @@ export type Phase = "noFolder" | "indexing" | "watching" | "readOnly" | "error";
 
 export interface Status {
   phase: Phase;
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés (plusieurs). */
+  roots: string[];
   docs: number;
   generation: number;
   ocr: boolean;
@@ -64,7 +65,8 @@ export interface Snippet {
 }
 
 export interface Settings {
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés, jamais l'un dans l'autre. */
+  roots: string[];
   ocr: boolean;
   tesseract: string | null;
   excludes: string[];
@@ -90,6 +92,8 @@ export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Jalon 18 : déplace l'index (copié, vérifié, puis retiré de l'ancien emplacement). */
+  moveIndex: (dest: string) => invoke<SettingsView>("move_index", { dest }),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_file", { path, reveal, at }),
   hide: () => invoke<void>("hide_window"),
 };
@@ -445,4 +449,44 @@ export const web = {
     invoke<void>("open_web", { path: target.path ?? null, url: target.url ?? null }),
   /** Le texte reçu par `--search` au lancement. */
   takeSearch: () => invoke<string | null>("take_search"),
+};
+
+// --- Jalon 18 : la Corbeille dans l'explorateur (lister, restaurer).
+export interface BinItemView {
+  /** À renvoyer à `bin.restore` (le chemin de la fiche `$I…`). */
+  id: string;
+  name: string;
+  /** Chemin d'origine complet. */
+  original: string;
+  /** Dossier d'origine. */
+  folder: string;
+  /** Date de suppression (ms depuis 1970). */
+  deleted: number;
+  size: number;
+  dir: boolean;
+  ext: string;
+  icon: string;
+}
+
+export interface BinView {
+  items: BinItemView[];
+  drives: string[];
+  problems: string[];
+}
+
+export interface RestoredView {
+  id: string;
+  name: string;
+  target: string | null;
+  renamed: boolean;
+  recreated: boolean;
+  error: string | null;
+}
+
+export const bin = {
+  list: () => invoke<BinView>("recycle_bin_list"),
+  /** Restaure à l'emplacement d'origine ; jamais d'écrasement (`x (2)`). */
+  restore: (ids: string[]) => invoke<RestoredView[]>("recycle_bin_restore", { ids }),
+  /** Ouvre la Corbeille de Windows. */
+  openInWindows: () => invoke<void>("explorer_recycle_bin"),
 };

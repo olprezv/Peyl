@@ -772,10 +772,10 @@ impl Coverage {
             failed: HashMap::new(),
         };
         let Some(index) = index else { return coverage };
-        let root = index.root();
-        if !walk::starts_with_fs(dir, root) {
+        // Jalon 18 : le dossier indexé qui contient `dir`, s'il y en a un.
+        let Some(root) = index.root_of(dir) else {
             return coverage;
-        }
+        };
         coverage.inside = true;
         coverage.ocr = index.ocr();
         let relative: Vec<String> = dir

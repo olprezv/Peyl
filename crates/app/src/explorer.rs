@@ -17,7 +17,6 @@ use indexfiles_core::extract::{FileKind, file_kind};
 use indexfiles_core::icons::{self, IconKey};
 use indexfiles_core::location::UnitKind;
 use indexfiles_core::transfer::{self, Mode, Report};
-use indexfiles_core::walk;
 use indexfiles_core::watch::{Change, Watcher};
 use serde::{Deserialize, Serialize};
 
@@ -192,8 +191,8 @@ fn expand_vars(text: &str) -> String {
 /// retrouver la casse lit chaque dossier du chemin, inutile ailleurs.
 fn canonical(engine: &Engine, path: &Path) -> PathBuf {
     let path = uppercase_drive(path);
-    match engine.root() {
-        Some(root) if walk::starts_with_fs(&path, &root) => disk_path(&path),
+    match engine.root_of(&path) {
+        Some(_) => disk_path(&path),
         _ => path,
     }
 }
@@ -301,7 +300,7 @@ pub struct PlacesView {
 
 pub fn places(engine: &Engine) -> PlacesView {
     let mut places = Vec::new();
-    if let Some(root) = engine.root() {
+    for root in engine.roots() {
         places.push(PlaceView {
             kind: "indexed",
             name: root.file_name().map_or_else(
@@ -1075,7 +1074,7 @@ mod tests {
         let notify: Notify = Arc::new(|_: &Status| {});
         let engine = Engine::new(index_dir.to_path_buf(), notify);
         engine.configure(&Settings {
-            root: Some(root.to_path_buf()),
+            roots: vec![root.to_path_buf()],
             ..Settings::default()
         });
         let deadline = Instant::now() + Duration::from_secs(30);

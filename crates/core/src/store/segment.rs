@@ -368,13 +368,60 @@ fn put_deltas(out: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
-/// Encode la section DOCS.
+/// Le dossier commun à tous les documents (jalon 18), écrit comme « racine »
+/// d'un segment : l'index a maintenant plusieurs racines, et un segment peut
+/// mêler des fichiers de plusieurs d'entre elles. Le préfixe commun garde
+/// l'économie des chemins relatifs (un segment écrit par le watcher, souvent
+/// d'un seul dossier, n'écrit le début du chemin qu'une fois) sans rien
+/// changer au format. Vide (chemins absolus) si les documents n'ont pas de
+/// début commun avec une racine de lecteur (`C:\…` et `D:\…`), ou s'il n'y a
+/// aucun document.
+fn common_base(docs: &[&DocMeta]) -> PathBuf {
+    let mut parents = docs.iter().map(|d| d.path.parent().unwrap_or(Path::new("")));
+    let Some(mut common) = parents.next() else {
+        return PathBuf::new();
+    };
+    // Un ancêtre obtenu par `parent()` est une tranche du chemin d'origine :
+    // `base.join(relatif)` redonne exactement le chemin (séparateurs compris).
+    for parent in parents {
+        while !parent.starts_with(common) {
+            match common.parent() {
+                Some(up) => common = up,
+                None => return PathBuf::new(),
+            }
+        }
+    }
+    // Sans racine (`C:` seul, ou un chemin relatif), `base.join(relatif)` ne
+    // redonnerait pas le chemin : on garde alors les chemins absolus.
+    if !common.has_root() {
+        return PathBuf::new();
+    }
+    common.to_path_buf()
+}
+
+/// Encode la section DOCS. `root` vide (écrivain du jalon 18) : la racine
+/// écrite est le dossier commun aux documents (voir [`common_base`]).
 pub(crate) fn encode_docs<'d>(docs: impl ExactSizeIterator<Item = &'d DocMeta>, root: &Path) -> Vec<u8> {
+    let docs: Vec<&DocMeta> = docs.collect();
+    let base;
+    let root = if root.as_os_str().is_empty() {
+        base = common_base(&docs);
+        base.as_path()
+    } else {
+        root
+    };
     let mut out = Vec::new();
     put_path(&mut out, root);
     varint::put(&mut out, docs.len() as u64);
     for doc in docs {
-        put_path(&mut out, doc.path.strip_prefix(root).unwrap_or(&doc.path));
+        // Le chemin relatif, seulement s'il redonne exactement le chemin
+        // (sinon, absolu : `racine.join(absolu)` le rend tel quel).
+        let relative = doc
+            .path
+            .strip_prefix(root)
+            .ok()
+            .filter(|rel| root.join(rel).as_os_str() == doc.path.as_os_str());
+        put_path(&mut out, relative.unwrap_or(&doc.path));
         out.push(match doc.language {
             Language::French => 0,
             Language::English => 1,
@@ -1080,6 +1127,31 @@ pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>,
 mod tests {
     use super::*;
     use crate::extract::text::from_string;
+
+    /// Jalon 18 : la racine écrite est le dossier commun aux documents, ou
+    /// rien s'ils sont sur deux lecteurs ; les chemins relus sont les mêmes.
+    #[test]
+    fn dossier_commun_des_documents() {
+        let doc = |path: &str| DocMeta {
+            path: PathBuf::from(path),
+            language: Language::French,
+            token_count: 1,
+            locations: LocationMap::new(UnitKind::Line, vec![0]),
+            stamp: FileStamp::default(),
+        };
+        let same = [doc(r"C:\Cours\Maths\a.txt"), doc(r"C:\Cours\Physique\b.txt")];
+        let disjoint = [doc(r"C:\Cours\a.txt"), doc(r"D:\Projets\b.txt")];
+        for (docs, base) in [(&same[..], r"C:\Cours"), (&disjoint[..], "")] {
+            let refs: Vec<&DocMeta> = docs.iter().collect();
+            if cfg!(windows) {
+                assert_eq!(common_base(&refs), PathBuf::from(base));
+            }
+            let (root, decoded) = decode_docs(&encode_docs(docs.iter(), Path::new(""))).unwrap();
+            assert_eq!(root, common_base(&refs));
+            assert_eq!(decoded, docs);
+        }
+        assert_eq!(common_base(&[]), PathBuf::new());
+    }
 
     /// Un segment écrit au fil de l'eau dans un fichier (jalon 8) est
     /// identique, octet pour octet, au segment encodé en mémoire.
