@@ -479,10 +479,9 @@ impl Thumbnails {
                     let first = &paths[ranks[0]];
                     // Sur le disque : les vraies vignettes, et depuis le jalon 17
                     // les icônes aussi (une icône de repli coûte un essai de
-                    // vignette raté, jusqu'à 150 ms, refait à chaque visite).
-                    // Jamais l'icône d'un fichier dans le nuage : une fois
-                    // téléchargé (même date), il aura une vraie vignette.
-                    if (image.real || !icons::cloud_only(Path::new(first)))
+                    // vignette raté, jusqu'à 150 ms, refait à chaque lancement),
+                    // sauf quand l'icône peut n'être qu'un échec passager.
+                    if (image.real || icon_lasts(Path::new(first)))
                         && let Some(disk) = &self.disk
                     {
                         disk.put(&key, &image);
@@ -648,6 +647,28 @@ fn thumb_key(path: &Path, size: u32) -> Option<String> {
         return Some(format!("{size}|0|dossier|0|"));
     }
     Some(key_of(path, size, 0, &meta))
+}
+
+/// Les types qui ont d'habitude une vraie vignette (moteur PDF de Windows,
+/// modules d'images, de vidéos, d'Office) : pour eux, une icône est un échec
+/// (fichier ouvert et verrouillé, PDF illisible ce jour-là), à réessayer au
+/// prochain lancement.
+const THUMBNAIL_EXPECTED: &[&str] = &[
+    "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "ico", "svg", "mp4",
+    "mkv", "mov", "avi", "wmv", "webm", "m4v", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
+    "odp",
+];
+
+/// Jalon 17 : l'icône de repli de `path` peut être gardée sur le disque. Pas
+/// pour un type qui a d'habitude une vraie vignette (voir
+/// [`THUMBNAIL_EXPECTED`]), ni pour un fichier dans le nuage (une fois
+/// téléchargé, avec la même date donc la même clé, il aura une vraie vignette).
+fn icon_lasts(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    !THUMBNAIL_EXPECTED.contains(&ext.as_str()) && !icons::cloud_only(path)
 }
 
 /// Un dossier sans icône à lui. Windows ne lit le `desktop.ini` d'un dossier
@@ -1162,13 +1183,21 @@ mod tests {
         fs::create_dir_all(&c).unwrap();
         thumbs.thumbnails(1, &[c.display().to_string()], 64);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // Un PDF qui n'a donné qu'une icône (échec passager) : en mémoire seulement.
+        let pdf = dir.join("d.pdf");
+        fs::write(&pdf, "x").unwrap();
+        thumbs.thumbnails(1, &[pdf.display().to_string()], 64);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         drop(thumbs);
 
-        // Relancé : tout vient du disque, icônes comprises.
+        // Relancé : tout vient du disque, icônes comprises, sauf celle du PDF,
+        // réessayé.
         let thumbs = Thumbnails::with_runner(Some(cache), run);
         let again = thumbs.thumbnails(2, &paths, 64);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(again.iter().all(|v| v.image.is_some()));
+        thumbs.thumbnails(2, &[pdf.display().to_string()], 64);
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
 
         let mut perms = fs::metadata(&custom).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]

@@ -31,7 +31,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   (catalogue en mémoire, fenêtre de recherche comprise ; clavier rendu à la barre après un
   clic) ; bouton Corbeille sur l'accueil ; vitesse d'ouverture : une image pour tous les
   dossiers ordinaires et icônes gardées sur le disque (Téléchargements, premier écran :
-  176 → 29 ms en deuxième visite, 570 → 430 ms à froid, mesuré sur le PC fixe).
+  176 → 29 ms après relance, 570 → 430 ms à froid, mesuré sur ce portable ; dessin dans la vraie fenêtre non vu).
   Installeur reconstruit. Rien n'est en cours.
 - **Mesures** : le profil WebView2 (vue, onglets dans `localStorage`) est celui de
   l'application installée, même avec `INDEXFILES_DATA_DIR` ; `mesure-explorateur.ps1`
@@ -39,8 +39,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - Avis de l'auteur sur le jalon 16 : « bien plus rapide » ; Norl marche (un bogue de
   clavier de la fenêtre de recherche, corrigé au jalon 17). **Pas encore validés** :
   l'accueil en cartes par matière et l'ambiance « atelier ».
-- Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9 ; mesure sur le
-  portable (`docs/jalon17.md`, section 4.6).
+- Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9 ; mesure par
+  l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
 - **Réinstaller l'application** avec l'installeur du jalon 17
@@ -48,6 +48,9 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   là où elle est installée), puis suivre `docs/jalon17.md`, section 6.
 - **Deux onglets ajoutés par mes essais** (`D:\Basics`, `target\bench\gros`) dans
   l'explorateur installé : les fermer s'ils reviennent (`docs/jalon17.md`, section 4.1).
+- **Dire si Téléchargements s'ouvre encore lentement à l'écran** : tout a été mesuré
+  fenêtre cachée ; le dessin dans la vraie fenêtre n'a pas été vu (`docs/jalon17.md`,
+  sections 4.6 et 6, étapes 7 et 8).
 - **Norl** : essayer la branche `indexfiles` avec `npm run dev` dans `D:\Code\Norl`, puis
   décider de la PR (la fusionner la publie).
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,

@@ -144,9 +144,11 @@ binaire neuf est écarté : une fois, il a donné 2,1 s au lieu de 0,57 s (antiv
 - **Seules les vignettes changent avec le contenu** : CPU de l'application 0,3 s →
   1,1 s, pointe de mémoire 38 → 163 Mo (les modules de vignettes de Windows chargés
   dans le processus).
-- Avec `-GarderCache` (deuxième visite), le premier écran est complet en **176 ms**,
-  contre **570 ms** à froid. Le problème est donc la première visite d'un dossier, et ce
-  qui reste refait à chaque visite.
+- Avec `-GarderCache` (l'application **relancée** sur son cache disque), le premier
+  écran est complet en **176 ms**, contre **570 ms** à froid. Le problème est donc la
+  première ouverture d'un dossier, et ce qui reste refait à chaque lancement. (Dans une
+  même session, une vignette déjà vue est en mémoire : revenir dans le dossier ne
+  coûtait déjà presque rien.)
 
 ### 4.3 Le détail, vignette par vignette
 
@@ -162,10 +164,10 @@ vignette .     : attente 70 ms, travail 24 ms, 192×192 icône      (un dossier)
 
 - Les **PDF** passent un par un (règle du jalon 16) : 20 à 130 ms chacun, d'où des
   attentes de 100 à 300 ms. Le total reste correct (570 ms pour l'écran) : la règle reste.
-- Au deuxième passage, **les 176 ms restantes sont toutes des icônes** : 11 dossiers et
-  quelques fichiers sans vraie vignette (`.pksz`, sans extension). Leurs images
-  n'allaient **jamais** dans le cache disque (« une icône se refait vite »), donc elles
-  étaient redemandées à Windows à chaque visite : 8 à 30 ms pour un dossier, jusqu'à
+- Après relance, **les 176 ms restantes sont toutes des icônes** : 11 dossiers et un
+  fichier sans vraie vignette (`.pksz`). Leurs images n'allaient **jamais** dans le
+  cache disque (« une icône se refait vite »), donc elles étaient redemandées à Windows
+  à chaque lancement : 8 à 30 ms pour un dossier, jusqu'à
   156 ms pour un `.pksz` (l'essai de vraie vignette raté, puis l'icône). Pendant ce
   temps, la tuile montre la petite icône de type, puis change d'aspect quand la grande
   arrive.
@@ -176,26 +178,40 @@ vignette .     : attente 70 ms, travail 24 ms, 192×192 icône      (un dossier)
 |---|---|
 | **Une image pour tous les dossiers ordinaires** | `thumb_key` : un dossier sans icône à lui a la clé `<taille>\|0\|dossier\|0\|`, partagée. `plain_folder` : Windows ne lit le `desktop.ini` d'un dossier (icône personnalisée, dossiers connus comme Téléchargements) que s'il porte l'attribut **lecture seule ou système** (`PathIsSystemFolder`) ; sans eux, son icône est celle de tous les dossiers. Un dossier à icône garde sa clé à lui. Avant, la clé d'un dossier contenait sa date, qui change à chaque fichier ajouté : une nouvelle demande à chaque fois. |
 | **Une demande par clé** | Plusieurs tuiles qui partagent une clé (des dossiers) dans un même lot : un seul travail, la réponse est recopiée à chaque rang avec son propre chemin. |
-| **Les icônes vont aussi sur le disque** | Sauf l'icône d'un fichier **dans le nuage** (`icons::cloud_only`) : une fois téléchargé, il aura une vraie vignette avec la même date, donc la même clé. Une icône de dossier fait 14 Ko, une fois par taille. |
+| **Les icônes vont aussi sur le disque** | `icon_lasts`. Sauf pour un type qui a d'habitude une vraie vignette (`THUMBNAIL_EXPECTED` : PDF, images, vidéos, Office) : là, une icône est un échec passager (fichier ouvert dans Office et verrouillé, PDF illisible ce jour-là), réessayé au lancement suivant. Sauf aussi pour un fichier **dans le nuage** (`icons::cloud_only`) : une fois téléchargé, il aura une vraie vignette avec la même date, donc la même clé. |
 
-Limite : si un module de vignettes est installé plus tard pour un type (un lecteur de
-`.pksz`, par exemple), l'icône gardée reste affichée tant que le fichier ne change pas
-ou que le cache ne l'a pas évincée (256 Mo, les moins utilisées d'abord), ou jusqu'à ce
-qu'on vide le cache depuis les réglages.
+Vérifié avec le vrai Windows (essai provisoire, retiré ensuite) : un dossier vide, un
+dossier d'un fichier texte, un dossier d'images et quatre dossiers de Téléchargements
+donnent **exactement la même icône** (mêmes octets). Les lecteurs (`C:\`, `D:\`) portent
+l'attribut système : ils gardent leur icône à eux. D'un lancement à l'autre, Windows rend
+l'icône de dossier en 14 330 ou 14 607 octets (rendu un peu différent, même dessin) : la
+version gardée sur le disque peut donc être l'une ou l'autre.
+
+Limites :
+- si un module de vignettes est installé plus tard pour un type (un lecteur de `.pksz`,
+  par exemple), l'icône gardée reste affichée tant que le fichier ne change pas, que le
+  cache ne l'a pas évincée (256 Mo, les moins utilisées d'abord) ou qu'on ne l'a pas vidé
+  depuis les réglages ;
+- l'icône d'un type est gardée une fois **par fichier** (6 à 15 Ko chacune) : c'est le
+  cache borné qui limite la place.
 
 ### 4.5 Mesures, avant et après
 
-`D:\Basics`, vue grandes vignettes, 25 vignettes au premier écran. Mesure : de
-« dossier affiché » à la dernière vignette reçue (nouvelle ligne de
-`mesure-explorateur.ps1`).
+Sur **le portable** (i5-12450H, vérifié : batterie, châssis « Notebook »), `D:\Basics`,
+vue grandes vignettes, 25 vignettes au premier écran. Mesure : de « dossier affiché » à
+la dernière vignette reçue (nouvelle ligne de `mesure-explorateur.ps1`).
 
 | Premier écran complet | Avant | Après |
 |---|---:|---:|
 | à froid (cache vidé) | 570 à 574 ms | **422 à 437 ms** (−25 %) |
-| deuxième visite (cache gardé) | 176 ms | **29 ms** (−84 %) |
-| appels à Windows, deuxième visite | 12 | **0** |
-| CPU de l'application, deuxième visite | 0,6 s | 0,3 s |
-| pointe de mémoire, deuxième visite | 50 Mo | 34 Mo |
+| après relance (cache disque gardé) | 176 ms | **29 ms** (−84 %) |
+| appels à Windows, après relance | 12 | **0** |
+| CPU de l'application, après relance | 0,6 s | 0,3 s |
+| pointe de mémoire, après relance | 50 Mo | 34 Mo |
+
+Une dernière série, avec la règle `icon_lasts` et la machine plus chargée (démarrage
+de WebView2 : 4,5 s de CPU au lieu de 2,7 s) : 736 ms à froid, **70 ms** après relance.
+Ce sont les mêmes rapports, sur une machine plus lente à ce moment-là.
 
 Défilement complet de `target\bench\gros` (3 030 fichiers, à froid, `-Defile`) : pire
 écart entre deux pas 19 ms, aucun de plus de 50 ms, 43 vignettes produites (premier et
@@ -203,20 +219,25 @@ dernier écran).
 
 ### 4.6 Ce que ces mesures ne disent pas
 
-- **Fenêtre cachée** : une WebView2 cachée ne peint pas la page. Le CPU de WebView2
-  mesuré ne dit donc rien du dessin des tuiles ni du décodage des images dans une
-  fenêtre visible. Je ne peux pas l'affirmer « hors de cause » sans une fenêtre visible,
-  donc sans ton écran.
+- **Fenêtre cachée** : tout a été mesuré fenêtre cachée. La page y tourne (mises en
+  page, `ResizeObserver`, images chargées par `ifimg`), mais **je n'ai pas vérifié**
+  qu'elle y est dessinée comme dans une fenêtre visible, ni mesuré le décodage des
+  images à l'écran. Le dessin dans la vraie fenêtre n'est donc pas mis hors de cause :
+  il faudrait ton écran.
 - **« À froid »** veut dire : cache d'IndexFiles vidé. Le cache de vignettes de Windows,
   lui, reste chaud. L'idée `SIIGBF_INCACHEONLY` n'a pas été essayée : les PDF, la plus
   grosse part, ne passent pas par lui (moteur `Windows.Data.Pdf`), et les icônes sont
   maintenant gardées par IndexFiles.
-- **La machine** : mesuré sur le PC fixe, pas sur le portable. Les rapports (−25 %,
-  −84 %) devraient tenir, pas les millisecondes.
+- **La machine** : c'est bien le portable, mais sa charge varie d'un moment à l'autre
+  (les deux séries de 4.5) : comparer des essais faits à la suite, pas des journées.
 - **Le scénario** : chaque essai lance l'application. Ouvrir Téléchargements dans une
   application déjà lancée évite le démarrage de WebView2, mais pas les vignettes.
+- **Conclusion honnête** : à froid, le premier écran de Téléchargements arrive en une
+  demi-seconde environ, et en quelques dizaines de millisecondes après une relance. Si
+  l'ouverture te semble encore lente **à l'écran**, la cause n'est pas dans ce que je
+  peux mesurer fenêtre cachée.
 
-Pour mesurer sur le portable (application installée **fermée**, zone de notification
+Pour mesurer toi-même (application installée **fermée**, zone de notification
 comprise) :
 
 ```
@@ -237,7 +258,8 @@ La ligne « dernière vignette … ms après » et les lignes `vignette .xxx : a
   dossier hors de l'index parcouru, **classeur ajouté puis supprimé suivi par le watcher**.
 - `app` (vitesse) : `dossiers_partages_et_icones_sur_le_disque` (deux dossiers ordinaires :
   un seul travail et la même image ; un dossier en lecture seule garde la sienne ; un
-  dossier créé ensuite ne coûte rien ; relancé, tout vient du disque, icônes comprises) ;
+  dossier créé ensuite ne coûte rien ; relancé, tout vient du disque, icônes comprises,
+  sauf l'icône d'un PDF, réessayée) ;
   `perf_tests::liste_de_mesures` (`defile,vue=large` ; une vue inconnue est ignorée).
 - `cargo fmt`, `cargo clippy --workspace --all-targets` sans avertissement,
   `cargo test --workspace` vert (305 tests), `npm run build` (vue-tsc) vert.
@@ -255,9 +277,10 @@ La ligne « dernière vignette … ms après » et les lignes `vignette .xxx : a
    s'il n'est pas indexé) : les noms de ce dossier apparaissent.
 5. Créer un fichier dans le dossier indexé, attendre une seconde, le chercher par son nom.
 6. Accueil : « Corbeille » ouvre la Corbeille de Windows.
-7. Vitesse : ouvrir Téléchargements en grandes vignettes, en sortir, y revenir. Les
-   dossiers ont tout de suite leur grande icône (plus de petite icône qui change), et la
-   deuxième visite montre tout l'écran d'un coup. Si l'explorateur rouvre un onglet
-   `D:\Basics` ou `target\bench\gros` que tu n'as pas ouvert, il vient de mes essais
-   (section 4.1) : le fermer.
-8. Sur le portable, si l'ouverture te semble encore lente : la mesure de la section 4.6.
+7. Vitesse : ouvrir Téléchargements en grandes vignettes, puis **quitter l'application**
+   (zone de notification → Quitter), la relancer et rouvrir Téléchargements : tout le
+   premier écran doit arriver d'un coup, dossiers compris (plus de petite icône qui
+   change). Si l'explorateur rouvre un onglet `D:\Basics` ou `target\bench\gros` que tu
+   n'as pas ouvert, il vient de mes essais (section 4.1) : le fermer.
+8. Si l'ouverture te semble encore lente à l'écran : le dire, avec la mesure de la
+   section 4.6 si possible (c'est la partie que je n'ai pas pu voir).
