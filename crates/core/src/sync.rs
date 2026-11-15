@@ -191,7 +191,7 @@ pub fn sync_paths(
 /// [`SyncReport::failed`], et ses documents sont gardés ; si **tous** le
 /// sont, la passe échoue, comme avant le jalon 18.
 pub fn sync_all(index: &Index, options: &BuildOptions) -> Result<SyncReport, StoreError> {
-    sync_scopes(index, &index.roots(), options, true)
+    sync_scopes(index, index.roots(), options, true)
 }
 
 fn sync_scopes(
@@ -221,7 +221,7 @@ fn sync_scopes(
     // déjà.
     let mut wanted: Vec<(PathBuf, PathBuf)> = Vec::new();
     for scope in scopes {
-        let Some(root) = crate::store::root_of(&roots, scope) else {
+        let Some(root) = crate::store::root_of(roots, scope) else {
             continue;
         };
         if scope.starts_with(&index_dir) {

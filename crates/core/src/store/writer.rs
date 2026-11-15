@@ -156,13 +156,17 @@ pub struct Index {
     /// Une seule fusion à la fois.
     merging: Mutex<()>,
     rebuild_reason: Option<Rebuild>,
+    /// Les dossiers indexés, fixés à l'ouverture : lus sans verrou (l'interface
+    /// les demande à chaque navigation, pendant qu'une validation tient l'état).
+    roots: Vec<PathBuf>,
 }
 
 impl Index {
     /// Ouvre (ou crée) l'index du seul dossier `root` dans `dir` : comme
-    /// [`Index::open_roots`] avec une racine. Les autres racines d'un index
-    /// existant seront retirées, avec leurs documents, par la prochaine passe
-    /// sur `root`.
+    /// [`Index::open_roots`] avec une racine. Les documents des autres racines
+    /// d'un index existant ne sont retirés que par une passe complète
+    /// ([`crate::sync::sync_all`]) ; un simple [`crate::sync::sync`] ne les voit
+    /// pas.
     pub fn open(dir: &Path, root: &Path, ocr: bool) -> Result<Index, StoreError> {
         Index::open_roots(dir, &[root.to_path_buf()], ocr)
     }
@@ -265,6 +269,7 @@ impl Index {
             current: RwLock::new(Arc::new(snapshot)),
             merging: Mutex::new(()),
             rebuild_reason: reason,
+            roots: roots.to_vec(),
         })
     }
 
@@ -273,13 +278,13 @@ impl Index {
     }
 
     /// Les dossiers indexés (jalon 18), dans l'ordre des réglages.
-    pub fn roots(&self) -> Vec<PathBuf> {
-        self.lock().roots.clone()
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     /// Le dossier indexé qui contient `path`.
     pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
-        super::root_of(&self.lock().roots, path).map(Path::to_path_buf)
+        super::root_of(&self.roots, path).map(Path::to_path_buf)
     }
 
     /// Pourquoi l'index sera reconstruit en entier, le cas échéant.

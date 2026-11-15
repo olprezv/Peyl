@@ -97,7 +97,12 @@ fn write_location(data: &Path, index: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("chemin non Unicode"))?;
     let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let tmp = data.join(format!("{LOCATION_FILE}.tmp"));
-    fs::write(&tmp, bytes)?;
+    // Forcé sur le disque avant le renommage : l'ancien dossier est vidé juste
+    // après, une coupure de courant ne doit pas laisser un fichier vide.
+    super::write_durably(&tmp, &bytes).map_err(|e| match e {
+        StoreError::Io(e) => e,
+        e => io::Error::other(e.to_string()),
+    })?;
     fs::rename(&tmp, &file)
 }
 

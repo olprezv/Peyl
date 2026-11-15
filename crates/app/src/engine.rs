@@ -534,7 +534,9 @@ impl Engine {
             return response;
         };
         let start = Instant::now();
-        let roots = snapshot.roots().to_vec();
+        // Les racines de l'indexeur : celles du dernier instantané restent les
+        // anciennes jusqu'à la première validation après un changement.
+        let roots = self.roots();
         let limit = match slot {
             Slot::Explorer => MAX_NAMES,
             Slot::Search => MAX_NAMES_SEARCH,
@@ -730,7 +732,7 @@ impl Engine {
     /// relu, sinon ceux des réglages.
     pub fn roots(&self) -> Vec<PathBuf> {
         let from_backend = match &*lock(&self.backend) {
-            Backend::Writer { index, .. } => Some(index.roots()),
+            Backend::Writer { index, .. } => Some(index.roots().to_vec()),
             Backend::ReadOnly { disk, .. } => Some(disk.roots().to_vec()),
             Backend::None => None,
         };
@@ -948,7 +950,7 @@ fn spawn_watch(
         .spawn(move || {
             let _ = watch::background_thread();
             let ocr = options.ocr.is_some();
-            let roots = index.roots();
+            let roots = index.roots().to_vec();
             // Jalon 17 : le catalogue des noms, avant la première passe (quelques
             // secondes au plus ; la passe relira les mêmes dossiers, déjà en cache
             // chez Windows). Ensuite, le watcher le tient à jour (`Synced`).

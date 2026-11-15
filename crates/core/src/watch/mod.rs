@@ -450,7 +450,7 @@ pub fn run(
     let roots = index.roots();
     let index_dir = std::path::absolute(index.dir()).unwrap_or_else(|_| index.dir().to_path_buf());
     let ocr_cache = options.ocr.as_ref().map(|_| index.dir().join("ocr-cache"));
-    let watcher = Watcher::many(&roots)?;
+    let watcher = Watcher::many(roots)?;
     let mut merger = Merger::default();
     let purge = |cache: &Path| -> usize {
         roots

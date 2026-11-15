@@ -100,6 +100,14 @@ dossier ajouté ne relit que son fichier.
   erreur seulement si aucune ne peut l'être. Un « tout reparcourir » devient `sync_all`.
   Le cache OCR est purgé racine par racine (`purge_cache` ne touche qu'aux entrées sous
   la racine qu'on lui donne).
+- **Limites connues** : si la surveillance d'une racine s'arrête (clé USB retirée
+  pendant que l'application tourne), `watch::run` s'arrête pour **toutes** les racines
+  (état « erreur » ; rouvrir les réglages et enregistrer relance tout). Une racine
+  introuvable au démarrage n'est pas surveillée avant la prochaine réouverture de l'index
+  (réglages enregistrés, ou relance de l'application).
+- Les racines de l'écrivain sont fixées à l'ouverture et lues **sans verrou**
+  (`Index::roots`) : l'explorateur les demande à chaque navigation, et une validation
+  tient l'état de l'écrivain pendant l'écriture du manifeste.
 - `Catalog::scan_roots` et `Catalog::collect(&racines, …)` : le catalogue des noms couvre
   toutes les racines ; les bornes (`ScanLimits`) valent pour l'ensemble. Les racines ne
   s'emboîtant pas, le tri par chemin garde la propriété « le contenu d'un dossier est
@@ -168,7 +176,10 @@ l'ancien.
 données » est cochée, le crochet lit `emplacement-index.txt` (`FileReadUTF16LE`) ; s'il
 désigne un chemin complet (`X:\…`) qui contient un `MANIFEST`, il y supprime **seulement**
 `MANIFEST`, `LOCK`, les segments et le cache OCR, puis le dossier s'il est vide. Jamais
-de suppression récursive dans un dossier choisi par l'utilisateur.
+de suppression récursive dans un dossier choisi par l'utilisateur. Le crochet n'a
+**pas encore été compilé** (`npm run bundle` interrompu, mémoire insuffisante) et ne sera
+**jamais exécuté** en essai : il se termine par la suppression de
+`%LOCALAPPDATA%\IndexFiles`, le vrai profil.
 
 ## 3. Tests ajoutés (première partie)
 
