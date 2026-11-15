@@ -179,7 +179,14 @@
     home_card: (a) => ({ path: a.path, files: 12 + (a.path.length % 30), truncated: false, error: null, recent: ["Chapitre 3 - Cycles.pdf", "Fiche de révision.md", "TD4.pdf", "Projet.pptx"].slice(0, a.recent).map((n, i) => ({ path: a.path + "\\" + n, name: n, ext: n.split(".").pop(), modified: now - (i + (a.path.length % 5)) * day })) }),
     explorer_rename: (a) => a.path,
     explorer_new_folder: (a) => a.dir + "\\Nouveau dossier",
+    // Jalon 18 : un faux presse-papiers de Windows (jamais le vrai).
+    explorer_clipboard_state: () => ({ seq: fakeClip.seq, hasFiles: fakeClip.paths.length > 0, paths: [], mode: fakeClip.mode }),
+    explorer_clipboard_read: () => ({ seq: fakeClip.seq, hasFiles: fakeClip.paths.length > 0, paths: fakeClip.paths, mode: fakeClip.mode }),
+    explorer_clipboard_write: (a) => { fakeClip = { seq: fakeClip.seq + 1, paths: a.paths, mode: a.mode }; return fakeClip.seq; },
+    explorer_clipboard_clear: (a) => { if (a.seq !== fakeClip.seq) return false; fakeClip = { seq: fakeClip.seq + 1, paths: [], mode: "copy" }; return true; },
+    explorer_transfer: () => 1,
   };
+  let fakeClip = { seq: 1, paths: [], mode: "copy" };
 
   // Jalon 16 : une diapositive chargée (20 puces) doit s'allonger, pas être coupée.
   const baseDocument = commands.explorer_document;

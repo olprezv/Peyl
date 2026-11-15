@@ -40,6 +40,8 @@
 //! | `RoActivateInstance`, `RoGetActivationFactory`, `WindowsCreateString` | `runtimeobject` : WinRT, pour `Windows.Data.Pdf` (jalon 14) |
 //! | `CreateRandomAccessStreamOnFile`, `CreateStreamOverRandomAccessStream` | `shcore` : flux pour le moteur PDF de Windows (jalon 14) |
 //! | `RegOpenKeyExW`, `RegEnumKeyExW`, `RegGetValueW`, `RegCloseKey` | `advapi32` : programmes installés, en lecture seule (Norl, jalon 16) |
+//! | `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`, `SetClipboardData`, `GetClipboardData`, `IsClipboardFormatAvailable`, `RegisterClipboardFormatW`, `GetClipboardSequenceNumber` | `user32` : fichiers dans le presse-papiers de Windows (jalon 18) |
+//! | `GlobalAlloc`, `GlobalLock`, `GlobalUnlock`, `GlobalSize`, `GlobalFree` | `kernel32` : la mémoire des données du presse-papiers (jalon 18) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -1901,4 +1903,205 @@ pub fn installed_programs() -> Vec<(String, Option<String>, Option<String>)> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 18 : le presse-papiers de Windows pour les fichiers (`CF_HDROP` et
+// `Preferred DropEffect`). Les octets sont encodés et décodés en code sûr
+// par `crate::clipboard` (d'où l'absence de `DragQueryFileW`) ; ici,
+// seulement ouvrir, lire, écrire, vider.
+// ---------------------------------------------------------------------------
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn OpenClipboard(owner: Handle) -> i32;
+    fn CloseClipboard() -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, memory: Handle) -> Handle;
+    fn GetClipboardData(format: u32) -> Handle;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn GetClipboardSequenceNumber() -> u32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+    fn GlobalLock(memory: Handle) -> *mut c_void;
+    fn GlobalUnlock(memory: Handle) -> i32;
+    fn GlobalSize(memory: Handle) -> usize;
+    fn GlobalFree(memory: Handle) -> Handle;
+}
+
+/// `CF_HDROP` (`winuser.h`).
+const CF_HDROP: u32 = 15;
+/// Exigé pour les données du presse-papiers : un bloc « déplaçable ».
+const GMEM_MOVEABLE: u32 = 0x0002;
+/// Un autre programme tient le presse-papiers : tant d'essais, espacés de
+/// tant de millisecondes (une demi-seconde en tout, au pire).
+const CLIPBOARD_TRIES: u32 = 10;
+const CLIPBOARD_PAUSE_MS: u64 = 50;
+
+/// Le presse-papiers ouvert ; refermé à la fin, même en cas d'erreur.
+struct OpenedClipboard;
+
+impl OpenedClipboard {
+    fn open(owner: Handle) -> io::Result<Self> {
+        for attempt in 0..CLIPBOARD_TRIES {
+            // SAFETY: `owner` est nul ou une fenêtre du processus ; l'appel
+            // ne lit aucune mémoire de notre part.
+            if unsafe { OpenClipboard(owner) } != 0 {
+                return Ok(Self);
+            }
+            if attempt + 1 < CLIPBOARD_TRIES {
+                std::thread::sleep(std::time::Duration::from_millis(CLIPBOARD_PAUSE_MS));
+            }
+        }
+        Err(io::Error::other(
+            "le presse-papiers de Windows est occupé par un autre programme, réessaie dans un instant",
+        ))
+    }
+}
+
+impl Drop for OpenedClipboard {
+    fn drop(&mut self) {
+        // SAFETY: ouvert par `open` dans ce thread, refermé une seule fois.
+        unsafe { CloseClipboard() };
+    }
+}
+
+/// Le numéro du format `Preferred DropEffect` (le même pour tous les
+/// programmes de la session).
+fn preferred_drop_effect_format() -> io::Result<u32> {
+    let name = wide_nul(std::ffi::OsStr::new(crate::clipboard::PREFERRED_DROP_EFFECT));
+    // SAFETY: `name` est terminé par un zéro et vit pendant l'appel.
+    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    if format == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(format)
+}
+
+/// Pose `bytes` dans le presse-papiers (déjà ouvert et vidé) sous `format`.
+fn set_clipboard_bytes(_open: &OpenedClipboard, format: u32, bytes: &[u8]) -> io::Result<()> {
+    // SAFETY: allocation simple ; le résultat est vérifié.
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) };
+    if memory.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `memory` vient d'être alloué avec au moins `bytes.len()`
+    // octets ; verrouillé, il donne une adresse valide jusqu'à `GlobalUnlock`.
+    let pointer = unsafe { GlobalLock(memory) };
+    if pointer.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: `memory` est à nous (pas encore donné au presse-papiers).
+        unsafe { GlobalFree(memory) };
+        return Err(error);
+    }
+    // SAFETY: `pointer` désigne au moins `bytes.len()` octets à nous, qui ne
+    // chevauchent pas `bytes` ; puis on déverrouille.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
+        GlobalUnlock(memory);
+    }
+    // SAFETY: le presse-papiers est ouvert (`_open`) et vidé par nous ;
+    // `memory` est un bloc déplaçable déverrouillé. En cas de réussite, il
+    // appartient au système : on ne le libère surtout pas.
+    if unsafe { SetClipboardData(format, memory) }.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: refusé par le système, le bloc est resté à nous.
+        unsafe { GlobalFree(memory) };
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Copie des octets du presse-papiers (ouvert) sous `format`, s'il y en a.
+/// Le handle reste au presse-papiers : ni libéré ni gardé.
+fn get_clipboard_bytes(_open: &OpenedClipboard, format: u32) -> Option<Vec<u8>> {
+    // SAFETY: le presse-papiers est ouvert (`_open`) ; le handle rendu
+    // appartient au presse-papiers et n'est utilisé que pendant qu'il l'est.
+    let memory = unsafe { GetClipboardData(format) };
+    if memory.is_null() {
+        return None;
+    }
+    // SAFETY: `memory` est un bloc global valide tant que le presse-papiers
+    // est ouvert.
+    let size = unsafe { GlobalSize(memory) };
+    // SAFETY: idem ; verrouillé, il donne l'adresse de ses `size` octets.
+    let pointer = unsafe { GlobalLock(memory) };
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: `pointer` désigne `size` octets lisibles jusqu'à `GlobalUnlock` ;
+    // on les copie avant de déverrouiller.
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size).to_vec() };
+    // SAFETY: verrouillé juste au-dessus.
+    unsafe { GlobalUnlock(memory) };
+    Some(bytes)
+}
+
+/// Le numéro de version du presse-papiers ; ne l'ouvre pas.
+pub fn clipboard_sequence() -> u32 {
+    // SAFETY: sans paramètre ni mémoire.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Des fichiers (`CF_HDROP`) dans le presse-papiers ? Ne l'ouvre pas.
+pub fn clipboard_has_files() -> bool {
+    // SAFETY: sans mémoire ; permis presse-papiers fermé.
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
+}
+
+/// Remplace le presse-papiers par `drop` (`CF_HDROP`) et `effect`
+/// (`Preferred DropEffect`). `owner` : la fenêtre propriétaire (`HWND`), ou
+/// aucune. Rend le numéro de version après l'écriture (lu presse-papiers
+/// fermé : il avance à chaque format posé).
+pub fn clipboard_write_files(owner: Option<isize>, drop: &[u8], effect: &[u8]) -> io::Result<u32> {
+    let format = preferred_drop_effect_format()?;
+    {
+        let open = OpenedClipboard::open(owner.unwrap_or(0) as Handle)?;
+        // SAFETY: le presse-papiers est ouvert (`open`).
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        set_clipboard_bytes(&open, CF_HDROP, drop)?;
+        set_clipboard_bytes(&open, format, effect)?;
+    }
+    Ok(clipboard_sequence())
+}
+
+/// Les octets d'un `CF_HDROP` et de son `Preferred DropEffect` (absent : `None`).
+pub type RawClipboardFiles = (Vec<u8>, Option<Vec<u8>>);
+
+/// Le numéro de version et, s'il y a des fichiers, leurs octets.
+pub fn clipboard_read_files() -> io::Result<(u32, Option<RawClipboardFiles>)> {
+    if !clipboard_has_files() {
+        return Ok((clipboard_sequence(), None));
+    }
+    let format = preferred_drop_effect_format()?;
+    let open = OpenedClipboard::open(null_mut())?;
+    let seq = clipboard_sequence();
+    let Some(drop) = get_clipboard_bytes(&open, CF_HDROP) else {
+        return Ok((seq, None));
+    };
+    let effect = get_clipboard_bytes(&open, format);
+    Ok((seq, Some((drop, effect))))
+}
+
+/// Vide le presse-papiers si sa version est toujours `seq`, vérifié une
+/// fois ouvert : personne ne peut y écrire entre-temps.
+pub fn clipboard_clear_if(seq: u32) -> io::Result<bool> {
+    if clipboard_sequence() != seq {
+        return Ok(false);
+    }
+    let _open = OpenedClipboard::open(null_mut())?;
+    if clipboard_sequence() != seq {
+        return Ok(false);
+    }
+    // SAFETY: le presse-papiers est ouvert (`_open`).
+    if unsafe { EmptyClipboard() } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
 }

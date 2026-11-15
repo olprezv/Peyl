@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use indexfiles_core::browse::{self, DriveKind, Entry, EntryKind, IndexState, PlaceKind, SortKey};
+use indexfiles_core::clipboard;
 use indexfiles_core::extract::{FileKind, file_kind};
 use indexfiles_core::icons::{self, IconKey};
 use indexfiles_core::location::UnitKind;
@@ -928,6 +929,80 @@ fn finish(view: &mut TransferView, report: &Report) {
         .filter(|i| !i.unchanged)
         .filter_map(|i| i.target.as_ref().map(|t| t.display().to_string()))
         .collect();
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 18 : le presse-papiers de Windows pour les fichiers. Les octets sont
+// dans `indexfiles_core::clipboard` ; ici, la forme montrée à l'interface.
+// ---------------------------------------------------------------------------
+
+/// Le presse-papiers de Windows, vu par l'interface.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardView {
+    /// Numéro de version (`GetClipboardSequenceNumber`) : il change dès que
+    /// n'importe quel programme y écrit.
+    pub seq: u32,
+    /// Il contient des fichiers (`CF_HDROP`).
+    pub has_files: bool,
+    /// Les fichiers (vide sans lecture, ou sans fichiers).
+    pub paths: Vec<String>,
+    pub mode: TransferMode,
+}
+
+fn core_mode(mode: TransferMode) -> Mode {
+    match mode {
+        TransferMode::Copy => Mode::Copy,
+        TransferMode::Move => Mode::Move,
+    }
+}
+
+/// Version et présence de fichiers, sans ouvrir le presse-papiers.
+pub fn clipboard_state() -> ClipboardView {
+    ClipboardView {
+        seq: clipboard::sequence(),
+        has_files: clipboard::has_files(),
+        paths: Vec::new(),
+        mode: TransferMode::Copy,
+    }
+}
+
+/// Les fichiers du presse-papiers de Windows (copiés ou coupés ailleurs).
+pub fn clipboard_read() -> Result<ClipboardView, String> {
+    let (seq, files) = clipboard::read_files().map_err(|e| e.to_string())?;
+    Ok(match files {
+        Some(files) => ClipboardView {
+            seq,
+            has_files: true,
+            paths: files.paths.iter().map(|p| p.display().to_string()).collect(),
+            mode: match files.mode {
+                Mode::Copy => TransferMode::Copy,
+                Mode::Move => TransferMode::Move,
+            },
+        },
+        None => ClipboardView {
+            seq,
+            has_files: false,
+            paths: Vec::new(),
+            mode: TransferMode::Copy,
+        },
+    })
+}
+
+/// Copier / Couper : les fichiers vont aussi dans le presse-papiers de
+/// Windows. Rend le numéro de version qui suit l'écriture.
+pub fn clipboard_write(owner: Option<isize>, paths: &[String], mode: TransferMode) -> Result<u32, String> {
+    let paths = paths
+        .iter()
+        .map(|p| parse_location(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    clipboard::write_files(owner, &paths, core_mode(mode)).map_err(|e| e.to_string())
+}
+
+/// Après avoir collé des fichiers coupés : vider le presse-papiers, s'il
+/// n'a pas changé depuis la version `seq`.
+pub fn clipboard_clear(seq: u32) -> Result<bool, String> {
+    clipboard::clear_if(seq).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
