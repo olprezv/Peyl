@@ -1,9 +1,9 @@
 //! `indexfiles` : interface en ligne de commande du moteur.
 //!
-//! - `indexfiles index <dossier>` met l'index à jour : seuls les fichiers
+//! - `indexfiles index <dossier>...` met l'index à jour : seuls les fichiers
 //!   ajoutés, modifiés ou supprimés depuis la fois précédente sont traités
-//!   (jalon 5) ;
-//! - `indexfiles watch <dossier>` fait de même, puis surveille le dossier et
+//!   (jalon 5) ; plusieurs dossiers depuis le jalon 18 ;
+//! - `indexfiles watch <dossier>...` fait de même, puis surveille les dossiers et
 //!   tient l'index à jour au fil de l'eau (jalon 5) ;
 //! - `indexfiles search "<requête>"` recharge l'index depuis le disque et
 //!   cherche ;
@@ -20,7 +20,9 @@ use indexfiles_core::analysis::Language;
 use indexfiles_core::extract::ocr;
 use indexfiles_core::store::{Rebuild, default_index_dir};
 use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
-use indexfiles_core::{BuildOptions, DiskIndex, Index, IndexRead, StoreError, SyncReport, search_top, sync};
+use indexfiles_core::{
+    BuildOptions, DiskIndex, Index, IndexRead, StoreError, SyncReport, search_top, sync_all,
+};
 
 #[derive(Parser)]
 #[command(
@@ -95,8 +97,11 @@ enum Command {
 /// Ce qu'il faut indexer, et comment (commun à `index` et `watch`).
 #[derive(Args)]
 struct SourceArgs {
-    /// Dossier à indexer.
-    dir: PathBuf,
+    /// Dossiers à indexer (jalon 18 : plusieurs, jamais l'un dans l'autre).
+    /// Ils remplacent ceux de l'index existant : les documents d'un dossier
+    /// qui n'est plus donné sont retirés.
+    #[arg(required = true, num_args = 1.., value_name = "DOSSIER")]
+    dirs: Vec<PathBuf>,
     /// Exclut un nom de fichier ou de dossier (`build`, `*.log`, `brouillon*`).
     /// Répétable. S'ajoute aux exclusions par défaut (.git, node_modules, target…).
     #[arg(long = "exclude", value_name = "MOTIF")]
@@ -161,8 +166,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn relative(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).display().to_string()
+/// Le chemin relatif à son dossier indexé, s'il n'y en a qu'un ; sinon le
+/// chemin complet (jalon 18 : avec plusieurs dossiers, le relatif serait
+/// ambigu).
+fn relative(path: &Path, roots: &[PathBuf]) -> String {
+    match roots {
+        [root] => path.strip_prefix(root).unwrap_or(path).display().to_string(),
+        _ => path.display().to_string(),
+    }
+}
+
+fn list_roots(roots: &[PathBuf]) -> String {
+    let names: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+    names.join(", ")
 }
 
 fn human_bytes(bytes: u64) -> String {
@@ -186,19 +202,22 @@ fn open(index_dir: &Path) -> Result<(DiskIndex, Duration), String> {
 }
 
 /// Ouvre l'index en écriture et prépare les options d'indexation.
-fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String> {
-    let dir = &source.dir;
-    if !dir.is_dir() {
-        return Err(format!("« {} » n'est pas un dossier", dir.display()));
+fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, Vec<PathBuf>), String> {
+    let mut roots = Vec::with_capacity(source.dirs.len());
+    for dir in &source.dirs {
+        if !dir.is_dir() {
+            return Err(format!("« {} » n'est pas un dossier", dir.display()));
+        }
+        // Chemins absolus : l'index doit rester valable quel que soit le dossier
+        // depuis lequel on lance la recherche. Casse réelle du disque :
+        // `index c:\cours` et `index C:\Cours` désignent le même index.
+        let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
+        let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
+        roots.push(indexfiles_core::walk::disk_case(&drive, &root));
     }
+    indexfiles_core::store::check_roots(&roots)?;
     // Priorité basse : l'indexation laisse la main aux autres programmes.
     let _ = watch::lower_priority();
-    // Chemins absolus : l'index doit rester valable quel que soit le dossier
-    // depuis lequel on lance la recherche. Casse réelle du disque :
-    // `index c:\cours` et `index C:\Cours` désignent le même index.
-    let root = std::path::absolute(dir).map_err(|e| e.to_string())?;
-    let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
-    let root = indexfiles_core::walk::disk_case(&drive, &root);
     let index_dir = source.store.dir();
     let mut options = BuildOptions::default();
     options.excludes.extend(source.excludes.iter().cloned());
@@ -213,13 +232,27 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String
         eprintln!("OCR : {} ({})", exe.display(), engine.languages());
         options.ocr = Some(engine);
     }
-    let index = Index::open(&index_dir, &root, source.ocr).map_err(|e| e.to_string())?;
+    let index = Index::open_roots(&index_dir, &roots, source.ocr).map_err(|e| e.to_string())?;
+    // Jalon 18 : les dossiers de l'index existant qui ne sont plus donnés
+    // (par exemple ceux ajoutés dans l'application) perdent leurs documents.
+    let dropped: Vec<String> = index
+        .snapshot()
+        .roots()
+        .iter()
+        .filter(|old| {
+            !roots.iter().any(|r| {
+                indexfiles_core::walk::starts_with_fs(old, r) && indexfiles_core::walk::starts_with_fs(r, old)
+            })
+        })
+        .map(|old| format!("« {} »", old.display()))
+        .collect();
+    if !dropped.is_empty() {
+        eprintln!(
+            "attention : {} n'est plus indexé, ses documents sont retirés (donne tous les dossiers à garder, ou --index-dir pour un autre index)",
+            dropped.join(", ")
+        );
+    }
     match index.rebuild_reason() {
-        Some(Rebuild::OtherRoot(previous)) => eprintln!(
-            "attention : l'index de « {} » est remplacé par celui de « {} » (utilise --index-dir pour garder les deux)",
-            previous.display(),
-            root.display()
-        ),
         Some(Rebuild::OcrChanged) => eprintln!(
             "OCR {} depuis la dernière indexation : reconstruction complète",
             if source.ocr { "activé" } else { "désactivé" }
@@ -232,17 +265,17 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, PathBuf), String
         ),
         Some(Rebuild::Requested) | None => {}
     }
-    Ok((index, options, root))
+    Ok((index, options, roots))
 }
 
 fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
-    let (index, options, root) = prepare(source)?;
+    let (index, options, roots) = prepare(source)?;
     if full {
         index.rebuild();
     }
 
     let start = Instant::now();
-    let report = sync(&index, &root, &options).map_err(|e| e.to_string())?;
+    let report = sync_all(&index, &options).map_err(|e| e.to_string())?;
     let sync_time = start.elapsed();
 
     let start = Instant::now();
@@ -251,13 +284,15 @@ fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
         merges.push(merge);
     }
     let merge_time = start.elapsed();
-    let purged = options
-        .ocr
-        .as_ref()
-        .map(|_| ocr::purge_cache(&index.dir().join("ocr-cache"), &root));
+    let purged = options.ocr.as_ref().map(|_| {
+        roots
+            .iter()
+            .map(|r| ocr::purge_cache(&index.dir().join("ocr-cache"), r))
+            .sum::<usize>()
+    });
 
     let snapshot = index.snapshot();
-    println!("dossier indexé      : {}", root.display());
+    println!("dossier(s) indexé(s) : {}", list_roots(&roots));
     println!("documents           : {}", snapshot.doc_count());
     println!(
         "changements         : {} ajouté(s), {} modifié(s), {} supprimé(s), {} inchangé(s)",
@@ -274,7 +309,7 @@ fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
     if !merges.is_empty() {
         println!("fusions             : {} en {merge_time:.0?}", merges.len());
     }
-    print_sync_details(&report, &root, source.verbose);
+    print_sync_details(&report, &roots, source.verbose);
     if let Some(purged) = purged.filter(|&n| n > 0) {
         println!("cache OCR           : {purged} entrée(s) périmée(s) supprimée(s)");
     }
@@ -282,7 +317,7 @@ fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
 }
 
 /// Bilan d'OCR, fichiers ignorés, illisibles, à réessayer.
-fn print_sync_details(report: &SyncReport, root: &Path, verbose: bool) {
+fn print_sync_details(report: &SyncReport, roots: &[PathBuf], verbose: bool) {
     if let Some(stats) = &report.ocr {
         println!(
             "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge",
@@ -307,14 +342,14 @@ fn print_sync_details(report: &SyncReport, root: &Path, verbose: bool) {
             report.retry.len()
         );
         for path in &report.retry {
-            eprintln!("  {}", relative(path, root));
+            eprintln!("  {}", relative(path, roots));
         }
     }
     if !report.failed.is_empty() {
         if verbose {
             eprintln!("{} fichier(s) illisible(s) :", report.failed.len());
             for (path, reason) in &report.failed {
-                eprintln!("  {} : {reason}", relative(path, root));
+                eprintln!("  {} : {reason}", relative(path, roots));
             }
         } else {
             eprintln!(
@@ -326,7 +361,7 @@ fn print_sync_details(report: &SyncReport, root: &Path, verbose: bool) {
 }
 
 fn run_watch(source: &SourceArgs) -> Result<(), String> {
-    let (index, options, root) = prepare(source)?;
+    let (index, options, roots) = prepare(source)?;
     let index = Arc::new(index);
     let start = Instant::now();
     let clock = || {
@@ -336,7 +371,7 @@ fn run_watch(source: &SourceArgs) -> Result<(), String> {
     eprintln!(
         "{} surveillance de « {} » (Ctrl+C pour arrêter)",
         clock(),
-        root.display()
+        list_roots(&roots)
     );
     // Ctrl+C termine le processus : l'index reste cohérent (chaque
     // validation est atomique) et le prochain lancement rattrape le reste.
@@ -372,7 +407,7 @@ fn run_watch(source: &SourceArgs) -> Result<(), String> {
                     report.unchanged,
                     snapshot_line(&index_for_events)
                 );
-                print_sync_details(&report, &root, verbose);
+                print_sync_details(&report, &roots, verbose);
             }
             WatchEvent::Synced {
                 rescan,
@@ -385,7 +420,7 @@ fn run_watch(source: &SourceArgs) -> Result<(), String> {
                 let what = if rescan {
                     "tout le dossier".to_string()
                 } else {
-                    let mut names: Vec<String> = paths.iter().take(3).map(|p| relative(p, &root)).collect();
+                    let mut names: Vec<String> = paths.iter().take(3).map(|p| relative(p, &roots)).collect();
                     if paths.len() > 3 {
                         names.push(format!("… ({} chemins)", paths.len()));
                     }
@@ -399,12 +434,12 @@ fn run_watch(source: &SourceArgs) -> Result<(), String> {
                     snapshot_line(&index_for_events)
                 );
                 for (path, reason) in &report.failed {
-                    eprintln!("  illisible : {} : {reason}", relative(path, &root));
+                    eprintln!("  illisible : {} : {reason}", relative(path, &roots));
                 }
                 for path in &report.retry {
                     eprintln!(
                         "  ouvert ailleurs, nouvel essai bientôt : {}",
-                        relative(path, &root)
+                        relative(path, &roots)
                     );
                 }
             }
@@ -455,9 +490,9 @@ fn run_search(query: &str, limit: usize, show_scores: bool, index_dir: &Path) ->
         }
     }
     // Les résultats arrivent déjà classés, du plus pertinent au moins pertinent.
-    let root = index.root();
+    let roots = index.roots();
     for hit in outcome.hits.iter().take(limit) {
-        let path = relative(&index.doc(hit.doc).path, root);
+        let path = relative(&index.doc(hit.doc).path, roots);
         let location = hit.location.map(|l| format!("  ({l})")).unwrap_or_default();
         if show_scores {
             println!("{:>7.3}  {path}{location}", hit.score);
@@ -481,7 +516,7 @@ fn run_stats(index_dir: &Path) -> Result<(), String> {
     let french = index.docs().filter(|d| d.language == Language::French).count();
     let terms = index.term_count().map_err(|e| e.to_string())?;
     let unaccented = index.unaccented_count().map_err(|e| e.to_string())?;
-    println!("dossier indexé      : {}", index.root().display());
+    println!("dossier(s) indexé(s) : {}", list_roots(index.roots()));
     println!("documents           : {}", index.doc_count());
     println!("  dont français     : {french}");
     println!("  dont anglais      : {}", index.doc_count() as usize - french);

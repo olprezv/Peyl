@@ -75,7 +75,8 @@ pub enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub phase: Phase,
-    pub root: Option<String>,
+    /// Les dossiers indexés (jalon 18 : plusieurs).
+    pub roots: Vec<String>,
     pub docs: u32,
     pub generation: u64,
     pub ocr: bool,
@@ -184,12 +185,12 @@ impl Shared {
         message: Option<String>,
         snapshot: Option<&DiskIndex>,
         ocr: bool,
-        root: Option<&Path>,
+        roots: &[PathBuf],
     ) {
         *lock(&self.phase) = (phase, message.clone());
         (self.notify)(&Status {
             phase,
-            root: root.map(|r| r.display().to_string()),
+            roots: roots.iter().map(|r| r.display().to_string()).collect(),
             docs: snapshot.map_or(0, IndexRead::doc_count),
             generation: snapshot.map_or(0, DiskIndex::generation),
             ocr,
@@ -241,7 +242,8 @@ impl DocCache {
 }
 
 pub struct Engine {
-    index_dir: PathBuf,
+    /// Le dossier de l'index (jalon 18 : il peut être déplacé).
+    index_dir: RwLock<PathBuf>,
     backend: Mutex<Backend>,
     shared: Arc<Shared>,
     /// Réglages de l'index ouvert.
@@ -271,7 +273,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub fn new(index_dir: PathBuf, notify: Notify) -> Engine {
         Engine {
-            index_dir,
+            index_dir: RwLock::new(index_dir),
             backend: Mutex::new(Backend::None),
             shared: Arc::new(Shared {
                 phase: Mutex::new((Phase::NoFolder, None)),
@@ -286,45 +288,59 @@ impl Engine {
         }
     }
 
-    /// Le dossier et l'option OCR d'un index déjà présent : au premier
+    /// Les dossiers et l'option OCR d'un index déjà présent : au premier
     /// lancement, l'application reprend l'index du CLI au lieu de le
     /// reconstruire.
-    pub fn existing_index(index_dir: &Path) -> Option<(PathBuf, bool)> {
+    pub fn existing_index(index_dir: &Path) -> Option<(Vec<PathBuf>, bool)> {
         DiskIndex::open(index_dir)
             .ok()
-            .map(|disk| (disk.root().to_path_buf(), disk.ocr()))
+            .map(|disk| (disk.roots().to_vec(), disk.ocr()))
+            .filter(|(roots, _)| !roots.is_empty())
     }
 
-    /// (Ré)ouvre l'index selon `settings`. Un changement de dossier ou
-    /// d'option OCR reconstruit l'index : l'appelant ne le fait que sur
-    /// demande explicite.
+    /// (Ré)ouvre l'index selon `settings`. Un changement d'option OCR
+    /// reconstruit l'index (l'appelant ne le fait que sur demande explicite) ;
+    /// un dossier ajouté est parcouru, un dossier retiré perd ses documents
+    /// (jalon 18), sans reconstruction.
     pub fn configure(&self, settings: &Settings) {
         self.shutdown();
         *lock(&self.config) = settings.clone();
         *lock(&self.last) = [None, None];
         *lock(&self.names) = Arc::new(RwLock::new(None));
         *lock(&self.walked) = None;
-        let backend = match &settings.root {
-            None => {
-                self.shared.set(Phase::NoFolder, None, None, settings.ocr, None);
-                Backend::None
-            }
-            Some(root) => self.open(root, settings),
+        // Aucun dossier : aucun index ouvert en écriture (une passe sans
+        // racine retirerait tous les documents).
+        let backend = if settings.roots.is_empty() {
+            self.shared.set(Phase::NoFolder, None, None, settings.ocr, &[]);
+            Backend::None
+        } else {
+            self.open(&settings.roots, settings)
         };
         *lock(&self.backend) = backend;
     }
 
-    fn open(&self, root: &Path, settings: &Settings) -> Backend {
-        let root = match normalize_root(root) {
-            Ok(root) => root,
-            Err(why) => return self.read_only_or_error(why, settings, false),
-        };
+    fn open(&self, roots: &[PathBuf], settings: &Settings) -> Backend {
+        let roots: Vec<PathBuf> = roots.iter().map(|r| normalize_root(r)).collect();
+        if !roots.iter().any(|r| r.is_dir()) {
+            let why = format!(
+                "dossier introuvable : {}",
+                roots
+                    .iter()
+                    .map(|r| r.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            return self.read_only_or_error(why, settings, false);
+        }
+        if let Err(why) = indexfiles_core::store::check_roots(&roots) {
+            return self.read_only_or_error(why, settings, false);
+        }
         // L'OCR est préparé avant d'ouvrir l'index : sans Tesseract, un index
         // avec OCR serait réconcilié sans lui (images retirées). On reste
         // alors en lecture seule.
         let engine = if settings.ocr {
             let found = ocr::locate(settings.tesseract.as_deref()).ok_or(ocr::OcrError::NotFound);
-            match found.and_then(|exe| Ocr::new(exe, Some(self.index_dir.join("ocr-cache")))) {
+            match found.and_then(|exe| Ocr::new(exe, Some(self.index_dir().join("ocr-cache")))) {
                 Ok(engine) => {
                     *lock(&self.ocr_languages) = Some(engine.languages().to_string());
                     Some(engine)
@@ -335,7 +351,7 @@ impl Engine {
             *lock(&self.ocr_languages) = None;
             None
         };
-        let index = match Index::open(&self.index_dir, &root, settings.ocr) {
+        let index = match Index::open_roots(&self.index_dir(), &roots, settings.ocr) {
             Ok(index) => Arc::new(index),
             Err(StoreError::Locked(_)) => {
                 return self.read_only_or_error(
@@ -347,10 +363,6 @@ impl Engine {
             Err(e) => return self.read_only_or_error(e.to_string(), settings, false),
         };
         let message = match index.rebuild_reason() {
-            Some(Rebuild::OtherRoot(previous)) => Some(format!(
-                "nouveau dossier (l'index de « {} » est remplacé) : reconstruction",
-                previous.display()
-            )),
             Some(Rebuild::OcrChanged) => Some("option OCR changée : reconstruction".into()),
             Some(Rebuild::Unreadable(why)) => Some(format!("index illisible ({why}) : reconstruction")),
             Some(Rebuild::Obsolete(why)) => {
@@ -380,7 +392,7 @@ impl Engine {
 
     /// Repli : chercher dans l'index existant, s'il y en a un.
     fn read_only_or_error(&self, why: String, settings: &Settings, locked: bool) -> Backend {
-        match DiskIndex::open(&self.index_dir) {
+        match DiskIndex::open(&self.index_dir()) {
             Ok(disk) => {
                 if disk.ocr() && lock(&self.ocr_languages).is_none() {
                     // Pour relire le cache OCR des extraits : les langues font
@@ -393,20 +405,11 @@ impl Engine {
                 }
                 let disk = Arc::new(disk);
                 // Le catalogue des noms, parcouru une fois (pas de watcher ici).
-                spawn_scan(
-                    lock(&self.names).clone(),
-                    disk.root().to_path_buf(),
-                    self.excludes(),
-                );
-                self.shared.set(
-                    Phase::ReadOnly,
-                    Some(why),
-                    Some(&disk),
-                    disk.ocr(),
-                    Some(disk.root()),
-                );
+                spawn_scan(lock(&self.names).clone(), disk.roots().to_vec(), self.excludes());
+                self.shared
+                    .set(Phase::ReadOnly, Some(why), Some(&disk), disk.ocr(), disk.roots());
                 Backend::ReadOnly {
-                    manifest: manifest_time(&self.index_dir),
+                    manifest: manifest_time(&self.index_dir()),
                     locked,
                     disk,
                 }
@@ -416,13 +419,8 @@ impl Engine {
                     StoreError::NotFound(_) => why,
                     e => format!("{why} ; index illisible : {e}"),
                 };
-                self.shared.set(
-                    Phase::Error,
-                    Some(why),
-                    None,
-                    settings.ocr,
-                    settings.root.as_deref(),
-                );
+                self.shared
+                    .set(Phase::Error, Some(why), None, settings.ocr, &settings.roots);
                 Backend::None
             }
         }
@@ -456,9 +454,9 @@ impl Engine {
             Backend::None => None,
             Backend::Writer { index, .. } => Some(index.snapshot()),
             Backend::ReadOnly { disk, manifest, .. } => {
-                let now = manifest_time(&self.index_dir);
+                let now = manifest_time(&self.index_dir());
                 if now != *manifest
-                    && let Ok(fresh) = DiskIndex::open(&self.index_dir)
+                    && let Ok(fresh) = DiskIndex::open(&self.index_dir())
                 {
                     *disk = Arc::new(fresh);
                     *manifest = now;
@@ -481,13 +479,11 @@ impl Engine {
     pub fn status(&self) -> Status {
         let (phase, message) = lock(&self.shared.phase).clone();
         let snapshot = self.snapshot();
+        let roots = self.roots();
         let config = lock(&self.config);
         Status {
             phase,
-            root: snapshot
-                .as_ref()
-                .map(|s| s.root().display().to_string())
-                .or_else(|| config.root.as_ref().map(|r| r.display().to_string())),
+            roots: roots.iter().map(|r| r.display().to_string()).collect(),
             docs: snapshot.as_ref().map_or(0, |s| s.doc_count()),
             generation: snapshot.as_ref().map_or(0, |s| s.generation()),
             ocr: snapshot.as_ref().map_or(config.ocr, |s| s.ocr()),
@@ -538,7 +534,9 @@ impl Engine {
             return response;
         };
         let start = Instant::now();
-        let root = snapshot.root().to_path_buf();
+        // Les racines de l'indexeur : celles du dernier instantané restent les
+        // anciennes jusqu'à la première validation après un changement.
+        let roots = self.roots();
         let limit = match slot {
             Slot::Explorer => MAX_NAMES,
             Slot::Search => MAX_NAMES_SEARCH,
@@ -556,7 +554,10 @@ impl Engine {
             let (found, total) = catalog.search(query, scope, limit);
             response.names_total = total;
             response.names_partial = !catalog.is_complete();
-            response.names = found.iter().map(|n| named_view(n, &root)).collect();
+            response.names = found
+                .iter()
+                .map(|n| named_view(n, owning(&roots, &n.path)))
+                .collect();
         } else {
             // Catalogue pas encore prêt : les noms des documents de l'index.
             let (docs, total) = names::by_name(&*snapshot, query, scope, limit);
@@ -566,7 +567,7 @@ impl Engine {
                 .into_iter()
                 .map(|doc| HitView {
                     doc: u32::MAX,
-                    ..hit_view(&snapshot, &root, doc, 0.0, None)
+                    ..hit_view(&snapshot, &roots, doc, 0.0, None)
                 })
                 .collect();
         }
@@ -585,7 +586,7 @@ impl Engine {
                 response.hits = outcome
                     .hits
                     .iter()
-                    .map(|hit| hit_view(&snapshot, &root, hit.doc, hit.score, hit.location))
+                    .map(|hit| hit_view(&snapshot, &roots, hit.doc, hit.score, hit.location))
                     .collect();
             }
             Err(e) => response.error = Some(e.to_string()),
@@ -624,7 +625,7 @@ impl Engine {
         let reader = lock(&self.ocr_languages)
             .clone()
             .filter(|_| snapshot.ocr())
-            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+            .map(|languages| Ocr::cache_reader(self.index_dir().join("ocr-cache"), languages));
         let options = ExtractOptions {
             ocr: reader.as_ref(),
             ..ExtractOptions::default()
@@ -726,11 +727,47 @@ impl Engine {
         excludes
     }
 
-    /// Le dossier indexé, s'il y en a un.
-    pub fn root(&self) -> Option<PathBuf> {
-        self.snapshot()
-            .map(|s| s.root().to_path_buf())
-            .or_else(|| lock(&self.config).root.clone())
+    /// Les dossiers indexés (jalon 18) : ceux de l'indexeur ouvert (ses
+    /// réglages, même avant la première validation), sinon ceux de l'index
+    /// relu, sinon ceux des réglages.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let from_backend = match &*lock(&self.backend) {
+            Backend::Writer { index, .. } => Some(index.roots().to_vec()),
+            Backend::ReadOnly { disk, .. } => Some(disk.roots().to_vec()),
+            Backend::None => None,
+        };
+        from_backend.unwrap_or_else(|| lock(&self.config).roots.clone())
+    }
+
+    /// Le dossier de l'index.
+    pub fn index_dir(&self) -> PathBuf {
+        read(&self.index_dir).clone()
+    }
+
+    /// Déplace l'index vers `to` (jalon 18) : l'indexation est arrêtée, l'index
+    /// copié, vérifié, puis retiré de l'ancien emplacement
+    /// ([`indexfiles_core::store::location::move_index`]) ; enfin l'index est
+    /// rouvert, à son nouvel emplacement si tout s'est bien passé, sinon à
+    /// l'ancien.
+    pub fn move_index(
+        &self,
+        data: &Path,
+        to: &Path,
+    ) -> Result<indexfiles_core::store::location::Moved, String> {
+        self.shutdown();
+        let from = self.index_dir();
+        let result = indexfiles_core::store::location::move_index(data, &from, to).map_err(|e| e.to_string());
+        if let Ok(moved) = &result {
+            *write(&self.index_dir) = moved.to.clone();
+        }
+        let settings = lock(&self.config).clone();
+        self.configure(&settings);
+        result
+    }
+
+    /// Le dossier indexé qui contient `path`, s'il y en a un.
+    pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
+        indexfiles_core::store::root_of(&self.roots(), path).map(Path::to_path_buf)
     }
 
     /// Le texte de `path` pour l'aperçu de l'explorateur : extraction
@@ -740,7 +777,7 @@ impl Engine {
         let reader = lock(&self.ocr_languages)
             .clone()
             .filter(|_| ocr)
-            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+            .map(|languages| Ocr::cache_reader(self.index_dir().join("ocr-cache"), languages));
         let options = ExtractOptions {
             ocr: reader.as_ref(),
             max_bytes,
@@ -822,23 +859,40 @@ fn named_view(named: &Named, base: &Path) -> HitView {
     }
 }
 
-/// Parcourt le dossier indexé dans un thread en arrière-plan, puis remplit
+/// Parcourt les dossiers indexés dans un thread en arrière-plan, puis remplit
 /// `slot` (lecture seule : pas de watcher pour le tenir à jour).
-fn spawn_scan(slot: NameSlot, root: PathBuf, excludes: Vec<String>) {
+fn spawn_scan(slot: NameSlot, roots: Vec<PathBuf>, excludes: Vec<String>) {
     let _ = std::thread::Builder::new()
         .name("indexfiles-names".into())
         .spawn(move || {
             let _ = watch::background_thread();
-            let catalog = Catalog::scan(&root, &excludes, ScanLimits::default());
+            let catalog = Catalog::scan_roots(&roots, &excludes, ScanLimits::default());
             *write(&slot) = Some(catalog);
         });
 }
 
-fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: Option<Location>) -> HitView {
+/// Ce à quoi le dossier d'un résultat est relatif (jalon 18) : le dossier
+/// indexé qui le contient ; avec plusieurs dossiers, son parent, pour que le
+/// nom du dossier indexé reste visible (« Cours\Maths », « Projets\x »).
+fn owning<'r>(roots: &'r [PathBuf], path: &Path) -> &'r Path {
+    match indexfiles_core::store::root_of(roots, path) {
+        Some(root) if roots.len() > 1 => root.parent().unwrap_or(root),
+        Some(root) => root,
+        None => Path::new(""),
+    }
+}
+
+fn hit_view(
+    snapshot: &DiskIndex,
+    roots: &[PathBuf],
+    doc: u32,
+    score: f64,
+    location: Option<Location>,
+) -> HitView {
     let path = &snapshot.doc(doc).path;
     let folder = path
         .parent()
-        .and_then(|p| p.strip_prefix(root).ok())
+        .and_then(|p| p.strip_prefix(owning(roots, path)).ok())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     HitView {
@@ -868,14 +922,11 @@ fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: O
 }
 
 /// Chemin absolu, avec la casse réelle du disque (comme le CLI : `c:\cours`
-/// et `C:\Cours` désignent le même index).
-fn normalize_root(root: &Path) -> Result<PathBuf, String> {
-    if !root.is_dir() {
-        return Err(format!("dossier introuvable : {}", root.display()));
-    }
-    let root = std::path::absolute(root).map_err(|e| e.to_string())?;
-    let drive = root.ancestors().last().unwrap_or(&root).to_path_buf();
-    Ok(indexfiles_core::walk::disk_case(&drive, &root))
+/// et `C:\Cours` désignent le même index). Un dossier introuvable (disque
+/// débranché, jalon 18) reste tel quel : la passe le saute, sans toucher à
+/// ses documents.
+fn normalize_root(root: &Path) -> PathBuf {
+    disk_path(root)
 }
 
 fn manifest_time(index_dir: &Path) -> Option<SystemTime> {
@@ -899,29 +950,23 @@ fn spawn_watch(
         .spawn(move || {
             let _ = watch::background_thread();
             let ocr = options.ocr.is_some();
-            let root = index.root();
+            let roots = index.roots().to_vec();
             // Jalon 17 : le catalogue des noms, avant la première passe (quelques
             // secondes au plus ; la passe relira les mêmes dossiers, déjà en cache
             // chez Windows). Ensuite, le watcher le tient à jour (`Synced`).
             let excludes = options.excludes.clone();
-            *write(&names) = Some(Catalog::scan(&root, &excludes, ScanLimits::default()));
+            *write(&names) = Some(Catalog::scan_roots(&roots, &excludes, ScanLimits::default()));
             let message = first_message.or_else(|| Some("indexation en cours…".into()));
-            shared.set(
-                Phase::Indexing,
-                message,
-                Some(&index.snapshot()),
-                ocr,
-                Some(&root),
-            );
+            shared.set(Phase::Indexing, message, Some(&index.snapshot()), ocr, &roots);
             let mut on_event = |event: WatchEvent| {
                 if let WatchEvent::Synced { rescan, paths, .. } = &event {
                     // Le disque est lu hors du verrou ; la recherche n'attend que
                     // l'application des changements (quelques millisecondes).
                     if *rescan {
-                        let fresh = Catalog::scan(&root, &excludes, ScanLimits::default());
+                        let fresh = Catalog::scan_roots(&roots, &excludes, ScanLimits::default());
                         *write(&names) = Some(fresh);
                     } else {
-                        let patch = Catalog::collect(&root, &excludes, paths);
+                        let patch = Catalog::collect(&roots, &excludes, paths);
                         if let Some(catalog) = &mut *write(&names) {
                             catalog.apply(patch);
                         }
@@ -934,7 +979,7 @@ fn spawn_watch(
                     _ => Phase::Watching,
                 };
                 let snapshot = index.snapshot();
-                shared.set(phase, message, Some(&snapshot), ocr, Some(&root));
+                shared.set(phase, message, Some(&snapshot), ocr, &roots);
                 // Jalon 9 : le rang des chemins (classement des égalités de score) est
                 // calculé ici, en arrière-plan, plutôt qu'à la première recherche à
                 // plus de 1 000 résultats. Une fois par instantané (31 ms pour 65 000
@@ -956,7 +1001,7 @@ fn spawn_watch(
                     Some(format!("l'index n'est plus tenu à jour : {e}")),
                     Some(&index.snapshot()),
                     ocr,
-                    Some(&root),
+                    &roots,
                 );
             }
         })
@@ -1013,7 +1058,7 @@ mod tests {
 
     fn settings(root: &Path) -> Settings {
         Settings {
-            root: Some(root.to_path_buf()),
+            roots: vec![root.to_path_buf()],
             ..Settings::default()
         }
     }
@@ -1152,6 +1197,74 @@ mod tests {
         assert_eq!(engine.search(1, "pythagore").total, 1);
     }
 
+    /// Jalon 18 : deux dossiers dans le même index ; en retirer un ne
+    /// reconstruit rien.
+    #[test]
+    fn deux_dossiers_indexes() {
+        let (work, dir) = workspace("deux-dossiers");
+        let second = work.with_file_name("projets");
+        std::fs::create_dir_all(second.join("robot")).unwrap();
+        std::fs::write(second.join("robot").join("plan.md"), "Le zygomorphe du robot\n").unwrap();
+        let (engine, _) = engine(&dir);
+        let both = Settings {
+            roots: vec![work.clone(), second.clone()],
+            ..Settings::default()
+        };
+        engine.configure(&both);
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        assert_eq!(engine.status().roots.len(), 2);
+        let r = engine.search(1, "zygomorphe");
+        assert_eq!(r.total, 1);
+        // Le dossier montre le nom du dossier indexé.
+        assert_eq!(
+            r.hits[0].folder,
+            format!("projets{}robot", std::path::MAIN_SEPARATOR)
+        );
+        assert_eq!(engine.search(2, "pythagore").total, 1);
+        assert_eq!(
+            engine.root_of(&second.join("robot")),
+            Some(normalize_root(&second))
+        );
+        // Le catalogue des noms couvre les deux dossiers.
+        wait_for("catalogue", || !engine.search(3, "plan").names.is_empty());
+
+        engine.configure(&settings(&work));
+        wait_for("second dossier retiré", || {
+            engine.status().phase == Phase::Watching && engine.search(4, "zygomorphe").total == 0
+        });
+        assert_eq!(engine.search(5, "pythagore").total, 1);
+        assert_eq!(
+            engine.status().roots,
+            vec![normalize_root(&work).display().to_string()]
+        );
+    }
+
+    /// Jalon 18 : l'index déplacé pendant que l'indexation tourne ; elle
+    /// s'arrête, puis reprend au nouvel emplacement.
+    #[test]
+    fn deplacer_l_index() {
+        let (work, dir) = workspace("deplacer");
+        let data = dir.parent().unwrap().join("donnees");
+        let from = indexfiles_core::store::location::index_dir_in(&data);
+        let (engine, _) = engine(&from);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        let to = dir.parent().unwrap().join("autre disque").join("index");
+        let moved = engine.move_index(&data, &to).unwrap();
+        assert_eq!(moved.leftover, None);
+        assert_eq!(engine.index_dir(), to);
+        assert_eq!(indexfiles_core::store::location::index_dir_in(&data), to);
+        wait_for("reprise", || engine.status().phase == Phase::Watching);
+        assert_eq!(engine.search(1, "pythagore").total, 1);
+        assert!(!from.join("MANIFEST").exists());
+        // Vers un dossier non vide : refusé, l'index reste où il est.
+        assert!(engine.move_index(&data, &work).is_err());
+        wait_for("reprise après refus", || {
+            engine.status().phase == Phase::Watching
+        });
+        assert_eq!(engine.index_dir(), to);
+    }
+
     #[test]
     fn premier_lancement_reprend_l_index_existant() {
         let (work, dir) = workspace("existant");
@@ -1160,8 +1273,8 @@ mod tests {
         engine.configure(&settings(&work));
         wait_for("indexation", || engine.status().phase == Phase::Watching);
         engine.shutdown();
-        let (root, ocr) = Engine::existing_index(&dir).unwrap();
-        assert_eq!(root, normalize_root(&work).unwrap());
+        let (roots, ocr) = Engine::existing_index(&dir).unwrap();
+        assert_eq!(roots, vec![normalize_root(&work)]);
         assert!(!ocr);
     }
 }

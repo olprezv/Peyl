@@ -91,7 +91,7 @@ fn aller_retour_identique_a_la_memoire() {
     assert_eq!(saved.generation, 1);
 
     let disk = DiskIndex::open(&dir).unwrap();
-    assert_eq!(disk.root(), corpus_dir());
+    assert_eq!(disk.roots(), [corpus_dir()]);
     assert_eq!(disk.doc_count(), memory.doc_count());
     assert_eq!(disk.term_count().unwrap(), memory.term_count());
     assert_eq!(disk.unaccented_count().unwrap(), memory.unaccented_count());

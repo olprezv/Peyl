@@ -19,6 +19,7 @@ mod media;
 mod settings;
 mod shell;
 mod thumbs;
+mod trash;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,7 +115,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         tesseract: indexfiles_core::extract::ocr::locate(settings.tesseract.as_deref())
             .map(|p| p.display().to_string()),
         settings,
-        index_dir: state.paths.index().display().to_string(),
+        index_dir: state.engine.index_dir().display().to_string(),
         settings_path: state.paths.settings().display().to_string(),
         shortcut_error: state.shortcut_error.lock().unwrap().clone(),
         warning: state.settings_warning.lock().unwrap().clone(),
@@ -166,13 +167,27 @@ fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> Result<SettingsView, String> {
-    if let Some(root) = &settings.root
-        && !root.is_dir()
-    {
-        return Err(format!("« {} » n'est pas un dossier", root.display()));
-    }
-    settings.excludes.retain(|e| !e.trim().is_empty());
+    settings = settings.normalized();
     let previous = state.settings.lock().unwrap().clone();
+    // Jalon 18 : plusieurs dossiers. Un dossier nouveau doit exister ; un
+    // dossier déjà indexé et introuvable (disque débranché) peut rester.
+    let mut roots = Vec::with_capacity(settings.roots.len());
+    for root in &settings.roots {
+        if !root.is_dir() && !previous.roots.contains(root) {
+            return Err(format!("« {} » n'est pas un dossier", root.display()));
+        }
+        let root = if root.is_dir() {
+            engine::disk_path(root)
+        } else {
+            root.clone()
+        };
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    indexfiles_core::store::check_roots(&roots)?;
+    settings.roots = roots;
+    settings.excludes.retain(|e| !e.trim().is_empty());
     settings
         .save(&state.paths.settings())
         .map_err(|e| e.to_string())?;
@@ -194,6 +209,29 @@ fn save_settings(
         state.engine.configure(&settings);
     }
     Ok(settings_view(&state))
+}
+
+/// Déplace l'index (jalon 18). `dest` : le dossier choisi ; s'il n'est pas
+/// vide, l'index va dans un sous-dossier `IndexFiles` (qui doit, lui, être
+/// vide ou absent). L'indexation est arrêtée pendant la copie, puis reprend.
+#[tauri::command(async)]
+fn move_index(state: State<'_, AppState>, dest: String) -> Result<SettingsView, String> {
+    let dest = PathBuf::from(dest.trim());
+    if !dest.is_absolute() {
+        return Err(format!("« {} » n'est pas un chemin complet", dest.display()));
+    }
+    let empty = std::fs::read_dir(&dest).map_or(true, |mut e| e.next().is_none());
+    let target = if empty { dest } else { dest.join("IndexFiles") };
+    let moved = state.engine.move_index(&state.paths.data, &target)?;
+    trace(format_args!(
+        "index déplacé vers {} ({} fichiers, {} octets)",
+        moved.to.display(),
+        moved.files,
+        moved.bytes
+    ));
+    let mut view = settings_view(&state);
+    view.warning = moved.leftover;
+    Ok(view)
 }
 
 /// Boîte de dialogue « choisir un dossier ».
@@ -352,7 +390,8 @@ fn explorer_new_folder(dir: String) -> Result<String, String> {
 
 /// Envoie à la Corbeille, après confirmation dans l'interface. Jamais de
 /// suppression définitive : voir `indexfiles_core::browse::recycle`.
-/// Jalon 17 : ouvre la Corbeille de Windows (IndexFiles ne la montre pas).
+/// Jalon 17 : ouvre la Corbeille de Windows. Jalon 18 : IndexFiles la montre
+/// lui-même (`trash.rs`) ; ce bouton reste, pour celle de Windows.
 #[tauri::command(async)]
 fn explorer_recycle_bin() -> Result<(), String> {
     shell::recycle_bin().map_err(|e| format!("Corbeille introuvable : {e}"))
@@ -654,7 +693,8 @@ fn home_get(state: State<'_, AppState>) -> home::HomeView {
 fn home_view(state: &AppState) -> home::HomeView {
     let saved = state.home.lock().unwrap().clone();
     let customized = saved.is_some();
-    let config = saved.unwrap_or_else(|| home::HomeConfig::defaults(state.engine.root().as_deref()));
+    let config = saved
+        .unwrap_or_else(|| home::HomeConfig::defaults(state.engine.roots().first().map(PathBuf::as_path)));
     home::view(&config, customized, explorer::places(&state.engine).drives)
 }
 
@@ -723,6 +763,54 @@ fn explorer_transfer(
 #[tauri::command]
 fn explorer_cancel_transfer(state: State<'_, AppState>, id: u64) -> bool {
     state.transfers.cancel(id)
+}
+
+// --- Jalon 18 : le presse-papiers de Windows pour les fichiers. `async` :
+// l'ouverture du presse-papiers peut attendre un autre programme.
+
+#[tauri::command(async)]
+fn explorer_clipboard_state() -> explorer::ClipboardView {
+    explorer::clipboard_state()
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_read() -> Result<explorer::ClipboardView, String> {
+    let view = explorer::clipboard_read();
+    trace(format_args!(
+        "explorer_clipboard_read : {}",
+        view.as_ref().map_or_else(Clone::clone, |v| format!(
+            "{} fichier(s), {:?}",
+            v.paths.len(),
+            v.mode
+        ))
+    ));
+    view
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_write(app: AppHandle, paths: Vec<String>, mode: TransferMode) -> Result<u32, String> {
+    // La fenêtre de l'explorateur devient propriétaire du presse-papiers.
+    #[cfg(windows)]
+    let owner = app
+        .get_webview_window(EXPLORER)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &app;
+        None
+    };
+    let seq = explorer::clipboard_write(owner, &paths, mode);
+    trace(format_args!(
+        "explorer_clipboard_write {} fichier(s) ({mode:?}) : {seq:?}",
+        paths.len()
+    ));
+    seq
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_clear(seq: u32) -> Result<bool, String> {
+    explorer::clipboard_clear(seq)
 }
 
 /// Depuis la fenêtre de recherche : ouvre l'explorateur sur ce fichier (son
@@ -1015,10 +1103,10 @@ fn main() {
             let (mut settings, warning) = Settings::load(&paths.settings());
             // Premier lancement après le CLI : on reprend son index (même
             // dossier, même option OCR) au lieu de le reconstruire.
-            if settings.root.is_none()
-                && let Some((root, ocr)) = Engine::existing_index(&paths.index())
+            if settings.roots.is_empty()
+                && let Some((roots, ocr)) = Engine::existing_index(&paths.index())
             {
-                settings.root = Some(root);
+                settings.roots = roots;
                 settings.ocr = ocr;
                 let _ = settings.save(&paths.settings());
             }
@@ -1088,6 +1176,7 @@ fn main() {
             status,
             get_settings,
             save_settings,
+            move_index,
             pick_folder,
             open_file,
             hide_window,
@@ -1100,6 +1189,8 @@ fn main() {
             explorer_new_folder,
             explorer_recycle,
             explorer_recycle_bin,
+            trash::recycle_bin_list,
+            trash::recycle_bin_restore,
             explorer_target,
             open_path,
             open_explorer,
@@ -1107,6 +1198,10 @@ fn main() {
             explorer_subdirs,
             explorer_transfer,
             explorer_cancel_transfer,
+            explorer_clipboard_state,
+            explorer_clipboard_read,
+            explorer_clipboard_write,
+            explorer_clipboard_clear,
             open_settings,
             explorer_thumbnails,
             explorer_pdf_page,

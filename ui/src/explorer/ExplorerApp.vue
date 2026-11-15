@@ -38,6 +38,7 @@ import {
 import FileList from "./FileList.vue";
 import Grid from "./Grid.vue";
 import Home from "./Home.vue";
+import RecycleBin from "./RecycleBin.vue";
 import SearchResults from "./SearchResults.vue";
 import Steps from "./Steps.vue";
 import TransferPanel from "./TransferPanel.vue";
@@ -219,8 +220,15 @@ async function load(path: string, how: LoadOptions = {}) {
   }
 }
 
+// Jalon 18 : la Corbeille, montrée à la place de l'accueil (bouton de l'accueil).
+const binOpen = ref(false);
+watch(atHome, (home) => {
+  if (!home) binOpen.value = false;
+});
+
 /** L'accueil (jalon 14). */
 function openHome(push = true) {
+  binOpen.value = false;
   const t = tab.value;
   if (!t || t.dir === null) return;
   if (push) {
@@ -372,26 +380,69 @@ function savedTabs(): { dirs: Array<string | null>; active: number } | null {
   return null;
 }
 
-// --- Presse-papiers de l'explorateur (jalon 11) : copier/couper puis coller.
-// Interne à IndexFiles : le presse-papiers de Windows (CF_HDROP) n'est pas
-// branché, voir docs/jalon11.md.
-const clip = ref<{ paths: string[]; mode: TransferMode } | null>(null);
+// --- Presse-papiers de l'explorateur (jalon 11), relié à celui de Windows au
+// jalon 18 (docs/jalon18.md, section 6). Copier/Couper écrivent les deux :
+// l'interne et celui de Windows (CF_HDROP), qu'on colle dans l'Explorateur.
+// Coller prend les fichiers du presse-papiers de Windows s'ils y ont été mis
+// depuis (numéro de version `seq` différent : copiés ou coupés dans un autre
+// programme), sinon l'interne. Un texte copié depuis (Ctrl+Maj+C) ne l'efface pas.
+const clip = ref<{ paths: string[]; mode: TransferMode; seq: number | null } | null>(null);
 const cutSet = computed(() => new Set(clip.value?.mode === "move" ? clip.value.paths : []));
+/** Des fichiers dans le presse-papiers de Windows (relu à l'ouverture du menu). */
+const winFiles = ref(false);
+const canPaste = computed(() => !!clip.value || winFiles.value);
+/** L'écriture en cours dans le presse-papiers de Windows : Coller l'attend. */
+let clipWriting: Promise<void> = Promise.resolve();
 
 function toClip(mode: TransferMode) {
   const paths = targets().map((e) => e.path);
   if (!paths.length) return;
-  clip.value = { paths, mode };
+  const entry: { paths: string[]; mode: TransferMode; seq: number | null } = { paths, mode, seq: null };
+  clip.value = entry;
   const n = paths.length;
-  say(`${n} élément${n > 1 ? "s" : ""} ${mode === "copy" ? "copié" : "coupé"}${n > 1 ? "s" : ""} : Ctrl+V pour coller.`);
+  const what = `${n} élément${n > 1 ? "s" : ""} ${mode === "copy" ? "copié" : "coupé"}${n > 1 ? "s" : ""}`;
+  clipWriting = explorer.clipboardWrite(paths, mode).then(
+    (seq) => {
+      entry.seq = seq;
+      say(`${what} : Ctrl+V pour coller, ici ou dans l'Explorateur de Windows.`);
+    },
+    async (e) => {
+      // Windows refuse : le copier reste interne. La version notée est celle
+      // d'avant, pour ne pas reprendre au Coller d'anciens fichiers de Windows.
+      entry.seq = await explorer.clipboardState().then((s) => s.seq, () => null);
+      say(`${what} dans IndexFiles seulement : ${e}`, true);
+    },
+  );
 }
 
-function paste(dest = listing.value?.dir) {
-  if (!clip.value) return;
+async function paste(dest = listing.value?.dir) {
   if (!dest || atHome.value) return say("Ouvre un dossier pour y coller.");
-  void startTransfer(clip.value.paths, dest, clip.value.mode);
+  await clipWriting;
+  let failure: unknown = null;
+  const win = await explorer.clipboardRead().catch((e) => ((failure = e), null));
+  const internal = clip.value;
+  if (win && win.paths.length && (!internal || win.seq !== internal.seq)) {
+    // Copiés ou coupés ailleurs, après le dernier copier d'ici : ils l'emportent.
+    clip.value = null;
+    void startTransfer(win.paths, dest, win.mode);
+    // Comme Windows : des fichiers coupés ne se collent qu'une fois.
+    if (win.mode === "move") {
+      winFiles.value = false;
+      void explorer.clipboardClear(win.seq).catch(() => {});
+    }
+    return;
+  }
+  if (!internal) {
+    if (failure) say(String(failure), true);
+    return;
+  }
+  void startTransfer(internal.paths, dest, internal.mode);
   // Couper puis coller : une seule fois (les fichiers ont changé de place).
-  if (clip.value.mode === "move") clip.value = null;
+  if (internal.mode === "move") {
+    clip.value = null;
+    winFiles.value = false;
+    if (internal.seq !== null) void explorer.clipboardClear(internal.seq).catch(() => {});
+  }
 }
 
 // --- Transferts (jalon 11)
@@ -610,6 +661,8 @@ function openMenu(index: number, x: number, y: number) {
   else if (entry) cursor.value = index;
   const height = entry ? 400 : 150;
   menu.value = { x: Math.min(x, window.innerWidth - 330), y: Math.min(y, window.innerHeight - height), entry };
+  // Jalon 18 : « Coller » aussi pour des fichiers copiés dans un autre programme.
+  void explorer.clipboardState().then((s) => (winFiles.value = s.hasFiles), () => {});
   // Jalon 16 : Norl et la page d'origine, pour un fichier seul.
   menuWeb.value = null;
   if (entry && !entry.dir && selected.value.size <= 1) {
@@ -628,7 +681,7 @@ const menuOrigin = computed(() => menuWeb.value?.origin?.pageUrl ?? menuWeb.valu
 
 /** Coller depuis le menu : dans le dossier visé, sinon dans le dossier affiché. */
 function pasteFromMenu(entry: EntryView | null) {
-  paste(entry?.dir ? entry.path : listing.value?.dir);
+  void paste(entry?.dir ? entry.path : listing.value?.dir);
 }
 
 /** L'élément visé est lu **avant** de fermer le menu : l'action le reçoit. */
@@ -822,7 +875,7 @@ function onKey(e: KeyboardEvent) {
     if (ctrl && (k === "c" || k === "C") && window.getSelection()?.toString()) return false;
     if (ctrl && (k === "c" || k === "C")) return toClip("copy"), true;
     if (ctrl && (k === "x" || k === "X")) return toClip("move"), true;
-    if (ctrl && (k === "v" || k === "V")) return paste(), true;
+    if (ctrl && (k === "v" || k === "V")) return void paste(), true;
     if (ctrl && (k === "h" || k === "H")) return toggleHidden(), true;
     if (ctrl && (k === "a" || k === "A")) {
       selected.value = new Set(entries.value.map((x) => x.path));
@@ -967,7 +1020,7 @@ onUnmounted(() => {
 });
 
 // --- Titre et barre d'état
-const title = computed(() => (atHome.value ? "Accueil" : (listing.value?.crumbs.at(-1)?.name ?? "")));
+const title = computed(() => (atHome.value ? (binOpen.value ? "Corbeille" : "Accueil") : (listing.value?.crumbs.at(-1)?.name ?? "")));
 
 /** Les mentions de la barre d'état, affichées côte à côte (comme Windows). */
 const statusParts = computed<string[]>(() => {
@@ -1011,7 +1064,7 @@ const indexTitle = computed(() => {
   if (!s) return "";
   if (s.phase === "noFolder") return "La recherche dans le contenu des fichiers demande un dossier indexé.";
   const n = `${s.docs.toLocaleString("fr-FR")} document${s.docs > 1 ? "s" : ""} indexé${s.docs > 1 ? "s" : ""}`;
-  const where = s.root ? ` dans ${s.root}` : "";
+  const where = s.roots.length ? ` dans ${s.roots.join(", ")}` : "";
   return [`${n}${where}`, s.message].filter(Boolean).join("\n") + "\nCliquer pour ouvrir les réglages.";
 });
 
@@ -1153,8 +1206,9 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
     </header>
 
     <div class="main">
+      <RecycleBin v-if="atHome && binOpen && !searching" @close="binOpen = false" @reveal="reveal" @say="say" />
       <Home
-        v-if="atHome && !searching"
+        v-else-if="atHome && !searching"
         :view="homeView"
         :thumbnails="previews.thumbnails"
         @go="go"
@@ -1163,6 +1217,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
         @drop="onDrop"
         @changed="(v) => (homeView = v)"
         @say="say"
+        @bin="binOpen = true"
       />
       <div v-else class="panel">
         <Steps
@@ -1289,7 +1344,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
         <li class="sep" role="separator"></li>
         <li><button role="menuitem" @click="menuAction(() => toClip('copy'))">Copier <kbd>Ctrl C</kbd></button></li>
         <li><button role="menuitem" @click="menuAction(() => toClip('move'))">Couper <kbd>Ctrl X</kbd></button></li>
-        <li v-if="clip && menu.entry.dir">
+        <li v-if="canPaste && menu.entry.dir">
           <button role="menuitem" @click="menuAction(pasteFromMenu)">Coller dans ce dossier</button>
         </li>
         <li><button role="menuitem" @click="menuAction(() => copyPaths())">Copier le chemin <kbd>Ctrl Maj C</kbd></button></li>
@@ -1299,7 +1354,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
       </template>
       <template v-else>
         <li>
-          <button role="menuitem" :disabled="!clip" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl V</kbd></button>
+          <button role="menuitem" :disabled="!canPaste" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl V</kbd></button>
         </li>
         <li><button role="menuitem" @click="menuAction(() => newFolder())">Nouveau dossier <kbd>Ctrl Maj N</kbd></button></li>
         <li><button role="menuitem" @click="menuAction(() => refresh())">Actualiser <kbd>F5</kbd></button></li>

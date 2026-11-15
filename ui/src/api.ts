@@ -7,7 +7,8 @@ export type Phase = "noFolder" | "indexing" | "watching" | "readOnly" | "error";
 
 export interface Status {
   phase: Phase;
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés (plusieurs). */
+  roots: string[];
   docs: number;
   generation: number;
   ocr: boolean;
@@ -64,7 +65,8 @@ export interface Snippet {
 }
 
 export interface Settings {
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés, jamais l'un dans l'autre. */
+  roots: string[];
   ocr: boolean;
   tesseract: string | null;
   excludes: string[];
@@ -90,6 +92,8 @@ export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Jalon 18 : déplace l'index (copié, vérifié, puis retiré de l'ancien emplacement). */
+  moveIndex: (dest: string) => invoke<SettingsView>("move_index", { dest }),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_file", { path, reveal, at }),
   hide: () => invoke<void>("hide_window"),
 };
@@ -221,7 +225,21 @@ export const explorer = {
   transfer: (sources: string[], dest: string, mode: TransferMode) =>
     invoke<number>("explorer_transfer", { sources, dest, mode }),
   cancelTransfer: (id: number) => invoke<boolean>("explorer_cancel_transfer", { id }),
+  // Jalon 18 : le presse-papiers de Windows pour les fichiers (CF_HDROP).
+  clipboardState: () => invoke<ClipboardView>("explorer_clipboard_state"),
+  clipboardRead: () => invoke<ClipboardView>("explorer_clipboard_read"),
+  clipboardWrite: (paths: string[], mode: TransferMode) => invoke<number>("explorer_clipboard_write", { paths, mode }),
+  clipboardClear: (seq: number) => invoke<boolean>("explorer_clipboard_clear", { seq }),
 };
+
+/** Le presse-papiers de Windows (jalon 18). `seq` change à chaque écriture,
+ * par n'importe quel programme ; `paths` n'est rempli que par une lecture. */
+export interface ClipboardView {
+  seq: number;
+  hasFiles: boolean;
+  paths: string[];
+  mode: TransferMode;
+}
 
 /** Depuis l'explorateur : ouvrir les réglages (jalon 12). */
 export const openSettings = () => invoke<void>("open_settings");
@@ -431,4 +449,44 @@ export const web = {
     invoke<void>("open_web", { path: target.path ?? null, url: target.url ?? null }),
   /** Le texte reçu par `--search` au lancement. */
   takeSearch: () => invoke<string | null>("take_search"),
+};
+
+// --- Jalon 18 : la Corbeille dans l'explorateur (lister, restaurer).
+export interface BinItemView {
+  /** À renvoyer à `bin.restore` (le chemin de la fiche `$I…`). */
+  id: string;
+  name: string;
+  /** Chemin d'origine complet. */
+  original: string;
+  /** Dossier d'origine. */
+  folder: string;
+  /** Date de suppression (ms depuis 1970). */
+  deleted: number;
+  size: number;
+  dir: boolean;
+  ext: string;
+  icon: string;
+}
+
+export interface BinView {
+  items: BinItemView[];
+  drives: string[];
+  problems: string[];
+}
+
+export interface RestoredView {
+  id: string;
+  name: string;
+  target: string | null;
+  renamed: boolean;
+  recreated: boolean;
+  error: string | null;
+}
+
+export const bin = {
+  list: () => invoke<BinView>("recycle_bin_list"),
+  /** Restaure à l'emplacement d'origine ; jamais d'écrasement (`x (2)`). */
+  restore: (ids: string[]) => invoke<RestoredView[]>("recycle_bin_restore", { ids }),
+  /** Ouvre la Corbeille de Windows. */
+  openInWindows: () => invoke<void>("explorer_recycle_bin"),
 };

@@ -4,21 +4,28 @@
 //! change (nouveaux segments, documents supprimés, fusion) ne devient visible
 //! qu'au moment où un nouveau `MANIFEST` remplace l'ancien, d'un seul coup.
 //!
-//! # Version 2 (jalon 5)
+//! # Version 3 (jalon 18 : plusieurs dossiers indexés)
 //!
 //! ```text
-//! "IXFMAN\r\n" · version u32 = 2 · génération u64
-//! racine indexée (chemin, même codage que dans les segments)
+//! "IXFMAN\r\n" · version u32 = 3 · génération u64
+//! varint nombre de racines
+//!   pour chacune : chemin (même codage que dans les segments)
 //! u8 options : bit 0 = OCR activé
 //! varint nombre de segments
 //!   pour chaque segment : varint longueur + nom
 //!                         varint nombre de documents supprimés
 //!                         leurs numéros locaux (1er, puis écarts)
 //! varint nombre de fichiers illisibles
-//!   pour chacun : chemin relatif à la racine · varint taille · varint date
+//!   pour chacun : chemin absolu · varint taille · varint date
 //!                 varint longueur + raison (UTF-8)
 //! CRC-32 u32 de tout ce qui précède
 //! ```
+//!
+//! Par rapport à la version 2, deux changements seulement : une **liste** de
+//! racines au lieu d'une seule, et des chemins d'échecs **absolus** (un échec
+//! peut appartenir à n'importe laquelle des racines). Les racines gardent
+//! l'ordre choisi par l'utilisateur ; aucune n'est dans une autre (vérifié à
+//! l'ouverture de l'écrivain, voir [`super::check_roots`]).
 //!
 //! **Les suppressions sont dans le manifeste**, et pas dans des fichiers à
 //! part comme chez Lucene : un fichier modifié donne un nouveau segment *et*
@@ -29,13 +36,20 @@
 //! **Les fichiers illisibles** sont notés avec leur taille et leur date :
 //! la passe suivante ne les relit que s'ils ont changé.
 //!
+//! # Version 2 (jalons 5 à 17)
+//!
+//! Comme la version 3, mais avec **une** racine (un chemin, à la place du
+//! nombre de racines et de la liste) et des chemins d'échecs relatifs à cette
+//! racine. Elle est encore lue, et convertie : une liste d'une racine, des
+//! échecs rendus absolus. Le manifeste suivant est écrit en version 3.
+//!
 //! # Version 1 (jalons 2 à 4)
 //!
 //! `"IXFMAN\r\n" · version u32 = 1 · génération u64 · varint longueur + nom
 //! du segment · CRC-32`. Elle est encore lue : un seul segment, sans
 //! suppression, racine lue dans le segment.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::crc32::crc32;
 use super::segment::{put_path, read_path};
@@ -44,8 +58,10 @@ use super::{StoreError, corrupt};
 use crate::index::FileStamp;
 
 pub const MAGIC: &[u8; 8] = b"IXFMAN\r\n";
-/// Version 2 (jalon 5) : plusieurs segments, suppressions, options, échecs.
-pub const VERSION: u32 = 2;
+/// Version 3 (jalon 18) : plusieurs racines, échecs en chemins absolus.
+pub const VERSION: u32 = 3;
+/// La version précédente, encore lue (jalon 5 : une racine).
+const VERSION_ONE_ROOT: u32 = 2;
 
 const OPTION_OCR: u8 = 1;
 
@@ -69,8 +85,9 @@ pub struct Failure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub generation: u64,
-    /// `None` pour un manifeste version 1 : la racine est alors celle du segment.
-    pub root: Option<PathBuf>,
+    /// Les dossiers indexés. `None` pour un manifeste version 1 : la racine
+    /// est alors celle du segment.
+    pub roots: Option<Vec<PathBuf>>,
     pub ocr: bool,
     pub segments: Vec<SegmentRef>,
     pub failures: Vec<Failure>,
@@ -78,12 +95,15 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn encode(&self) -> Vec<u8> {
-        let root = self.root.as_deref().unwrap_or(Path::new(""));
+        let roots = self.roots.as_deref().unwrap_or_default();
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&self.generation.to_le_bytes());
-        put_path(&mut out, root);
+        varint::put(&mut out, roots.len() as u64);
+        for root in roots {
+            put_path(&mut out, root);
+        }
         out.push(if self.ocr { OPTION_OCR } else { 0 });
         varint::put(&mut out, self.segments.len() as u64);
         for segment in &self.segments {
@@ -98,7 +118,7 @@ impl Manifest {
         }
         varint::put(&mut out, self.failures.len() as u64);
         for failure in &self.failures {
-            put_path(&mut out, failure.path.strip_prefix(root).unwrap_or(&failure.path));
+            put_path(&mut out, &failure.path);
             varint::put(&mut out, failure.stamp.size);
             varint::put(&mut out, failure.stamp.modified_ns);
             varint::put(&mut out, failure.reason.len() as u64);
@@ -126,7 +146,7 @@ impl Manifest {
         let manifest = match version {
             1 => Manifest {
                 generation,
-                root: None,
+                roots: None,
                 ocr: false,
                 segments: vec![SegmentRef {
                     name: read_name(&mut cursor)?,
@@ -134,8 +154,20 @@ impl Manifest {
                 }],
                 failures: Vec::new(),
             },
-            VERSION => {
-                let root = read_path(&mut cursor)?;
+            VERSION_ONE_ROOT | VERSION => {
+                // Version 2 : une racine, échecs relatifs à elle. Version 3 :
+                // une liste de racines, échecs absolus (base vide).
+                let (roots, base) = if version == VERSION_ONE_ROOT {
+                    let root = read_path(&mut cursor)?;
+                    (vec![root.clone()], root)
+                } else {
+                    let count = cursor.varint_usize()?;
+                    let mut roots = Vec::with_capacity(count.min(cursor.rest().len()));
+                    for _ in 0..count {
+                        roots.push(read_path(&mut cursor)?);
+                    }
+                    (roots, PathBuf::new())
+                };
                 let options = cursor.u8()?;
                 if options & !OPTION_OCR != 0 {
                     return Err(corrupt("option de manifeste inconnue"));
@@ -167,7 +199,7 @@ impl Manifest {
                 let count = cursor.varint_usize()?;
                 let mut failures = Vec::with_capacity(count.min(cursor.rest().len()));
                 for _ in 0..count {
-                    let path = root.join(read_path(&mut cursor)?);
+                    let path = base.join(read_path(&mut cursor)?);
                     let stamp = FileStamp {
                         size: cursor.varint()?,
                         modified_ns: cursor.varint()?,
@@ -180,7 +212,7 @@ impl Manifest {
                 }
                 Manifest {
                     generation,
-                    root: Some(root),
+                    roots: Some(roots),
                     ocr: options & OPTION_OCR != 0,
                     segments,
                     failures,
@@ -221,7 +253,7 @@ mod tests {
     fn sample() -> Manifest {
         Manifest {
             generation: 42,
-            root: Some(PathBuf::from(r"C:\Cours")),
+            roots: Some(vec![PathBuf::from(r"C:\Cours"), PathBuf::from(r"D:\Projets")]),
             ocr: true,
             segments: vec![
                 SegmentRef {
@@ -233,14 +265,24 @@ mod tests {
                     deleted: vec![],
                 },
             ],
-            failures: vec![Failure {
-                path: PathBuf::from(r"C:\Cours").join("abime.pdf"),
-                stamp: FileStamp {
-                    size: 12,
-                    modified_ns: 34,
+            failures: vec![
+                Failure {
+                    path: PathBuf::from(r"C:\Cours").join("abime.pdf"),
+                    stamp: FileStamp {
+                        size: 12,
+                        modified_ns: 34,
+                    },
+                    reason: "PDF illisible".into(),
                 },
-                reason: "PDF illisible".into(),
-            }],
+                Failure {
+                    path: PathBuf::from(r"D:\Projets").join("x.docx"),
+                    stamp: FileStamp {
+                        size: 5,
+                        modified_ns: 6,
+                    },
+                    reason: "DOCX illisible".into(),
+                },
+            ],
         }
     }
 
@@ -248,14 +290,20 @@ mod tests {
     fn aller_retour() {
         let m = sample();
         assert_eq!(Manifest::decode(&m.encode()).unwrap(), m);
+        // Aucune racine (toutes retirées des réglages) : un état permis.
         let empty = Manifest {
             generation: 1,
-            root: Some(PathBuf::from("x")),
+            roots: Some(vec![]),
             ocr: false,
             segments: vec![],
             failures: vec![],
         };
         assert_eq!(Manifest::decode(&empty.encode()).unwrap(), empty);
+        let one = Manifest {
+            roots: Some(vec![PathBuf::from("x")]),
+            ..empty
+        };
+        assert_eq!(Manifest::decode(&one.encode()).unwrap(), one);
     }
 
     #[test]
@@ -271,9 +319,38 @@ mod tests {
         v1.extend_from_slice(&crc.to_le_bytes());
         let m = Manifest::decode(&v1).unwrap();
         assert_eq!(m.generation, 7);
-        assert_eq!(m.root, None);
+        assert_eq!(m.roots, None);
         assert_eq!(m.segments.len(), 1);
         assert_eq!(m.segments[0].name, "seg_00000007.ixf");
+    }
+
+    /// Un manifeste version 2, **tel que l'écrivait le jalon 17** (octets
+    /// figés, produits par l'ancien `encode`) : racine `C:\Cours`, OCR, deux
+    /// segments dont un avec quatre suppressions, un échec `abime.pdf` noté
+    /// relativement à la racine.
+    #[test]
+    fn lit_et_convertit_la_version_2() {
+        const V2: &str = "4958464d414e0d0a020000002a000000000000000008433a5c436f7572730102107365675f\
+                          30303030303034302e697866040003018007107365675f30303030303034322e697866\
+                          000100096162696d652e7064660c220d50444620696c6c697369626c6556fe0e98";
+        let bytes: Vec<u8> = (0..V2.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&V2[i..i + 2], 16).unwrap())
+            .collect();
+        let m = Manifest::decode(&bytes).unwrap();
+        assert_eq!(m.generation, 42);
+        assert_eq!(m.roots, Some(vec![PathBuf::from(r"C:\Cours")]));
+        assert!(m.ocr);
+        assert_eq!(m.segments.len(), 2);
+        assert_eq!(m.segments[0].deleted, vec![0, 3, 4, 900]);
+        assert_eq!(m.failures.len(), 1);
+        // L'échec, relatif dans le fichier, devient absolu.
+        assert_eq!(m.failures[0].path, PathBuf::from(r"C:\Cours").join("abime.pdf"));
+        assert_eq!(m.failures[0].reason, "PDF illisible");
+        // Réécrit, il passe en version 3, et se relit à l'identique.
+        let v3 = m.encode();
+        assert_eq!(u32::from_le_bytes(v3[8..12].try_into().unwrap()), VERSION);
+        assert_eq!(Manifest::decode(&v3).unwrap(), m);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod browse;
+pub mod clipboard;
 pub mod extract;
 pub mod hash;
 pub mod icons;
@@ -16,6 +17,7 @@ pub mod launch;
 pub mod location;
 pub mod png;
 pub mod query;
+pub mod recycle;
 pub mod snippet;
 pub mod store;
 pub mod sync;
@@ -30,7 +32,7 @@ use extract::{ExtractError, ExtractOptions, FileKind, ocr::Ocr, ocr::OcrStats};
 pub use index::{DocId, FileStamp, InMemoryIndex, IndexRead};
 pub use query::{Hit, ParseError, SearchError, SearchOutcome, search, search_top, search_top_in};
 pub use store::{DiskIndex, Index, StoreError};
-pub use sync::{SyncReport, sync, sync_paths};
+pub use sync::{SyncReport, sync, sync_all, sync_paths};
 
 /// Options d'indexation (construction complète ou réconciliation).
 pub struct BuildOptions {
