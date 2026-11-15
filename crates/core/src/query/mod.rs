@@ -33,7 +33,8 @@ use boolean::Eval;
 pub enum SearchError {
     Parse(ParseError),
     Store(StoreError),
-    /// Un filtre `type:` ou `modifié:` mal écrit (jalon 11).
+    /// Un filtre `type:`, `modifié:` (jalon 11), `taille:` ou `dans:` (jalon
+    /// 18) mal écrit.
     Filter(filter::FilterError),
 }
 
