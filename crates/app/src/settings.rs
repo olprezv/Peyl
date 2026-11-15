@@ -110,6 +110,11 @@ impl Paths {
     pub fn thumbs(&self) -> PathBuf {
         self.data.join("vignettes")
     }
+
+    /// Position et taille de l'explorateur (jalon 18).
+    pub fn window_place(&self) -> PathBuf {
+        self.data.join("fenetre.json")
+    }
 }
 
 impl Settings {

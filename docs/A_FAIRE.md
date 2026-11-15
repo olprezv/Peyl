@@ -1,4 +1,4 @@
-# À faire à la reprise (état au 2026-11-14, jalon 17 terminé)
+# À faire à la reprise (état au 2026-11-15, jalon 18 terminé)
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -27,13 +27,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **Jalon 18 (2026-11-15) : quatre parties fusionnées dans `main`** (`docs/jalon18.md`) :
-  plusieurs dossiers indexés (MANIFEST v3) et emplacement de l'index ; Corbeille dans
-  l'explorateur ; presse-papiers de Windows ; filtres `taille:` et `dans:`. Worktrees
-  supprimés. **Reste** : fenêtre de l'explorateur retenue (`<données>\fenetre.json`, pas
-  commencée) ; reconstruire l'installeur (`npm run bundle`, interrompu une fois faute de
-  mémoire : fermer d'autres programmes), ce qui compile aussi le crochet NSIS ; mettre à
-  jour le tableau des jalons de `CLAUDE.md`.
+- **Jalon 18 terminé (2026-11-15)** (`docs/jalon18.md`) : plusieurs dossiers indexés
+  (MANIFEST v3) et emplacement de l'index ; Corbeille dans l'explorateur ; presse-papiers
+  de Windows ; filtres `taille:` et `dans:` ; fenêtre de l'explorateur retenue
+  (`<données>\fenetre.json`, section 8, jamais vue à l'écran). Reste : reconstruire
+  l'installeur (`npm run bundle`) si ce n'est pas fait ci-dessous.
 - **Attention** : le nouvel index (v3) n'est plus lisible par l'application installée du
   jalon 17 : réinstaller avant de lancer le nouveau CLI sur l'index réel.
 - **Jalon 17 terminé (2026-11-14)** : `docs/jalon17.md`. Recherche par nom partout

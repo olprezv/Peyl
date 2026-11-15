@@ -362,9 +362,53 @@ garde ses fichiers.
 
 Aide : `indexfiles search --help` et l'aide de la fenêtre de recherche.
 
-## 8. Pas fait
+## 8. La fenêtre de l'explorateur retenue
 
-- **Fenêtre de l'explorateur retenue** (taille et position dans `<données>\fenetre.json`) :
-  pas commencée, reportée.
+L'explorateur se rouvre là où on l'a laissé : même position, même taille, agrandi s'il
+l'était. Tout tient dans `<données>\fenetre.json` (`crates/app/src/window_place.rs`,
+logique sans Tauri, testée seule) :
+
+```json
+{ "x": 200, "y": 150, "width": 1120, "height": 720, "maximized": false }
+```
+
+- **Pixels physiques**, ceux de Windows. Le constructeur de fenêtre de Tauri ne prend que
+  des pixels logiques, dont la conversion dépend de l'écran d'arrivée (un portable à 125 %
+  et un écran externe à 100 % ne donnent pas le même résultat). La fenêtre est donc créée
+  **cachée**, placée (`set_position` puis `set_size` en pixels physiques), agrandie si
+  besoin, puis montrée : aucun saut visible. La position d'abord : en arrivant sur un écran
+  d'une autre échelle, Windows redimensionne la fenêtre, et la taille vient corriger après.
+- `x`, `y` : coin haut gauche du **cadre extérieur** ; `width`, `height` : taille
+  **intérieure** (ce que lisent et écrivent `outer_position` et `set_size`).
+- **Place normale, pas agrandie.** À chaque `Moved` ou `Resized` de l'explorateur
+  (`track_place`), la place est mise à jour en mémoire (`AppState::explorer_place`), sauf
+  si la fenêtre est réduite (Windows la range alors en −32000, −32000) ou agrandie : dans
+  ce cas seul `maximized` passe à vrai, et la place gardée est celle d'avant, celle que
+  « Restaurer » retrouvera à la prochaine ouverture.
+- **Écrite rarement** : à la fermeture de l'explorateur (`Destroyed`) et à « Quitter »
+  (`quit_app`, car `exit` ne détruit pas forcément les fenêtres une à une). Pas d'écriture
+  à chaque pixel de déplacement. Écriture atomique (fichier `.tmp` puis renommage), comme
+  `home.json`. Un arrêt forcé (gestionnaire des tâches) perd la dernière place, pas plus.
+- **Écran débranché.** À l'ouverture, la place n'est reprise que si la **barre de titre**
+  (bande de 32 px en haut) retombe sur la zone de travail d'un écran branché, sur au moins
+  120 px de large et la moitié de sa hauteur (`WindowPlace::fits`) ; sinon, fenêtre centrée
+  à la taille par défaut, comme avant. On peut donc toujours la saisir. Un fichier abîmé,
+  ou des valeurs absurdes (taille nulle, plus de 32 767 px, position réduite), sont ignorés.
+- Lancée cachée (`--hidden --explorer`, pour les essais), la fenêtre est placée mais ni
+  montrée ni agrandie : agrandir une fenêtre sous Windows la montre.
+
+Tests (`window_place::tests`) : à l'écran ou non (bord droit, au-dessus de l'écran, écran
+de gauche débranché, aucun écran), place réduite ou absurde, enregistrement puis relecture
+(BOM toléré, `maximized` facultatif, fichier tronqué ignoré). Essai réel : application
+lancée en `--hidden --explorer` avec un `fenetre.json` préparé dans
+`INDEXFILES_DATA_DIR`, la trace dit `place retenue … à l'écran : true`. **Rien n'a été vu
+à l'écran** (pas de capture : l'écran est celui de l'auteur).
+
+Pour l'essayer : ouvrir l'explorateur, le déplacer et le redimensionner, le fermer, le
+rouvrir (zone de notification → « Explorateur ») ; recommencer agrandi ; puis quitter
+l'application avec l'explorateur ouvert et la relancer.
+
+## 9. Pas fait
+
 - **Installeur** : à reconstruire (`npm run bundle`), ce qui compilera aussi le crochet NSIS
   (section 2) ; interrompu une fois faute de mémoire.

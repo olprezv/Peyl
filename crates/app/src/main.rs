@@ -20,6 +20,7 @@ mod settings;
 mod shell;
 mod thumbs;
 mod trash;
+mod window_place;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +86,9 @@ struct AppState {
     media: Arc<media::MediaFiles>,
     /// L'accueil modifié par l'utilisateur ; `None` : calculé (jalon 14).
     home: Mutex<Option<home::HomeConfig>>,
+    /// Jalon 18 : la place de l'explorateur, suivie au fil des déplacements et
+    /// enregistrée dans `fenetre.json` à sa fermeture.
+    explorer_place: Mutex<Option<window_place::WindowPlace>>,
 }
 
 #[derive(Serialize)]
@@ -882,22 +886,110 @@ fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri:
         .iter()
         .find(|w| w.label == "main")
         .and_then(|w| w.additional_browser_args.clone());
+    // Jalon 18 : la place retenue, si elle retombe sur un écran branché.
+    let place = remembered_place(app);
     let mut builder = WebviewWindowBuilder::new(app, EXPLORER, WebviewUrl::App("index.html".into()))
         .title("IndexFiles — Explorateur")
         .inner_size(1120.0, 720.0)
         .min_inner_size(640.0, 400.0)
-        .center()
         // Le glisser-déposer HTML de la page (jalon 11) : sans cette option, Tauri
         // intercepte les dépôts pour ses propres événements.
-        .disable_drag_drop_handler()
-        .visible(visible)
-        .focused(visible);
+        .disable_drag_drop_handler();
+    builder = match place {
+        // Créée cachée, placée en pixels physiques, puis montrée : le
+        // constructeur ne prend que des pixels logiques, dont la conversion
+        // dépend de l'écran d'arrivée.
+        Some(_) => builder.visible(false).focused(false),
+        None => builder.center().visible(visible).focused(visible),
+    };
     if let Some(args) = &args {
         builder = builder.additional_browser_args(args);
     }
-    builder.build()?;
+    let window = builder.build()?;
+    if let Some(place) = place {
+        // La position d'abord : arrivée sur un écran d'une autre échelle,
+        // Windows redimensionne la fenêtre ; la taille vient ensuite.
+        let _ = window.set_position(tauri::PhysicalPosition::new(place.x, place.y));
+        let _ = window.set_size(tauri::PhysicalSize::new(place.width, place.height));
+        if visible {
+            if place.maximized {
+                let _ = window.maximize();
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
     trace(format_args!("explorateur créé"));
     Ok(())
+}
+
+/// La place enregistrée de l'explorateur, si sa barre de titre retombe sur l'un
+/// des écrans branchés (zones de travail, sans la barre des tâches).
+fn remembered_place(app: &AppHandle) -> Option<window_place::WindowPlace> {
+    let place = (*app.try_state::<AppState>()?.explorer_place.lock().unwrap())?;
+    let screens: Vec<_> = app
+        .available_monitors()
+        .ok()?
+        .iter()
+        .map(|m| {
+            let area = m.work_area();
+            window_place::Rect {
+                x: area.position.x,
+                y: area.position.y,
+                width: area.size.width,
+                height: area.size.height,
+            }
+        })
+        .collect();
+    let fits = place.fits(&screens);
+    trace(format_args!(
+        "explorateur : place retenue {place:?}, à l'écran : {fits}"
+    ));
+    fits.then_some(place)
+}
+
+/// Suit la place de l'explorateur à chaque déplacement ou redimensionnement.
+/// Agrandie, on garde la dernière place normale (celle que la restauration
+/// retrouvera) ; réduite, rien ne change.
+fn track_place(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let Some(state) = window.app_handle().try_state::<AppState>() else {
+        return;
+    };
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut place = state.explorer_place.lock().unwrap();
+    if maximized {
+        if let Some(p) = place.as_mut() {
+            p.maximized = true;
+        }
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    let next = window_place::WindowPlace {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: false,
+    };
+    if next.sane() {
+        *place = Some(next);
+    }
+}
+
+/// Écrit `fenetre.json` (à la fermeture de l'explorateur, et en quittant).
+fn save_place(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let place = *state.explorer_place.lock().unwrap();
+    if let Some(Err(e)) = place.map(|p| p.save(&state.paths.window_place())) {
+        trace(format_args!("fenetre.json : {e}"));
+    }
 }
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -989,6 +1081,8 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 /// Arrête proprement la surveillance (dernière validation finie, verrou
 /// libéré), puis quitte.
 fn quit_app(app: &AppHandle) {
+    // `exit` ne détruit pas forcément les fenêtres une à une avant la fin.
+    save_place(app);
     if let Some(state) = app.try_state::<AppState>() {
         // Une copie en cours s'arrête proprement (Windows retire le fichier
         // commencé) ; ce qui est fini reste.
@@ -1125,6 +1219,7 @@ fn main() {
                 thumbs: Arc::new(thumbs::Thumbnails::new(Some(paths.thumbs()))),
                 media: Arc::new(media::MediaFiles::new()),
                 home: Mutex::new(home::HomeConfig::load(&paths.home())),
+                explorer_place: Mutex::new(window_place::WindowPlace::load(&paths.window_place())),
                 transfers: Transfers::default(),
             });
             register_shortcut(app.handle(), &settings.shortcut);
@@ -1147,9 +1242,13 @@ fn main() {
             // cache pas au clic ailleurs, et se ferme pour de bon. Il ne reste
             // qu'à arrêter la surveillance de son dossier.
             WindowEvent::Destroyed if window.label() == EXPLORER => {
+                save_place(window.app_handle());
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     state.folders.stop();
                 }
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label() == EXPLORER => {
+                track_place(window);
             }
             _ if window.label() != "main" => {}
             // Comme Spotlight : un clic ailleurs referme la fenêtre.

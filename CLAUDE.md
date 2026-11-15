@@ -96,6 +96,13 @@ est écrit de zéro.
    - Norl (`D:\Code\Norl`) est le **navigateur** de l'auteur, un autre dépôt avec ses
      propres règles (son README) : fusionner une PR y publie une version chez ses amis. Ne
      jamais pousser ni fusionner sans demande explicite.
+18. Plusieurs dossiers indexés dans un même index (`MANIFEST` v3), emplacement de l'index
+    réglable (`emplacement-index.txt`), Corbeille dans l'explorateur (lister, restaurer),
+    presse-papiers de Windows (`CF_HDROP`), filtres `taille:` et `dans:`, fenêtre de
+    l'explorateur retenue (`<données>\fenetre.json`). **✔ terminé** (explication :
+    `docs/jalon18.md`)
+   - Un index v3 n'est pas lisible par l'application du jalon 17 : réinstaller avant de
+     lancer le nouveau CLI sur l'index réel.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
