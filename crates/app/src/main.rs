@@ -219,8 +219,8 @@ fn open_file(
     at: Option<At>,
 ) -> Result<(), String> {
     let path = PathBuf::from(path);
-    if !state.engine.is_indexed(&path) {
-        return Err("ce fichier ne fait pas partie de l'index".into());
+    if !state.engine.is_known(&path) {
+        return Err("ce fichier n'est pas dans le dossier indexé".into());
     }
     let result = if reveal {
         shell::reveal(&path)
@@ -311,12 +311,15 @@ struct ExplorerSearch {
 
 #[tauri::command(async)]
 fn explorer_search(state: State<'_, AppState>, seq: u64, query: String, dir: String) -> ExplorerSearch {
-    let scope = explorer::parse_location(&dir)
-        .ok()
-        .and_then(|d| explorer::search_scope(&state.engine, &d));
+    let shown = explorer::parse_location(&dir).ok().filter(|d| d.is_dir());
+    let scope = shown
+        .as_deref()
+        .and_then(|d| explorer::search_scope(&state.engine, d));
+    // Jalon 17 : un dossier hors de l'index est parcouru pour ses noms.
+    let shown = shown.map(|d| engine::disk_path(&d));
     let response = state
         .engine
-        .search_in(Slot::Explorer, seq, &query, scope.as_deref());
+        .search_in(Slot::Explorer, seq, &query, scope.as_deref(), shown.as_deref());
     trace(format_args!(
         "explorer_search #{seq} : {} + {} par nom en {} µs",
         response.total, response.names_total, response.micros

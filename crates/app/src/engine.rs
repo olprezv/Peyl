@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,7 +24,7 @@ use indexfiles_core::extract::ocr::{self, Ocr};
 use indexfiles_core::extract::{ExtractError, ExtractOptions, Extracted};
 use indexfiles_core::index::FileStamp;
 use indexfiles_core::location::Location;
-use indexfiles_core::query::names;
+use indexfiles_core::query::names::{self, Catalog, Named, ScanLimits};
 use indexfiles_core::snippet::{self, Fragment, SnippetError, Tokenized};
 use indexfiles_core::store::Rebuild;
 use indexfiles_core::watch::{self, WatchEvent, WatchOptions};
@@ -37,6 +37,17 @@ use crate::settings::Settings;
 pub const MAX_HITS: usize = 50;
 /// Au plus ce nombre de documents trouvés par leur nom (explorateur).
 pub const MAX_NAMES: usize = 30;
+/// Jalon 17 : au plus ce nombre de noms dans la fenêtre de recherche, au-dessus
+/// des passages (un mot court comme « td » ne doit pas les cacher).
+pub const MAX_NAMES_SEARCH: usize = 6;
+/// Un dossier affiché hors de l'index est parcouru pour la recherche par nom :
+/// au plus ce nombre d'entrées, et ce temps.
+const WALK_LIMITS: ScanLimits = ScanLimits {
+    max_items: 100_000,
+    budget: Some(Duration::from_millis(1500)),
+};
+/// Ce parcours est gardé ce temps (une frappe ne le refait pas).
+const WALK_KEEP: Duration = Duration::from_secs(30);
 /// Taille totale des documents relus gardés pour les extraits.
 const CACHE_BYTES: usize = 32 << 20;
 /// Au plus ce nombre de documents relus gardés.
@@ -93,6 +104,8 @@ pub struct HitView {
     pub page: Option<u32>,
     pub line: Option<u32>,
     pub score: f64,
+    /// Jalon 17 : un dossier (trouvé par son nom).
+    pub is_dir: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,9 +124,13 @@ pub struct SearchResponse {
     pub hits: Vec<HitView>,
     /// Nombre total de résultats (au-delà des `MAX_HITS` envoyés).
     pub total: usize,
-    /// Explorateur seulement : documents dont le nom contient les mots.
+    /// Fichiers et dossiers dont le nom contient les mots (jalon 10 pour
+    /// l'explorateur, jalon 17 pour la fenêtre de recherche), indexés ou non.
     pub names: Vec<HitView>,
     pub names_total: usize,
+    /// La liste des noms est incomplète : catalogue en cours de parcours, ou
+    /// dossier trop grand pour être parcouru en entier.
+    pub names_partial: bool,
     pub corrections: Vec<CorrectionView>,
     pub only_stopwords: bool,
     pub micros: u64,
@@ -236,7 +253,15 @@ pub struct Engine {
     /// recherche, et inversement.
     last: Mutex<[Option<LastSearch>; 2]>,
     cache: Mutex<DocCache>,
+    /// Jalon 17 : tous les fichiers et dossiers du dossier indexé, pour la
+    /// recherche par nom (`None` pendant le premier parcours). Un nouvel
+    /// emplacement à chaque ouverture : un ancien thread n'y écrit plus.
+    names: Mutex<NameSlot>,
+    /// Le dernier dossier hors de l'index parcouru pour la recherche par nom.
+    walked: Mutex<Option<(PathBuf, Instant, Arc<Catalog>)>>,
 }
+
+type NameSlot = Arc<RwLock<Option<Catalog>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // Un thread qui a paniqué ne doit pas tout bloquer : l'état reste lisible.
@@ -256,6 +281,8 @@ impl Engine {
             ocr_languages: Mutex::new(None),
             last: Mutex::new([None, None]),
             cache: Mutex::new(DocCache::default()),
+            names: Mutex::new(Arc::new(RwLock::new(None))),
+            walked: Mutex::new(None),
         }
     }
 
@@ -275,6 +302,8 @@ impl Engine {
         self.shutdown();
         *lock(&self.config) = settings.clone();
         *lock(&self.last) = [None, None];
+        *lock(&self.names) = Arc::new(RwLock::new(None));
+        *lock(&self.walked) = None;
         let backend = match &settings.root {
             None => {
                 self.shared.set(Phase::NoFolder, None, None, settings.ocr, None);
@@ -337,7 +366,15 @@ impl Engine {
         // Le thread d'indexation est en arrière-plan : ses threads d'extraction
         // aussi (jalon 7).
         options.background = true;
-        let thread = spawn_watch(index.clone(), options, stop.clone(), self.shared.clone(), message);
+        let names = lock(&self.names).clone();
+        let thread = spawn_watch(
+            index.clone(),
+            options,
+            stop.clone(),
+            self.shared.clone(),
+            names,
+            message,
+        );
         Backend::Writer { index, stop, thread }
     }
 
@@ -355,6 +392,12 @@ impl Engine {
                     *lock(&self.ocr_languages) = Some(languages);
                 }
                 let disk = Arc::new(disk);
+                // Le catalogue des noms, parcouru une fois (pas de watcher ici).
+                spawn_scan(
+                    lock(&self.names).clone(),
+                    disk.root().to_path_buf(),
+                    self.excludes(),
+                );
                 self.shared.set(
                     Phase::ReadOnly,
                     Some(why),
@@ -454,20 +497,33 @@ impl Engine {
 
     /// Recherche de la fenêtre de recherche, dans tout l'index.
     pub fn search(&self, seq: u64, query: &str) -> SearchResponse {
-        self.search_in(Slot::Search, seq, query, None)
+        self.search_in(Slot::Search, seq, query, None, None)
     }
 
     /// Recherche de la fenêtre `slot`, limitée au dossier `scope` (et ses
     /// sous-dossiers) s'il est donné. `scope` a la casse du disque (voir
-    /// [`disk_path`]). L'explorateur reçoit aussi les documents dont le **nom**
-    /// contient les mots (jalon 10).
-    pub fn search_in(&self, slot: Slot, seq: u64, query: &str, scope: Option<&Path>) -> SearchResponse {
+    /// [`disk_path`]). Les deux fenêtres reçoivent aussi les fichiers et
+    /// dossiers dont le **nom** contient les mots (jalon 10 pour l'explorateur,
+    /// jalon 17 pour la fenêtre de recherche), qu'ils soient indexés ou non.
+    ///
+    /// `shown` : le dossier affiché par l'explorateur quand il est **hors** de
+    /// l'index (`scope` vaut alors `None`) ; ses noms sont cherchés par un
+    /// parcours borné du disque.
+    pub fn search_in(
+        &self,
+        slot: Slot,
+        seq: u64,
+        query: &str,
+        scope: Option<&Path>,
+        shown: Option<&Path>,
+    ) -> SearchResponse {
         let mut response = SearchResponse {
             seq,
             hits: Vec::new(),
             total: 0,
             names: Vec::new(),
             names_total: 0,
+            names_partial: false,
             corrections: Vec::new(),
             only_stopwords: false,
             micros: 0,
@@ -483,12 +539,35 @@ impl Engine {
         };
         let start = Instant::now();
         let root = snapshot.root().to_path_buf();
-        if slot == Slot::Explorer {
-            let (docs, total) = names::by_name(&*snapshot, query, scope, MAX_NAMES);
+        let limit = match slot {
+            Slot::Explorer => MAX_NAMES,
+            Slot::Search => MAX_NAMES_SEARCH,
+        };
+        let shown = shown.filter(|_| scope.is_none());
+        let slot_names = lock(&self.names).clone();
+        if let Some(dir) = shown {
+            // Un dossier hors de l'index : ses noms, par un parcours borné.
+            let walked = self.walked(dir);
+            let (found, total) = walked.search(query, None, limit);
             response.names_total = total;
+            response.names_partial = !walked.is_complete();
+            response.names = found.iter().map(|n| named_view(n, dir)).collect();
+        } else if let Some(catalog) = &*read(&slot_names) {
+            let (found, total) = catalog.search(query, scope, limit);
+            response.names_total = total;
+            response.names_partial = !catalog.is_complete();
+            response.names = found.iter().map(|n| named_view(n, &root)).collect();
+        } else {
+            // Catalogue pas encore prêt : les noms des documents de l'index.
+            let (docs, total) = names::by_name(&*snapshot, query, scope, limit);
+            response.names_total = total;
+            response.names_partial = true;
             response.names = docs
                 .into_iter()
-                .map(|doc| hit_view(&snapshot, &root, doc, 0.0, None))
+                .map(|doc| HitView {
+                    doc: u32::MAX,
+                    ..hit_view(&snapshot, &root, doc, 0.0, None)
+                })
                 .collect();
         }
         match search_top_in(&*snapshot, query, MAX_HITS, scope) {
@@ -603,10 +682,33 @@ impl Engine {
         Ok(loaded)
     }
 
-    /// Vrai si `path` est un document de l'index courant (on n'ouvre rien
-    /// d'autre depuis l'interface).
+    /// Vrai si `path` est un document de l'index courant.
     pub fn is_indexed(&self, path: &Path) -> bool {
         self.snapshot().is_some_and(|s| s.docs().any(|d| d.path == path))
+    }
+
+    /// Vrai si la fenêtre de recherche peut ouvrir `path` : un document de
+    /// l'index, ou (jalon 17) un fichier ou dossier du catalogue des noms,
+    /// donc sous le dossier indexé. On n'ouvre rien d'autre depuis elle.
+    pub fn is_known(&self, path: &Path) -> bool {
+        let slot = lock(&self.names).clone();
+        let in_catalog = read(&slot).as_ref().is_some_and(|c| c.contains(path));
+        in_catalog || self.is_indexed(path)
+    }
+
+    /// Le parcours (borné) de `dir`, dossier hors de l'index, gardé
+    /// [`WALK_KEEP`] : la frappe suivante ne relit pas le disque.
+    fn walked(&self, dir: &Path) -> Arc<Catalog> {
+        let mut walked = lock(&self.walked);
+        if let Some((path, at, catalog)) = &*walked
+            && path == dir
+            && at.elapsed() < WALK_KEEP
+        {
+            return catalog.clone();
+        }
+        let catalog = Arc::new(Catalog::scan(dir, &self.excludes(), WALK_LIMITS));
+        *walked = Some((dir.to_path_buf(), Instant::now(), catalog.clone()));
+        catalog
     }
 
     /// Ce que l'index sait des fichiers du dossier `dir` (casse du disque),
@@ -679,6 +781,59 @@ fn fragment_view(f: Fragment) -> FragmentView {
     }
 }
 
+/// Lecture d'un verrou, même après la panique d'un écrivain.
+fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    l.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Un fichier ou dossier trouvé par son nom ; `folder` relatif à `base` (le
+/// dossier indexé, ou le dossier affiché). Pas de document : `doc` vaut
+/// `u32::MAX` (pas d'extrait).
+fn named_view(named: &Named, base: &Path) -> HitView {
+    let path = &named.path;
+    HitView {
+        doc: u32::MAX,
+        path: path.display().to_string(),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        folder: path
+            .parent()
+            .and_then(|p| p.strip_prefix(base).ok())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        ext: if named.is_dir {
+            String::new()
+        } else {
+            path.extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        },
+        location: None,
+        page: None,
+        line: None,
+        score: 0.0,
+        is_dir: named.is_dir,
+    }
+}
+
+/// Parcourt le dossier indexé dans un thread en arrière-plan, puis remplit
+/// `slot` (lecture seule : pas de watcher pour le tenir à jour).
+fn spawn_scan(slot: NameSlot, root: PathBuf, excludes: Vec<String>) {
+    let _ = std::thread::Builder::new()
+        .name("indexfiles-names".into())
+        .spawn(move || {
+            let _ = watch::background_thread();
+            let catalog = Catalog::scan(&root, &excludes, ScanLimits::default());
+            *write(&slot) = Some(catalog);
+        });
+}
+
 fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: Option<Location>) -> HitView {
     let path = &snapshot.doc(doc).path;
     let folder = path
@@ -708,6 +863,7 @@ fn hit_view(snapshot: &DiskIndex, root: &Path, doc: u32, score: f64, location: O
             _ => None,
         },
         score,
+        is_dir: false,
     }
 }
 
@@ -735,6 +891,7 @@ fn spawn_watch(
     options: BuildOptions,
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
+    names: NameSlot,
     first_message: Option<String>,
 ) -> Option<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -743,6 +900,11 @@ fn spawn_watch(
             let _ = watch::background_thread();
             let ocr = options.ocr.is_some();
             let root = index.root();
+            // Jalon 17 : le catalogue des noms, avant la première passe (quelques
+            // secondes au plus ; la passe relira les mêmes dossiers, déjà en cache
+            // chez Windows). Ensuite, le watcher le tient à jour (`Synced`).
+            let excludes = options.excludes.clone();
+            *write(&names) = Some(Catalog::scan(&root, &excludes, ScanLimits::default()));
             let message = first_message.or_else(|| Some("indexation en cours…".into()));
             shared.set(
                 Phase::Indexing,
@@ -752,6 +914,19 @@ fn spawn_watch(
                 Some(&root),
             );
             let mut on_event = |event: WatchEvent| {
+                if let WatchEvent::Synced { rescan, paths, .. } = &event {
+                    // Le disque est lu hors du verrou ; la recherche n'attend que
+                    // l'application des changements (quelques millisecondes).
+                    if *rescan {
+                        let fresh = Catalog::scan(&root, &excludes, ScanLimits::default());
+                        *write(&names) = Some(fresh);
+                    } else {
+                        let patch = Catalog::collect(&root, &excludes, paths);
+                        if let Some(catalog) = &mut *write(&names) {
+                            catalog.apply(patch);
+                        }
+                    }
+                }
                 let message = describe(&event).or_else(|| lock(&shared.phase).1.clone());
                 let phase = match event {
                     WatchEvent::Started(report) if report.interrupted => return,

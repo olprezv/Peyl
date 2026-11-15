@@ -82,7 +82,8 @@
     const entries = empty ? [] : dir.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((x, i) => E(x, { dir: true, base: dir, ago: i * 3 + 1 })) : thermo.filter((e) => !e.hidden);
     return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries, hidden: empty ? 0 : 1, unreadable: 0, truncated: 0, searchable: phase !== "noFolder", select: null };
   }
-  const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1 });
+  const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1, isDir: false });
+  const dirHit = (name, folder) => ({ ...hit(4294967295, name, folder, null, null, null), ext: "", isDir: true });
   const status = { phase, root: phase === "noFolder" ? null : ROOT(), docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
 
   // --- Jalon 14 : fausses vignettes (SVG) et faux accueil
@@ -146,7 +147,7 @@
       return { seq: a.seq, path: a.path, kind: "text", text: "Le premier principe de la thermodynamique exprime la conservation de l'énergie : pour un système fermé, la variation d'énergie interne ΔU est égale à la somme du travail W et de la chaleur Q échangés avec le milieu extérieur.\n\nΔU = W + Q\n\n1.1 Système, état, transformation\nOn appelle système la portion de l'univers que l'on étudie. Un système est dit fermé s'il n'échange pas de matière avec l'extérieur, isolé s'il n'échange ni matière ni énergie.\n\n1.2 Travail des forces de pression\nPour une transformation quasi statique, δW = −P dV. Le travail reçu par le gaz lors d'une compression est positif.", truncated: true, units: "pages", unitCount: 34, image: null, children: null, note: null };
     },
     explorer_search: () => ({
-      seq: 1, total: 23, corrections: [], onlyStopwords: false, micros: 2300, error: null, scope: ROOT() + "\\S5 Thermodynamique", namesTotal: 2,
+      seq: 1, total: 23, corrections: [], onlyStopwords: false, micros: 2300, error: null, scope: ROOT() + "\\S5 Thermodynamique", namesTotal: 2, namesPartial: false,
       names: [hit(901, "Chapitre 3 - Machines thermiques, cycles de Carnot, Rankine et Brayton (version corrigée).pdf", "S5 Thermodynamique", null, null, null), hit(902, "Carnot - exercices.docx", "S5 Thermodynamique\\TD", null, null, null)],
       hits: [
         hit(1, "Chapitre 3 - Machines thermiques, cycles de Carnot, Rankine et Brayton (version corrigée).pdf", "S5 Thermodynamique", "page 12", 12, null),
@@ -156,7 +157,7 @@
       ],
     }),
     explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
-    search: () => ({ seq: 1, total: 23, corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
+    search: () => ({ seq: 1, total: 23, namesTotal: 3, namesPartial: false, names: [dirHit("Carnot", "S5 Thermodynamique\\TD"), { ...hit(4294967295, "Carnot - schéma.png", "S5 Thermodynamique", null, null, null), ext: "png" }, hit(4294967295, "Carnot - exercices.xlsx", "S5 Thermodynamique\\TD", null, null, null)], corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
     snippets: (a) => commands.explorer_snippets(a),
     get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
     // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)

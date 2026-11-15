@@ -793,6 +793,39 @@ fn run_browse(dirs: &[PathBuf], runs: usize, index_dir: Option<&Path>, name: &st
             ms(median(by_date)),
         );
     }
+    // Jalon 17 : le catalogue des noms (tous les fichiers et dossiers), fait
+    // d'un parcours, puis cherché.
+    for dir in dirs {
+        use indexfiles_core::query::names::{Catalog, ScanLimits};
+        let excludes: Vec<String> = indexfiles_core::BuildOptions::default().excludes;
+        #[cfg(windows)]
+        let before = indexfiles_core::watch::process_memory().map(|m| m.private);
+        let start = Instant::now();
+        let catalog = Catalog::scan(dir, &excludes, ScanLimits::default());
+        let scan = start.elapsed();
+        #[cfg(windows)]
+        let grown = indexfiles_core::watch::process_memory()
+            .zip(before)
+            .map(|(m, b)| m.private.saturating_sub(b) as u64);
+        #[cfg(not(windows))]
+        let grown: Option<u64> = None;
+        let mut times = Vec::new();
+        let mut found = 0;
+        for _ in 0..runs.max(1) {
+            let start = Instant::now();
+            found = catalog.search(name, None, 30).1;
+            times.push(start.elapsed());
+        }
+        println!(
+            "\nCatalogue de `{}` : {} entrées en {}, mémoire +{} ; « {name} » : {} trouvés, {} (médiane)",
+            dir.display(),
+            catalog.len(),
+            ms(scan),
+            grown.map_or_else(|| "?".into(), |b| format!("{:.1} Mo", b as f64 / 1e6)),
+            found,
+            ms(median(times)),
+        );
+    }
     if let Some(index_dir) = index_dir {
         let index = DiskIndex::open(index_dir).map_err(|e| e.to_string())?;
         let mut times = Vec::new();

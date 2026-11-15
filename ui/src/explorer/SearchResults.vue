@@ -39,9 +39,17 @@ const summary = computed(() => {
   if (r.error) return r.error;
   if (r.onlyStopwords) return "Seulement des mots trop courants : précise ta recherche.";
   const ms = (r.micros / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+  // Jalon 17 : hors de l'index, les noms viennent du dossier affiché, le
+  // contenu de tout l'index.
+  if (!r.scope && r.total === 0)
+    return `${r.namesTotal} par le nom dans ce dossier (hors de l'index : pas de recherche dans le contenu), en ${ms} ms`;
   const place = r.scope ? `dans ce dossier` : "dans les dossiers indexés (celui-ci n'en fait pas partie)";
   return `${r.total} document${r.total > 1 ? "s" : ""} par le contenu, ${r.namesTotal} par le nom, ${place}, en ${ms} ms`;
 });
+
+const partialNote = computed(() =>
+  props.response?.scope === null ? "dossier trop grand, parcouru en partie" : "liste des noms en cours de lecture",
+);
 
 const corrections = computed(() =>
   (props.response?.corrections ?? [])
@@ -58,11 +66,14 @@ const corrections = computed(() =>
     <p v-if="corrections.length" class="summary">Recherche approchée : {{ corrections.join(" ; ") }}</p>
 
     <template v-if="names.length">
-      <h3>Par le nom<span v-if="response && response.namesTotal > names.length"> ({{ names.length }} premiers)</span></h3>
+      <h3>
+        Par le nom<span v-if="response && response.namesTotal > names.length"> ({{ names.length }} premiers)</span
+        ><span v-if="response?.namesPartial"> · {{ partialNote }}</span>
+      </h3>
       <ol>
         <li
           v-for="(hit, i) in names"
-          :key="`n${hit.doc}`"
+          :key="`n:${hit.path}`"
           class="item"
           :class="{ cur: i === cursor }"
           :title="hit.path"
@@ -71,7 +82,9 @@ const corrections = computed(() =>
         >
           <div class="head">
             <img v-if="iconOf(hit)" class="ico" :src="iconOf(hit)!" alt="" />
-            <span v-if="!iconOf(hit)" class="tag" :data-family="family(hit.ext)">{{ hit.ext || "fichier" }}</span>
+            <span v-if="!iconOf(hit)" class="tag" :data-family="hit.isDir ? 'folder' : family(hit.ext)">{{
+              hit.isDir ? "dossier" : hit.ext || "fichier"
+            }}</span>
             <span class="name">{{ hit.name }}</span>
             <span class="where">{{ hit.folder }}</span>
           </div>
@@ -210,6 +223,10 @@ ol {
 
 .tag[data-family="image"] {
   color: var(--f-image);
+}
+
+.tag[data-family="folder"] {
+  color: var(--accent);
 }
 
 .name {

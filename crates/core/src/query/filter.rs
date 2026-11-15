@@ -47,9 +47,14 @@ impl Filters {
 
     /// Le document répond-il à tous les filtres ?
     pub fn matches(&self, doc: &DocMeta) -> bool {
+        self.matches_file(&doc.path, doc.stamp.modified_ns)
+    }
+
+    /// Un fichier (chemin et date) répond-il à tous les filtres ? Jalon 17 :
+    /// aussi pour les fichiers hors de l'index (recherche par nom).
+    pub fn matches_file(&self, path: &std::path::Path, modified_ns: u64) -> bool {
         if !self.types.is_empty() || !self.not_types.is_empty() {
-            let ext = doc
-                .path
+            let ext = path
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
@@ -60,7 +65,7 @@ impl Filters {
                 return false;
             }
         }
-        let modified = i64::try_from(doc.stamp.modified_ns).unwrap_or(i64::MAX);
+        let modified = i64::try_from(modified_ns).unwrap_or(i64::MAX);
         self.modified
             .iter()
             .all(|&(lo, hi)| lo <= modified && modified < hi)

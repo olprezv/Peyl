@@ -709,6 +709,11 @@ async function openHit(index: number, inFolder: boolean) {
     query.value = "";
     return reveal(hit.path);
   }
+  // Jalon 17 : un dossier trouvé par son nom s'ouvre ici même.
+  if (hit.isDir) {
+    query.value = "";
+    return go(hit.path);
+  }
   try {
     await explorer.open(hit.path, false, atOf(hit));
   } catch (e) {

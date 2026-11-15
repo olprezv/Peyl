@@ -25,6 +25,8 @@ export interface Hit {
   page: number | null;
   line: number | null;
   score: number;
+  /** Jalon 17 : un dossier, trouvé par son nom. */
+  isDir: boolean;
 }
 
 export interface Correction {
@@ -36,6 +38,12 @@ export interface SearchResponse {
   seq: number;
   hits: Hit[];
   total: number;
+  /** Fichiers et dossiers dont le nom contient les mots, indexés ou non
+   * (jalon 17 : aussi dans la fenêtre de recherche). Pas d'extraits. */
+  names: Hit[];
+  namesTotal: number;
+  /** Liste des noms incomplète (catalogue en cours, dossier trop grand). */
+  namesPartial: boolean;
   corrections: Correction[];
   onlyStopwords: boolean;
   micros: number;
@@ -175,8 +183,6 @@ export interface Places {
 }
 
 export interface ExplorerSearch extends SearchResponse {
-  names: Hit[];
-  namesTotal: number;
   /** Le dossier où la recherche a porté ; `null` : tout l'index. */
   scope: string | null;
 }

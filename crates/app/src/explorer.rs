@@ -1065,32 +1065,88 @@ mod tests {
 
         // Recherche limitée au dossier affiché : contenu et noms.
         let scope = search_scope(&engine, &typed).unwrap();
-        let r = engine.search_in(Slot::Explorer, 1, "fourier", Some(&scope));
+        let r = engine.search_in(Slot::Explorer, 1, "fourier", Some(&scope), None);
         assert_eq!(r.total, 1, "Physique.txt est hors du dossier");
         assert_eq!(r.names_total, 2);
         assert_eq!(r.names[0].name, "fourier.txt");
+        assert!(!r.names_partial);
         let all = engine.search_in(
             Slot::Explorer,
             2,
             "fourier",
             search_scope(&engine, &work).as_deref(),
+            None,
         );
         assert_eq!(all.total, 2);
-        // Les deux fenêtres gardent chacune leurs extraits.
+        // Jalon 17 : un fichier que l'index ne lit pas, et un dossier, se
+        // trouvent par leur nom.
+        let image = engine.search_in(Slot::Explorer, 4, "IMAGE", Some(&scope), None);
+        assert_eq!((image.total, image.names_total), (0, 1));
+        assert_eq!(image.names[0].name, "image.png");
+        assert!(engine.is_known(Path::new(&image.names[0].path)));
+        assert!(!engine.is_indexed(Path::new(&image.names[0].path)));
+        let folder = engine.search_in(
+            Slot::Explorer,
+            5,
+            "maths",
+            search_scope(&engine, &work).as_deref(),
+            None,
+        );
+        assert_eq!(folder.names.len(), 1);
+        assert!(folder.names[0].is_dir);
+        assert_eq!(folder.names[0].ext, "");
+        // Les dossiers exclus n'y sont pas.
+        assert_eq!(
+            engine
+                .search_in(Slot::Explorer, 6, "node", None, None)
+                .names_total,
+            0
+        );
+        // Les deux fenêtres gardent chacune leurs extraits ; la fenêtre de
+        // recherche reçoit aussi les noms (jalon 17).
         let spotlight = engine.search(3, "fourier");
         assert_eq!(spotlight.total, 2);
-        assert!(
-            spotlight.names.is_empty(),
-            "pas de noms dans la fenêtre de recherche"
-        );
+        let names: Vec<&str> = spotlight.names.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["fourier.txt", "TD3 fourier.md"]);
+        let again = engine.search_in(Slot::Explorer, 10, "fourier", None, None);
+        assert_eq!(again.hits.len(), all.hits.len());
         assert!(
             !engine
-                .snippets_in(Slot::Explorer, 2, &[all.hits[0].doc])
+                .snippets_in(Slot::Explorer, 10, &[again.hits[0].doc])
                 .is_empty()
         );
         assert!(!engine.snippets(3, &[spotlight.hits[0].doc]).is_empty());
-        // Hors du dossier indexé : pas de recherche.
-        assert!(search_scope(&engine, work.parent().unwrap()).is_none());
+        // Hors du dossier indexé : pas de recherche dans le contenu, mais les
+        // noms du dossier affiché, par un parcours du disque (jalon 17).
+        let outside = work.parent().unwrap();
+        assert!(search_scope(&engine, outside).is_none());
+        let walked = engine.search_in(Slot::Explorer, 7, "image", None, Some(outside));
+        assert_eq!(walked.names_total, 1);
+        assert_eq!(
+            walked.names[0].folder,
+            format!("Cours{}Maths", std::path::MAIN_SEPARATOR)
+        );
+        assert!(!engine.is_known(outside));
+
+        // Le watcher tient le catalogue à jour : un classeur ajouté (format
+        // que l'index ne lit pas) est trouvé par son nom, puis plus du tout.
+        let sheet = maths.join("Planche notes.xlsx");
+        std::fs::write(&sheet, b"PK").unwrap();
+        let count = |seq| {
+            engine
+                .search_in(Slot::Explorer, seq, "planche", None, None)
+                .names_total
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(8) != 1 {
+            assert!(Instant::now() < deadline, "classeur ajouté non vu");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_file(&sheet).unwrap();
+        while count(9) != 0 {
+            assert!(Instant::now() < deadline, "classeur supprimé encore là");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         engine.shutdown();
     }
 

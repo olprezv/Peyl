@@ -33,7 +33,9 @@ async function run(text: string) {
   }
   const r = await api.search(mine, text);
   if (mine !== seq) return;
-  if (r.error && response.value && response.value.hits.length > 0) {
+  // Requête incomplète (`"phrase` pas encore fermée…) : on garde la liste
+  // affichée, sauf si les noms ont trouvé quelque chose de neuf.
+  if (r.error && r.names.length === 0 && response.value && items.value.length > 0) {
     pending.value = r.error;
     return;
   }
@@ -54,8 +56,12 @@ async function run(text: string) {
 
 watch(query, (text) => void run(text));
 
+/** Jalon 17 : les fichiers et dossiers trouvés par leur nom, puis les
+ * passages trouvés dans le contenu ; un seul curseur pour les deux listes. */
+const names = computed(() => response.value?.names ?? []);
 const hits = computed(() => response.value?.hits ?? []);
-const current = computed<Hit | undefined>(() => hits.value[selected.value]);
+const items = computed<Hit[]>(() => [...names.value, ...hits.value]);
+const current = computed<Hit | undefined>(() => items.value[selected.value]);
 
 function where(hit: Hit): string {
   const parts = [hit.folder, hit.location].filter((p): p is string => !!p);
@@ -63,16 +69,36 @@ function where(hit: Hit): string {
 }
 
 function move(delta: number) {
-  if (hits.value.length === 0) return;
-  selected.value = Math.max(0, Math.min(hits.value.length - 1, selected.value + delta));
+  if (items.value.length === 0) return;
+  selected.value = Math.max(0, Math.min(items.value.length - 1, selected.value + delta));
   void nextTick(() => {
     list.value?.querySelector(".hit.active")?.scrollIntoView({ block: "nearest" });
   });
 }
 
+/** Les touches (flèches, Entrée, Ctrl+E…) ne sont écoutées que sur la barre :
+ * un clic dans la liste la sélectionne et rend le clavier à la barre, comme
+ * Spotlight. Un texte sélectionné dans un extrait reste sélectionné. */
+function pick(i: number) {
+  selected.value = i;
+  if (window.getSelection()?.isCollapsed ?? true) input.value?.focus();
+}
+
+/** Un clic ailleurs dans la liste (zone vide, résumé) rend aussi le clavier. */
+function refocus(e: MouseEvent) {
+  if ((e.target as HTMLElement | null)?.closest(".hit, button, a, input")) return;
+  if (window.getSelection()?.isCollapsed ?? true) input.value?.focus();
+}
+
 async function open(hit: Hit | undefined, reveal: boolean) {
   if (!hit) return;
   try {
+    // Jalon 17 : un dossier trouvé par son nom s'ouvre dans l'explorateur.
+    if (hit.isDir && !reveal) {
+      await openExplorer(hit.path);
+      actionError.value = null;
+      return;
+    }
     await api.open(hit.path, reveal, reveal ? null : atOf(hit));
     actionError.value = null;
   } catch (e) {
@@ -122,11 +148,13 @@ const summary = computed(() => {
   const r = response.value;
   if (!r) return null;
   if (r.error) return r.error;
-  if (r.onlyStopwords) return "Seulement des mots trop courants : précise ta recherche.";
-  if (r.total === 0) return "Aucun document ne contient ces mots.";
+  if (r.onlyStopwords && r.namesTotal === 0) return "Seulement des mots trop courants : précise ta recherche.";
+  if (r.total === 0 && r.namesTotal === 0) return "Rien trouvé, ni dans les noms ni dans le contenu.";
   const ms = (r.micros / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 });
   const shown = r.total > r.hits.length ? `, ${r.hits.length} affichés` : "";
-  return `${r.total} résultat${r.total > 1 ? "s" : ""} en ${ms} ms${shown}`;
+  const content = `${r.total} dans le contenu${shown}`;
+  const byName = r.namesTotal > 0 ? `${r.namesTotal} par le nom, ` : "";
+  return `${byName}${content}, en ${ms} ms`;
 });
 
 const corrections = computed(() =>
@@ -182,14 +210,17 @@ defineExpose({ focus, setQuery });
       </button>
     </header>
 
-    <div ref="list" class="body">
+    <div ref="list" class="body" @click="refocus">
       <div v-if="noIndex" class="empty">
         <p>Aucun dossier n'est indexé pour l'instant.</p>
         <button class="primary" @click="emit('settings')">Choisir un dossier</button>
       </div>
 
       <div v-else-if="!response" class="help">
-        <p class="lead">Tape quelques mots : les passages de tes cours qui les contiennent apparaissent ici.</p>
+        <p class="lead">
+          Tape quelques mots : les fichiers et dossiers dont le nom les contient, puis les passages de tes cours qui
+          les contiennent, apparaissent ici.
+        </p>
         <dl>
           <dt><code>transformée fourier</code></dt>
           <dd>les documents qui contiennent les deux mots, sous toutes leurs formes</dd>
@@ -214,14 +245,40 @@ defineExpose({ focus, setQuery });
           <span v-if="pending" class="pending">({{ pending }})</span>
         </p>
         <p v-if="corrections.length" class="corrections">Recherche approchée : {{ corrections.join(" ; ") }}</p>
+        <template v-if="names.length">
+          <h3 class="group">
+            Par le nom<span v-if="response.namesTotal > names.length"> ({{ names.length }} premiers)</span
+            ><span v-if="response.namesPartial"> · liste des noms en cours de lecture</span>
+          </h3>
+          <ol class="hits">
+            <li
+              v-for="(hit, i) in names"
+              :key="`n:${hit.path}`"
+              class="hit named"
+              :class="{ active: i === selected }"
+              :title="hit.path"
+              @click="pick(i)"
+              @dblclick="open(hit, false)"
+            >
+              <div class="head">
+                <span class="tag" :data-family="hit.isDir ? 'folder' : family(hit.ext)">{{
+                  hit.isDir ? "dossier" : hit.ext || "fichier"
+                }}</span>
+                <span class="name">{{ hit.name }}</span>
+                <span class="where">{{ hit.folder }}</span>
+              </div>
+            </li>
+          </ol>
+          <h3 v-if="hits.length" class="group">Dans le contenu</h3>
+        </template>
         <ol class="hits">
           <li
             v-for="(hit, i) in hits"
-            :key="hit.doc"
+            :key="`c:${hit.doc}`"
             class="hit"
-            :class="{ active: i === selected }"
+            :class="{ active: names.length + i === selected }"
             :title="hit.path"
-            @click="selected = i"
+            @click="pick(names.length + i)"
             @dblclick="open(hit, false)"
           >
             <div class="head">
@@ -387,6 +444,25 @@ defineExpose({ focus, setQuery });
 
 .tag[data-family="code"] {
   color: var(--f-code);
+}
+
+/* Jalon 17 : les noms trouvés, au-dessus des passages, plus serrés. */
+.group {
+  margin: 10px 20px 2px;
+  font: 600 var(--t-small) / 1.3 var(--ui);
+  color: var(--text-2);
+}
+
+.group span {
+  font-weight: 400;
+}
+
+.hit.named {
+  padding-block: 6px 7px;
+}
+
+.tag[data-family="folder"] {
+  color: var(--accent);
 }
 
 .name {
