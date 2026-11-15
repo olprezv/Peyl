@@ -38,7 +38,8 @@ pub fn words(input: &str) -> Vec<String> {
 }
 
 /// Une requête par nom : ses mots et ses filtres (`type:`, `modifié:`, qui
-/// s'appliquent aussi aux noms depuis le jalon 11). `None` : rien à chercher
+/// s'appliquent aussi aux noms depuis le jalon 11 ; `taille:` et `dans:`
+/// depuis le jalon 18). `None` : rien à chercher
 /// (pas de mot, ou un filtre mal écrit : la recherche par contenu dit
 /// pourquoi).
 struct NameQuery {
@@ -360,8 +361,8 @@ impl Catalog {
 
     /// Les entrées (de `scope` et ses sous-dossiers, si donné) dont le **nom**
     /// contient tous les mots de `input`, sans tenir compte de la casse ni des
-    /// accents, et qui répondent aux filtres. Un filtre `type:` écarte les
-    /// dossiers. Au plus `limit`, avec le nombre total.
+    /// accents, et qui répondent aux filtres. Un filtre `type:` ou `taille:`
+    /// écarte les dossiers. Au plus `limit`, avec le nombre total.
     ///
     /// Ordre : les noms qui **commencent** par le premier mot, puis les plus
     /// courts, puis les dossiers avant les fichiers, puis par chemin.
@@ -389,15 +390,13 @@ impl Catalog {
             }
             _ => 0..self.items.len(),
         };
-        let typed = !query.filters.types.is_empty();
+        let files_only = query.filters.files_only();
         let mut found: Vec<(bool, usize, bool, &Item)> = self.items[range]
             .iter()
             .filter(|item| {
                 scope.is_none_or(|s| in_scope(&item.named.path, s) && item.named.path != s)
-                    && !(typed && item.named.is_dir)
-                    && query
-                        .filters
-                        .matches_file(&item.named.path, item.named.stamp.modified_ns)
+                    && !(files_only && item.named.is_dir)
+                    && query.filters.matches_file(&item.named.path, &item.named.stamp)
             })
             .filter_map(|item| {
                 query

@@ -63,6 +63,11 @@ enum Command {
     /// parenthèses, `"phrase exacte"`, `mot~` (recherche approchée forcée).
     /// Opérateurs en MAJUSCULES. Un mot absent de l'index est cherché de façon
     /// approchée automatiquement.
+    ///
+    /// Filtres : `type:pdf`, `-type:md`, `modifié:2025-09`, `modifié:7j`,
+    /// `taille:>10mo`, `taille:<500ko`, `taille:2mo..20mo` (`taille:10mo` seul :
+    /// à peu près), `dans:Maths` (un dossier parent dont le nom contient
+    /// « maths »), `dans:"Web Prog"`, `-dans:Archives`.
     Search {
         /// La requête. Peut commencer par un tiret (`"-brouillon"`). Plusieurs
         /// arguments sont recollés avec un espace : `search tri fusion` équivaut à

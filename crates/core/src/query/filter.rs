@@ -1,4 +1,5 @@
-//! Filtres de requête (jalon 11) : `type:` et `modifié:`.
+//! Filtres de requête (jalon 11) : `type:` et `modifié:` ; jalon 18 : `taille:`
+//! et `dans:`.
 //!
 //! ```text
 //! type:pdf              documents PDF
@@ -12,21 +13,35 @@
 //! modifié:<=2025        jusqu'à fin 2025
 //! modifié:2025-01..2025-06   de janvier à juin inclus
 //! modifié:7j            les 7 derniers jours (aussi : 3s, semaines)
+//! taille:>10mo          plus de 10 Mo (aussi : >=, <, <=)
+//! taille:2mo..20mo      de 2 à 20 Mo, bornes comprises
+//! taille:1,5mo          environ 1,5 Mo : à la précision tapée (1,45 à 1,55 Mo)
+//! -taille:<1ko          tout sauf les fichiers de moins de 1 Ko
+//! dans:Maths            un dossier parent dont le nom contient « maths »
+//! dans:"Web Prog"       avec des espaces : entre guillemets
+//! -dans:Archives        sauf ce qui est dans un dossier « …archives… »
 //! ```
 //!
 //! Les filtres sont retirés du texte **avant** l'analyse syntaxique : ils ne
 //! sont pas des mots, et s'appliquent à toute la requête (un `ET` implicite,
 //! même avec `OR` ailleurs). Ils portent sur ce que l'index sait déjà de
-//! chaque document (son chemin, sa date) : aucune donnée de plus sur disque.
+//! chaque document (son chemin, sa taille, sa date) : aucune donnée de plus
+//! sur disque.
+//!
+//! Les tailles sont en unités de 1 024, comme l'explorateur et Windows
+//! (`ko`, `mo`, `go`, `to` ; en anglais `kb`, `mb`… ; `o`, `b` ou rien :
+//! des octets), sans casse, avec une virgule ou un point décimal.
 //! Une requête faite **seulement** de filtres liste tous les documents qui y
 //! répondent (`type:pdf modifié:7j` : les PDF de la semaine).
 //!
 //! Les clés s'écrivent avec ou sans accent (`modifie:`), en anglais
-//! (`modified:`) ; `ext:` vaut `type:`.
+//! (`modified:`, `size:`, `in:`) ; `ext:` vaut `type:`.
 
+use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::index::DocMeta;
+use crate::analysis::normalize::{fold_accents, lowercase, lowercase_into};
+use crate::index::{DocMeta, FileStamp};
 
 /// Les filtres d'une requête. Vide : rien n'est filtré.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,21 +53,44 @@ pub struct Filters {
     /// Intervalles de dates `[début, fin)` en nanosecondes UTC depuis 1970 ;
     /// tous doivent être respectés.
     pub modified: Vec<(i64, i64)>,
+    /// Intervalles de tailles `[min, max]` en octets, bornes comprises ; tous
+    /// doivent être respectés (jalon 18).
+    pub sizes: Vec<(u64, u64)>,
+    /// Intervalles exclus (`-taille:`) : aucun ne doit l'être.
+    pub not_sizes: Vec<(u64, u64)>,
+    /// Textes (minuscules sans accents) dont chacun doit se trouver dans le
+    /// nom d'un dossier parent (`dans:`).
+    pub within: Vec<String>,
+    /// Textes exclus (`-dans:`) : aucun dossier parent ne doit les contenir.
+    pub not_within: Vec<String>,
 }
 
 impl Filters {
     pub fn is_empty(&self) -> bool {
-        self.types.is_empty() && self.not_types.is_empty() && self.modified.is_empty()
+        self.types.is_empty()
+            && self.not_types.is_empty()
+            && self.modified.is_empty()
+            && self.sizes.is_empty()
+            && self.not_sizes.is_empty()
+            && self.within.is_empty()
+            && self.not_within.is_empty()
+    }
+
+    /// Les dossiers sont-ils écartés d'office ? Un dossier n'a ni extension
+    /// ni taille (le catalogue lui donne 0) : `type:` et `taille:` ne
+    /// gardent que des fichiers.
+    pub fn files_only(&self) -> bool {
+        !self.types.is_empty() || !self.sizes.is_empty() || !self.not_sizes.is_empty()
     }
 
     /// Le document répond-il à tous les filtres ?
     pub fn matches(&self, doc: &DocMeta) -> bool {
-        self.matches_file(&doc.path, doc.stamp.modified_ns)
+        self.matches_file(&doc.path, &doc.stamp)
     }
 
-    /// Un fichier (chemin et date) répond-il à tous les filtres ? Jalon 17 :
-    /// aussi pour les fichiers hors de l'index (recherche par nom).
-    pub fn matches_file(&self, path: &std::path::Path, modified_ns: u64) -> bool {
+    /// Un fichier (chemin, taille et date) répond-il à tous les filtres ?
+    /// Jalon 17 : aussi pour les fichiers hors de l'index (recherche par nom).
+    pub fn matches_file(&self, path: &Path, stamp: &FileStamp) -> bool {
         if !self.types.is_empty() || !self.not_types.is_empty() {
             let ext = path
                 .extension()
@@ -65,10 +103,53 @@ impl Filters {
                 return false;
             }
         }
-        let modified = i64::try_from(modified_ns).unwrap_or(i64::MAX);
-        self.modified
+        let modified = i64::try_from(stamp.modified_ns).unwrap_or(i64::MAX);
+        if !self
+            .modified
             .iter()
             .all(|&(lo, hi)| lo <= modified && modified < hi)
+        {
+            return false;
+        }
+        let size = stamp.size;
+        if !self.sizes.iter().all(|&(lo, hi)| lo <= size && size <= hi)
+            || self.not_sizes.iter().any(|&(lo, hi)| lo <= size && size <= hi)
+        {
+            return false;
+        }
+        if self.within.is_empty() && self.not_within.is_empty() {
+            return true;
+        }
+        self.matches_folders(path)
+    }
+
+    /// `dans:` et `-dans:` : les noms des dossiers parents de `path` (sans
+    /// le lecteur, sans le nom du fichier), en minuscules sans accents. Un nom
+    /// ASCII (le cas courant) n'alloue rien.
+    fn matches_folders(&self, path: &Path) -> bool {
+        let mut found = vec![false; self.within.len()];
+        let mut lower = String::new();
+        let mut folded;
+        let parents = path.parent().map(Path::components).into_iter().flatten();
+        for component in parents {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            lowercase_into(&name.to_string_lossy(), &mut lower);
+            let key: &str = if lower.is_ascii() {
+                &lower
+            } else {
+                folded = fold_accents(&lower);
+                &folded
+            };
+            if self.not_within.iter().any(|n| key.contains(n.as_str())) {
+                return false;
+            }
+            for (seen, needle) in found.iter_mut().zip(&self.within) {
+                *seen |= key.contains(needle.as_str());
+            }
+        }
+        found.iter().all(|&seen| seen)
     }
 }
 
@@ -123,10 +204,20 @@ pub fn split_at(input: &str, now: i64) -> Result<(String, Filters), FilterError>
         }
         Ok(())
     };
+    // `dans:"Web Prog"` : les guillemets qui suivent `dans:` font partie du
+    // filtre (sa valeur), pas d'une phrase.
+    let mut in_value_quotes = false;
     for c in input.chars() {
-        if in_quotes {
+        if in_value_quotes {
+            in_value_quotes = c != '"';
+            if in_value_quotes {
+                word.push(c);
+            }
+        } else if in_quotes {
             rest.push(c);
             in_quotes = c != '"';
+        } else if c == '"' && quoted_value_key(&word) {
+            in_value_quotes = true;
         } else if c == '"' {
             flush(&mut word, &mut rest, &mut filters)?;
             rest.push(c);
@@ -209,6 +300,13 @@ fn tidy(rest: &str) -> String {
     lexemes.join(" ")
 }
 
+/// `word` est-il une clé de `dans:` sans valeur encore (`dans:`, `-in:`) ?
+fn quoted_value_key(word: &str) -> bool {
+    let key = word.strip_prefix('-').unwrap_or(word);
+    key.strip_suffix(':')
+        .is_some_and(|k| matches!(k.to_lowercase().as_str(), "dans" | "in"))
+}
+
 /// Si `word` est un filtre, l'ajoute et renvoie vrai.
 fn apply(word: &str, filters: &mut Filters, now: i64) -> Result<bool, FilterError> {
     let (negated, body) = match word.strip_prefix('-') {
@@ -238,6 +336,34 @@ fn apply(word: &str, filters: &mut Filters, now: i64) -> Result<bool, FilterErro
                 return Err(FilterError("-modifié: n'existe pas : utiliser < ou >".into()));
             }
             filters.modified.push(date_range(value, now)?);
+            Ok(true)
+        }
+        "taille" | "size" => {
+            let range = size_range(value)?;
+            if negated {
+                filters.not_sizes.push(range);
+            } else {
+                filters.sizes.push(range);
+            }
+            Ok(true)
+        }
+        "dans" | "in" => {
+            let needle = fold_accents(&lowercase(value.trim()));
+            if needle.is_empty() {
+                return Err(FilterError(
+                    "dans: attend un nom de dossier (dans:Maths, dans:\"Web Prog\")".into(),
+                ));
+            }
+            if needle.contains(['\\', '/']) {
+                return Err(FilterError(format!(
+                    "dans:{value} : un seul nom de dossier, sans \\ ni / (dans:Maths dans:TD)"
+                )));
+            }
+            if negated {
+                filters.not_within.push(needle);
+            } else {
+                filters.within.push(needle);
+            }
             Ok(true)
         }
         // `http://…`, `C:\…`, `std::vec` : pas des filtres, des mots.
@@ -297,6 +423,104 @@ fn date_range(value: &str, now: i64) -> Result<(i64, i64), FilterError> {
         "<=" => (i64::MIN, end),
         _ => (start, end),
     })
+}
+
+/// L'intervalle `[min, max]` (octets, bornes comprises) d'un `taille:`.
+///
+/// - `>10mo`, `>=10mo`, `<10mo`, `<=10mo` : par rapport à 10 Mo exactement ;
+/// - `2mo..20mo` : de 2 à 20 Mo, bornes comprises (`..20mo`, `2mo..` aussi) ;
+/// - `10mo` seul : « à peu près », à la précision tapée, comme l'explorateur
+///   arrondit ce qu'il affiche : `10mo` va de 9,5 à 10,5 Mo (exclu), `1,5mo`
+///   de 1,45 à 1,55 Mo, `500` de 499,5 à 500,5 octets (donc 500 tout rond).
+fn size_range(value: &str) -> Result<(u64, u64), FilterError> {
+    let bad = || {
+        FilterError(format!(
+            "taille « {value} » non comprise (exemples : >10mo, <500ko, 2mo..20mo, 1,5go)"
+        ))
+    };
+    if let Some((a, b)) = value.split_once("..") {
+        let lo = if a.is_empty() { Some(0.0) } else { size_bytes(a) };
+        let hi = if b.is_empty() {
+            Some(f64::INFINITY)
+        } else {
+            size_bytes(b)
+        };
+        let (lo, hi) = (lo.ok_or_else(bad)?, hi.ok_or_else(bad)?);
+        if a.is_empty() && b.is_empty() || lo > hi {
+            return Err(bad());
+        }
+        return Ok((ceil_bytes(lo), floor_bytes(hi)));
+    }
+    let (op, text) = [">=", "<=", ">", "<"]
+        .iter()
+        .find_map(|op| value.strip_prefix(op).map(|t| (*op, t)))
+        .unwrap_or(("", value));
+    let (number, decimals, unit) = size_parts(text).ok_or_else(bad)?;
+    let bytes = number * unit;
+    Ok(match op {
+        // Entre deux octets entiers : `>10.5` commence à 11, `<=10.5` finit à 10.
+        ">" => (floor_bytes(bytes).saturating_add(1), u64::MAX),
+        ">=" => (ceil_bytes(bytes), u64::MAX),
+        "<" => {
+            let below = ceil_bytes(bytes);
+            if below == 0 {
+                return Err(bad());
+            }
+            (0, below - 1)
+        }
+        "<=" => (0, floor_bytes(bytes)),
+        _ => {
+            // La moitié du dernier chiffre tapé, de part et d'autre.
+            let half = 0.5 * 10f64.powi(-decimals) * unit;
+            let hi = ceil_bytes(bytes + half);
+            (ceil_bytes((bytes - half).max(0.0)), hi.saturating_sub(1))
+        }
+    })
+}
+
+/// Une taille (`10mo`, `1,5 Go`) en octets.
+fn size_bytes(text: &str) -> Option<f64> {
+    size_parts(text).map(|(number, _, unit)| number * unit)
+}
+
+/// `1,5mo` → (1,5 ; 1 décimale ; 1 048 576).
+fn size_parts(text: &str) -> Option<(f64, i32, f64)> {
+    let text = text.trim().to_lowercase();
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.'))
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let digits = digits.replace(',', ".");
+    let decimals = digits.split_once('.').map_or(0, |(_, d)| d.len());
+    if digits.is_empty() || digits.starts_with('.') || digits.matches('.').count() > 1 {
+        return None;
+    }
+    let number: f64 = digits.parse().ok()?;
+    // `ko`, `kb`, `kio`, `kib`, `k` ; `o`, `b` ou rien : des octets.
+    let prefix = unit.trim();
+    let prefix = prefix.strip_suffix(['o', 'b']).unwrap_or(prefix);
+    let prefix = prefix.strip_suffix('i').unwrap_or(prefix);
+    let power = match prefix {
+        "" => 0,
+        "k" => 1,
+        "m" => 2,
+        "g" => 3,
+        "t" => 4,
+        _ => return None,
+    };
+    let decimals = i32::try_from(decimals).ok()?;
+    number
+        .is_finite()
+        .then_some((number, decimals, 1024f64.powi(power)))
+}
+
+fn ceil_bytes(bytes: f64) -> u64 {
+    // `as` sature : une taille démesurée donne u64::MAX.
+    bytes.ceil() as u64
+}
+
+fn floor_bytes(bytes: f64) -> u64 {
+    bytes.floor() as u64
 }
 
 /// `2025`, `2025-09`, `2025-09-15` → `[début, fin)` en heure locale.
@@ -486,6 +710,153 @@ mod tests {
         let (_, not) = split_at("-type:md", now).unwrap();
         assert!(not.matches(&doc("a.txt", 0)) && !not.matches(&doc("a.md", 0)));
         assert!(Filters::default().matches(&doc("a", 0)));
+    }
+
+    const KO: u64 = 1024;
+    const MO: u64 = 1024 * 1024;
+
+    fn sized(path: &str, size: u64) -> DocMeta {
+        let mut d = doc(path, 0);
+        d.stamp.size = size;
+        d
+    }
+
+    #[test]
+    fn tailles_unites_et_bornes() {
+        let range = |v: &str| split(&format!("taille:{v}")).unwrap().1.sizes[0];
+        assert_eq!(range(">10mo"), (10 * MO + 1, u64::MAX));
+        assert_eq!(range(">=10mo"), (10 * MO, u64::MAX));
+        assert_eq!(range("<500ko"), (0, 500 * KO - 1));
+        assert_eq!(range("<=500ko"), (0, 500 * KO));
+        assert_eq!(range("2mo..20mo"), (2 * MO, 20 * MO), "bornes comprises");
+        assert_eq!(range("..1ko"), (0, KO));
+        assert_eq!(range("1go.."), (1024 * MO, u64::MAX));
+        // Unités : français, anglais, binaire, sans casse ; octets sans unité.
+        for same in [
+            "1mo", "1MO", "1Mb", "1mib", "1m", "1024ko", "1048576", "1048576o", "1048576B",
+        ] {
+            assert_eq!(range(&format!(">={same}")).0, MO, "{same}");
+        }
+        assert_eq!(range(">=1to").0, 1024 * 1024 * MO);
+        // Virgule ou point décimal.
+        assert_eq!(range(">=1,5mo"), range(">=1.5mo"));
+        assert_eq!(range(">=1,5mo").0, 3 * MO / 2);
+        // Entre deux octets entiers.
+        assert_eq!(range(">10.5").0, 11);
+        assert_eq!(range("<=10.5").1, 10);
+        // Démesuré : saturé, pas de panique.
+        assert_eq!(range(">=99999999to").0, u64::MAX);
+        for bad in [
+            "",
+            "mo",
+            "10xo",
+            "-5",
+            "1,2,3mo",
+            ",5mo",
+            "<0",
+            "20mo..2mo",
+            "..",
+            "1mo..x",
+        ] {
+            assert!(split(&format!("taille:{bad}")).is_err(), "{bad}");
+        }
+        assert_eq!(split("size:>1kb").unwrap().1, split("taille:>1ko").unwrap().1);
+    }
+
+    #[test]
+    fn taille_seule_a_peu_pres() {
+        let range = |v: &str| split(&format!("taille:{v}")).unwrap().1.sizes[0];
+        // `10mo` : de 9,5 Mo à 10,5 Mo (exclu).
+        assert_eq!(range("10mo"), (19 * MO / 2, 21 * MO / 2 - 1));
+        // Une décimale : une précision dix fois plus fine.
+        let (lo, hi) = range("1,5mo");
+        assert_eq!((lo, hi + 1), (1_520_436, 1_625_293));
+        // Des octets : exactement.
+        assert_eq!(range("500"), (500, 500));
+        assert_eq!(range("0"), (0, 0));
+        let (_, f) = split("taille:10mo").unwrap();
+        assert!(f.matches(&sized("a.pdf", 10 * MO + 400 * KO)));
+        assert!(!f.matches(&sized("a.pdf", 10 * MO + 600 * KO)));
+        assert!(f.matches(&sized("a.pdf", 19 * MO / 2)));
+        assert!(!f.matches(&sized("a.pdf", 19 * MO / 2 - 1)));
+    }
+
+    #[test]
+    fn taille_correspondance_et_negation() {
+        let (rest, f) = split("fourier taille:>1mo -taille:>10mo").unwrap();
+        assert_eq!(rest, "fourier");
+        assert!(f.matches(&sized("a.pdf", 2 * MO)));
+        assert!(!f.matches(&sized("a.pdf", MO)), "1 Mo pile n'est pas > 1 Mo");
+        assert!(!f.matches(&sized("a.pdf", 11 * MO)), "exclu par -taille:");
+        let (_, not) = split("NOT taille:<1ko").unwrap();
+        assert_eq!(not.not_sizes, [(0, KO - 1)]);
+        assert!(!not.matches(&sized("a", 10)) && not.matches(&sized("a", KO)));
+        assert!(f.files_only() && not.files_only());
+        assert!(!split("modifié:2025 -type:md").unwrap().1.files_only());
+    }
+
+    #[test]
+    fn dans_un_dossier() {
+        let (rest, f) = split("fourier dans:maths").unwrap();
+        assert_eq!(rest, "fourier");
+        assert_eq!(f.within, ["maths"]);
+        assert!(f.matches(&doc(r"C:\Cours\Maths\td.pdf", 0)));
+        assert!(
+            f.matches(&doc(r"C:\Cours\MATHS2\Chap 1\td.pdf", 0)),
+            "contient, sous-dossier"
+        );
+        assert!(
+            !f.matches(&doc(r"C:\Cours\Physique\maths.pdf", 0)),
+            "pas le nom du fichier"
+        );
+        // Sans accents, des deux côtés.
+        let (_, f) = split("dans:Équations").unwrap();
+        assert!(f.matches(&doc(r"C:\Cours\equations diff\a.md", 0)));
+        let (_, f) = split("dans:equations").unwrap();
+        assert!(f.matches(&doc(r"C:\Cours\Équations\a.md", 0)));
+        // Plusieurs : tous requis, dans des dossiers différents ou le même.
+        let (_, f) = split("dans:cours dans:td").unwrap();
+        assert!(f.matches(&doc(r"C:\Cours\Maths\TD3\a.pdf", 0)));
+        assert!(!f.matches(&doc(r"C:\Cours\Maths\a.pdf", 0)));
+        // Exclusion.
+        let (_, f) = split("dans:cours -dans:archive").unwrap();
+        assert!(f.matches(&doc(r"C:\Cours\Maths\a.pdf", 0)));
+        assert!(!f.matches(&doc(r"C:\Cours\Archives 2023\a.pdf", 0)));
+        assert_eq!(split("NOT dans:x").unwrap().1.not_within, ["x"]);
+        assert_eq!(split("in:x").unwrap().1, split("DANS:x").unwrap().1);
+        // Le lecteur n'est pas un dossier.
+        assert!(!split("dans:c").unwrap().1.matches(&doc(r"C:\a.txt", 0)));
+        for bad in [
+            "dans:",
+            "dans:\"\"",
+            "-dans:",
+            "dans:a\\b",
+            "dans:a/b",
+            "dans:\"  \"",
+        ] {
+            assert!(split(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dans_entre_guillemets() {
+        let (rest, f) = split("cours dans:\"Web Prog\" \"type:x\" b").unwrap();
+        assert_eq!(rest, "cours \"type:x\" b", "la phrase reste une phrase");
+        assert_eq!(f.within, ["web prog"]);
+        assert!(f.matches(&doc(r"D:\Études\Web Programming\tp.html", 0)));
+        let (rest, f) = split("NOT dans:\"Web Prog\" x").unwrap();
+        assert_eq!(
+            (rest.as_str(), f.not_within.as_slice()),
+            ("x", &["web prog".to_string()][..])
+        );
+        let (_, f) = split("-dans:\"a b\"").unwrap();
+        assert_eq!(f.not_within, ["a b"]);
+        // Guillemet non fermé : jusqu'au bout.
+        assert_eq!(split("x dans:\"Web Prog").unwrap().1.within, ["web prog"]);
+        // Un « dans: » à l'intérieur d'une phrase reste du texte.
+        let (rest, f) = split("\"dans:a b\"").unwrap();
+        assert!(f.is_empty());
+        assert_eq!(rest, "\"dans:a b\"");
     }
 
     #[test]

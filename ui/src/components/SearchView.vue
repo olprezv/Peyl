@@ -236,6 +236,10 @@ defineExpose({ focus, setQuery });
           <dd>seulement ces formats ; <code>-type:md</code> pour les exclure</dd>
           <dt><code>modifié:2025-09</code>, <code>modifié:7j</code></dt>
           <dd>modifiés ce mois-là, ou ces sept derniers jours ; aussi <code>&gt;2025</code>, <code>2025-01..2025-06</code></dd>
+          <dt><code>taille:&gt;10mo</code>, <code>taille:2mo..20mo</code></dt>
+          <dd>plus de 10 Mo, ou entre 2 et 20 Mo ; <code>taille:1,5mo</code> : à peu près</dd>
+          <dt><code>dans:Maths</code>, <code>dans:"Web Prog"</code></dt>
+          <dd>dans un dossier dont le nom contient ce texte ; <code>-dans:Archives</code> pour l'exclure</dd>
         </dl>
       </div>
 

@@ -347,3 +347,24 @@ sert aux rendus hors écran.
 Windows ; couper un fichier dans l'Explorateur, coller dans IndexFiles (il ne se recolle
 pas une deuxième fois) ; copier un texte ailleurs entre deux, le Coller d'IndexFiles
 garde ses fichiers.
+
+## 7. Filtres `taille:` et `dans:`
+
+`query/filter.rs`, appliqués au contenu comme aux noms (`names.rs`), tests dans
+`core/tests/filters.rs` :
+
+- `taille:>10mo`, `taille:<500ko`, `taille:2mo..20mo` ; `taille:10mo` seul : à peu près.
+  Un filtre `taille:` (comme `type:`) écarte les dossiers de la recherche par nom.
+- `dans:Maths` : un dossier **du chemin complet** dont le nom contient « maths »
+  (minuscules, sans accents) ; `dans:"Web Prog"`, `-dans:Archives`. Le chemin complet
+  plutôt que relatif à la racine : le filtre marche pareil avec plusieurs dossiers indexés
+  et dans un dossier hors de l'index (`dans:Users` vise donc presque tout).
+
+Aide : `indexfiles search --help` et l'aide de la fenêtre de recherche.
+
+## 8. Pas fait
+
+- **Fenêtre de l'explorateur retenue** (taille et position dans `<données>\fenetre.json`) :
+  pas commencée, reportée.
+- **Installeur** : à reconstruire (`npm run bundle`), ce qui compilera aussi le crochet NSIS
+  (section 2) ; interrompu une fois faute de mémoire.

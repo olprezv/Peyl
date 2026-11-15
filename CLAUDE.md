@@ -133,7 +133,8 @@ cargo clippy --workspace --all-targets
 cargo run -q -p indexfiles-cli -- index <dossier>... [--full] [--ocr [--tesseract EXE]] [--threads N] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- watch <dossier>... [--ocr [--tesseract EXE]] [-v] [--index-dir D]
 cargo run -q -p indexfiles-cli -- search "<requête>" [--scores] [--limit N] [--index-dir D]
-# requête : mots, "phrase", -exclu, OR, mot~, type:pdf, -type:md, modifié:2025-09, modifié:7j
+# requête : mots, "phrase", -exclu, OR, mot~, type:pdf, -type:md, modifié:2025-09, modifié:7j,
+#           taille:>10mo, taille:2mo..20mo, dans:Maths, dans:"Web Prog", -dans:Archives
 cargo run -q -p indexfiles-cli -- stats [--index-dir D]
 ```
 
