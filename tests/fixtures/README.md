@@ -33,6 +33,15 @@ ne pas les ouvrir puis les réenregistrer avec un éditeur qui changerait l'enco
 | `tableau_rolle.png`, `tableau_rolle.jpg` | diapo PowerPoint exportée en image | « Le théorème de Rolle / dérivée nulle sur un intervalle » : accents, modèle français |
 | `scan_rolle.pdf` | Chrome (`--print-to-pdf`) d'une page HTML qui ne contient que le JPEG | page « scannée » : aucun texte, une image `DCTDecode` |
 
+## `ocr_envers/` : pages à l'envers (jalon 19)
+
+| Fichier | Comment il a été produit | Ce qu'il teste |
+|---|---|---|
+| `tableau_rolle_envers.png` | Chrome (`--screenshot`) d'une page HTML qui montre `tableau_rolle.png` tourné de 180° (`transform: rotate(180deg)`) | image à l'envers : détectée par le modèle `osd`, retournée par GDI+, relue |
+| `scan_rolle_envers.pdf` | Chrome (`--print-to-pdf`) d'une page qui ne contient que l'image précédente | page « scannée » à l'envers, image `FlateDecode` en `[/ICCBased]` à 3 composantes : retournée par IndexFiles |
+
+Dans un dossier à part : les tests de `ocr/` comptent ses fichiers.
+
 Les tests OCR lancent le vrai Tesseract ; sans Tesseract ou sans le modèle `fra`, ils
 sont ignorés (avec un message) et la suite reste verte.
 

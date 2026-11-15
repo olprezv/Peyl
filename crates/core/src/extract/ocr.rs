@@ -22,6 +22,26 @@
 //! complète est recopiée en première ligne du fichier et vérifiée à la
 //! lecture : deux clés qui auraient la même empreinte ne se confondent pas.
 //!
+//! Depuis le jalon 19, la première ligne commence par `ocr2|<langues>|`, puis
+//! la clé : `ocr2|fra+eng|C:\cours\scan.pdf|1234|5678|page 3`, ou
+//! `…|part word/media/image1.png` pour une image d'un DOCX ou d'un PPTX. Le
+//! préfixe `ocr2` change avec la façon de lire (le jalon 19 retourne les pages
+//! à l'envers) : les anciennes entrées ne sont plus jamais lues, et la purge
+//! les supprime. Avant, les langues étaient ajoutées **à la fin** de la clé, et
+//! la purge ne savait pas relire ces clés : elle n'a jamais rien supprimé
+//! (son test écrivait la clé sans les langues).
+//!
+//! # Images à l'envers (jalon 19)
+//!
+//! Une image tournée de 90° est bien lue par Tesseract, une image à l'envers
+//! donne du charabia (essayé au jalon 4 ; `--psm 1` n'y change rien). Chaque
+//! lecture écrit aussi la confiance de Tesseract, mot par mot (`tsv`, dans le
+//! même passage). Si sa moyenne est sous [`LOW_CONFIDENCE`], on demande
+//! l'orientation au modèle `osd` (`--psm 0`). S'il répond 180°, l'image est
+//! retournée et relue, et on garde la lecture **la plus confiante** : jamais
+//! pire qu'avant. Mesuré sur `tableau_rolle.png` : confiance 91,8 à l'endroit,
+//! 32,5 à l'envers.
+//!
 //! # Fichiers temporaires
 //!
 //! L'image est recopiée sous un nom ASCII dans un dossier temporaire avant
@@ -41,6 +61,13 @@ use crate::index::FileStamp;
 
 /// Délai maximal pour une image : au-delà, Tesseract est arrêté.
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// En dessous de cette confiance moyenne (0 à 100), on vérifie que l'image
+/// n'est pas à l'envers.
+pub const LOW_CONFIDENCE: f64 = 60.0;
+
+/// Le début de la première ligne d'une entrée du cache (voir l'en-tête).
+const KEY_PREFIX: &str = "ocr2";
 
 /// Emplacements habituels, essayés après `INDEXFILES_TESSERACT` et le `PATH`.
 const COMMON_LOCATIONS: &[&str] = &[
@@ -95,6 +122,8 @@ pub struct OcrStats {
     pub unsupported_pages: usize,
     /// Échecs de Tesseract (plantage, délai dépassé).
     pub failures: usize,
+    /// Images ou pages lues après avoir été retournées (jalon 19).
+    pub rotated: usize,
 }
 
 /// Cherche `tesseract.exe` : chemin explicite, puis `INDEXFILES_TESSERACT`,
@@ -129,6 +158,8 @@ pub struct Ocr {
     exe: PathBuf,
     /// `fra+eng`, ou la partie disponible.
     languages: String,
+    /// Le modèle `osd` (orientation) est installé.
+    osd: bool,
     cache_dir: Option<PathBuf>,
     temp_dir: PathBuf,
     stats: Cell<OcrStats>,
@@ -164,6 +195,7 @@ impl Ocr {
         Ok(Ocr {
             exe,
             languages: languages.join("+"),
+            osd: available.contains(&"osd"),
             cache_dir,
             temp_dir,
             stats: Cell::new(OcrStats::default()),
@@ -181,6 +213,7 @@ impl Ocr {
         Ocr {
             exe: PathBuf::new(),
             languages,
+            osd: false,
             cache_dir: Some(cache_dir),
             temp_dir: PathBuf::new(),
             stats: Cell::new(OcrStats::default()),
@@ -209,7 +242,7 @@ impl Ocr {
     /// Le texte d'une image donnée par ses octets. `extension` (`png`, `jpg`…)
     /// indique son format à Tesseract ; `key` identifie l'image pour le cache.
     pub fn recognize(&self, image: &[u8], extension: &str, key: &CacheKey) -> Result<String, OcrError> {
-        let key = format!("{}|{}", key.0, self.languages);
+        let key = key.line(&self.languages);
         if let Some(text) = self.cache_read(&key) {
             self.update(|s| s.cached += 1);
             return Ok(text);
@@ -228,46 +261,69 @@ impl Ocr {
         result
     }
 
+    /// Lit l'image ; si la lecture est peu sûre et que l'image est à l'envers,
+    /// la retourne et la relit (voir l'en-tête, « Images à l'envers »).
     fn run(&self, image: &[u8], extension: &str) -> Result<String, OcrError> {
         fs::create_dir_all(&self.temp_dir)?;
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let input = self.temp_dir.join(format!("img{n}.{extension}"));
-        let output_base = self.temp_dir.join(format!("out{n}"));
-        let output = output_base.with_extension("txt");
-        let _cleanup = Cleanup(vec![input.clone(), output.clone()]);
+        let flipped = self
+            .temp_dir
+            .join(format!("img{n}r.{}", flipped_extension(extension)));
+        let base = self.temp_dir.join(format!("out{n}"));
+        let base_flipped = self.temp_dir.join(format!("out{n}r"));
+        let _cleanup = Cleanup(
+            [&base, &base_flipped]
+                .iter()
+                .flat_map(|b| [b.with_extension("txt"), b.with_extension("tsv")])
+                .chain([input.clone(), flipped.clone()])
+                .collect(),
+        );
         fs::write(&input, image)?;
-
-        let mut child = low_priority(Command::new(&self.exe))
-            .arg(&input)
-            .arg(&output_base)
-            .args(["-l", &self.languages, "--psm", "3"])
-            .env("OMP_THREAD_LIMIT", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if start.elapsed() > TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(OcrError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        if !status.success() {
-            let code = status
-                .code()
-                .map_or_else(|| "inconnu".to_string(), |c| c.to_string());
-            return Err(OcrError::Failed(format!(
-                "Tesseract a renvoyé le code {code} (image illisible ?)"
-            )));
+        let first = self.read_image(&input, &base)?;
+        if !self.osd || first.words == 0 || first.confidence >= LOW_CONFIDENCE {
+            return Ok(first.text);
         }
-        let bytes = fs::read(&output)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        if self.orientation(&input) != Some(180) || !flip_180(image, extension, &input, &flipped) {
+            return Ok(first.text);
+        }
+        match self.read_image(&flipped, &base_flipped) {
+            Ok(second) if second.confidence > first.confidence => {
+                self.update(|s| s.rotated += 1);
+                Ok(second.text)
+            }
+            _ => Ok(first.text),
+        }
+    }
+
+    /// Une lecture : le texte, et la confiance moyenne de ses mots.
+    fn read_image(&self, input: &Path, base: &Path) -> Result<Reading, OcrError> {
+        let mut command = low_priority(Command::new(&self.exe));
+        command
+            .arg(input)
+            .arg(base)
+            .args(["-l", &self.languages, "--psm", "3", "txt", "tsv"]);
+        run_tesseract(command)?;
+        let text = String::from_utf8_lossy(&fs::read(base.with_extension("txt"))?).into_owned();
+        // Sans `tsv` (Tesseract très ancien), la confiance est inconnue : on
+        // la suppose bonne, comme avant le jalon 19.
+        let (words, confidence) = fs::read(base.with_extension("tsv"))
+            .map(|tsv| mean_confidence(&String::from_utf8_lossy(&tsv)))
+            .unwrap_or((0, 100.0));
+        Ok(Reading {
+            text,
+            words,
+            confidence,
+        })
+    }
+
+    /// L'angle dont il faudrait tourner l'image d'après le modèle `osd`, ou
+    /// `None` (trop peu de texte pour le dire, ou échec).
+    fn orientation(&self, input: &Path) -> Option<u32> {
+        let mut command = low_priority(Command::new(&self.exe));
+        command.arg(input).arg("-").args(["-l", "osd", "--psm", "0"]);
+        let stdout = run_tesseract(command).ok()?;
+        parse_rotate(&String::from_utf8_lossy(&stdout))
     }
 
     fn cache_path(&self, key: &str) -> Option<PathBuf> {
@@ -305,6 +361,161 @@ impl Drop for Ocr {
     }
 }
 
+/// Une lecture de Tesseract.
+struct Reading {
+    text: String,
+    /// Mots reconnus (ceux qui ont une confiance).
+    words: usize,
+    /// Leur confiance moyenne, de 0 à 100.
+    confidence: f64,
+}
+
+/// Lance Tesseract (priorité basse, un thread, délai maximal) et rend sa
+/// sortie standard.
+fn run_tesseract(mut command: Command) -> Result<Vec<u8>, OcrError> {
+    use std::io::Read;
+    let mut child = command
+        .env("OMP_THREAD_LIMIT", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // La sortie standard est lue par un thread à part : un tube plein
+    // bloquerait Tesseract, et la boucle ci-dessous attendrait le délai.
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(s) = stdout.as_mut() {
+            let _ = s.take(1 << 20).read_to_end(&mut out);
+        }
+        out
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(OcrError::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = reader.join().unwrap_or_default();
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or_else(|| "inconnu".to_string(), |c| c.to_string());
+        return Err(OcrError::Failed(format!(
+            "Tesseract a renvoyé le code {code} (image illisible ?)"
+        )));
+    }
+    Ok(out)
+}
+
+/// Le nombre de mots et leur confiance moyenne, d'après la sortie `tsv` de
+/// Tesseract (`level … conf text` : 12 colonnes, -1 pour ce qui n'est pas un
+/// mot).
+fn mean_confidence(tsv: &str) -> (usize, f64) {
+    let (mut words, mut total) = (0usize, 0.0f64);
+    for line in tsv.lines().skip(1) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 12 || cols[11].trim().is_empty() {
+            continue;
+        }
+        if let Ok(conf) = cols[10].trim().parse::<f64>()
+            && (0.0..=100.0).contains(&conf)
+        {
+            words += 1;
+            total += conf;
+        }
+    }
+    (words, if words == 0 { 0.0 } else { total / words as f64 })
+}
+
+/// `Rotate: 180` dans la sortie de `--psm 0`.
+fn parse_rotate(osd: &str) -> Option<u32> {
+    osd.lines()
+        .find_map(|l| l.trim().strip_prefix("Rotate:"))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// L'extension de l'image retournée : les images PNM (pages de PDF décodées
+/// par IndexFiles) restent en PNM, les autres sont réécrites en PNG.
+fn flipped_extension(extension: &str) -> &'static str {
+    if extension == "pnm" { "pnm" } else { "png" }
+}
+
+/// Retourne l'image de 180° dans `output`. Les PNM sont retournés ici, sans
+/// bibliothèque ; les autres formats par GDI+ (Windows). `false` si le format
+/// n'est pas pris en charge (JPEG 2000, WebP…).
+fn flip_180(image: &[u8], extension: &str, input: &Path, output: &Path) -> bool {
+    match extension {
+        "pnm" => flip_pnm(image).is_some_and(|out| fs::write(output, out).is_ok()),
+        #[cfg(windows)]
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "gif" => {
+            crate::watch::win32::rotate_image_180(input, output)
+        }
+        _ => {
+            let _ = (input, output);
+            false
+        }
+    }
+}
+
+/// Un PNM binaire (`P4` noir et blanc, `P5` gris, `P6` couleur) retourné de
+/// 180° : l'ordre des pixels inversé. Un `P4` devient un `P5` (un octet par
+/// pixel), plus simple à retourner qu'un bit par pixel.
+pub fn flip_pnm(pnm: &[u8]) -> Option<Vec<u8>> {
+    // En-tête : 3 champs (P4) ou 4 (P5, P6), séparés par des blancs.
+    let fields = if pnm.starts_with(b"P4") { 3 } else { 4 };
+    let mut values: Vec<usize> = Vec::new();
+    let mut pos = 2;
+    let magic = pnm.get(..2)?;
+    while values.len() < fields - 1 {
+        while pnm.get(pos)?.is_ascii_whitespace() {
+            pos += 1;
+        }
+        let start = pos;
+        while pnm.get(pos)?.is_ascii_digit() {
+            pos += 1;
+        }
+        values.push(std::str::from_utf8(&pnm[start..pos]).ok()?.parse().ok()?);
+    }
+    pos += 1; // un seul blanc avant les pixels
+    let (w, h) = (values[0], values[1]);
+    let pixels = pnm.get(pos..)?;
+    match magic {
+        b"P5" | b"P6" => {
+            let size = if magic == b"P6" { 3 } else { 1 };
+            let len = w.checked_mul(h)?.checked_mul(size)?;
+            let pixels = pixels.get(..len)?;
+            let mut out = pnm[..pos].to_vec();
+            out.reserve(len);
+            for px in pixels.chunks_exact(size).rev() {
+                out.extend_from_slice(px);
+            }
+            Some(out)
+        }
+        b"P4" => {
+            let row = w.div_ceil(8);
+            let pixels = pixels.get(..row.checked_mul(h)?)?;
+            let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();
+            out.reserve(w.checked_mul(h)?);
+            for y in (0..h).rev() {
+                for x in (0..w).rev() {
+                    let bit = pixels[y * row + x / 8] >> (7 - x % 8) & 1;
+                    // PBM : 1 = noir.
+                    out.push(if bit == 1 { 0 } else { 255 });
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 /// Supprime les fichiers temporaires d'un appel, même en cas d'erreur.
 struct Cleanup(Vec<PathBuf>);
 
@@ -322,18 +533,42 @@ pub struct CacheKey(String);
 
 impl CacheKey {
     pub fn new(path: &Path, stamp: FileStamp, page: Option<u32>) -> Self {
+        let page = page.map_or(String::new(), |p| format!("|page {p}"));
+        CacheKey(format!("{}{page}", Self::file(path, stamp)))
+    }
+
+    /// Une image à l'intérieur d'un document (jalon 19) : `part` est son nom
+    /// dans l'archive (`word/media/image1.png`).
+    pub fn part(path: &Path, stamp: FileStamp, part: &str) -> Self {
+        let part = part.replace(['|', '\n', '\r'], "_");
+        CacheKey(format!("{}|part {part}", Self::file(path, stamp)))
+    }
+
+    fn file(path: &Path, stamp: FileStamp) -> String {
         // Pas de saut de ligne dans la clé : elle occupe la 1re ligne du fichier.
         let path = path.to_string_lossy().replace(['\n', '\r'], " ");
-        let page = page.map_or(String::new(), |p| format!("|page {p}"));
-        CacheKey(format!("{path}|{}|{}{page}", stamp.size, stamp.modified_ns))
+        format!("{path}|{}|{}", stamp.size, stamp.modified_ns)
     }
-}
 
-impl CacheKey {
-    /// Le fichier et son état, relus depuis une clé (`chemin|taille|date`,
-    /// suivi éventuellement de `|page N`). Le chemin peut contenir des `|` :
-    /// on découpe donc par la droite.
-    fn parse(key: &str) -> Option<(PathBuf, FileStamp)> {
+    /// La première ligne de l'entrée du cache : préfixe, langues, clé.
+    fn line(&self, languages: &str) -> String {
+        format!("{KEY_PREFIX}|{languages}|{}", self.0)
+    }
+
+    /// Le fichier et son état, relus depuis la première ligne d'une entrée du
+    /// cache, et vrai si l'entrée est du format courant (`ocr2|…`). Une ligne
+    /// plus ancienne (`chemin|taille|date[|page N]|langues`) est encore
+    /// comprise, pour que la purge la retrouve. On découpe par la droite.
+    fn parse(line: &str) -> Option<(PathBuf, FileStamp, bool)> {
+        let (key, current) = match line.strip_prefix(KEY_PREFIX).and_then(|r| r.strip_prefix('|')) {
+            Some(rest) => (rest.split_once('|')?.1, true),
+            // Ancien format : les langues à la fin.
+            None => (line.rsplit_once('|')?.0, false),
+        };
+        let key = match key.rsplit_once("|part ") {
+            Some((rest, _)) => rest,
+            None => key,
+        };
         let key = match key.rsplit_once("|page ") {
             Some((rest, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
             _ => key,
@@ -346,12 +581,14 @@ impl CacheKey {
                 size: size.parse().ok()?,
                 modified_ns: modified.parse().ok()?,
             },
+            current,
         ))
     }
 }
 
 /// Supprime du cache les entrées des fichiers de `root` qui n'existent plus
-/// ou qui ont changé depuis (jalon 5). Renvoie le nombre d'entrées supprimées.
+/// ou qui ont changé depuis (jalon 5), et celles d'un format plus ancien
+/// (jalon 19 : plus jamais lues). Renvoie le nombre d'entrées supprimées.
 ///
 /// Prudence : rien n'est supprimé si `root` est introuvable (disque
 /// débranché), ni pour un fichier qu'on n'arrive pas à interroger pour une
@@ -378,16 +615,17 @@ pub fn purge_cache(cache_dir: &Path, root: &Path) -> usize {
         if std::io::BufReader::new(file).read_line(&mut key).is_err() {
             continue;
         }
-        let Some((source, stamp)) = CacheKey::parse(key.trim_end_matches(['\n', '\r'])) else {
+        let Some((source, stamp, current)) = CacheKey::parse(key.trim_end_matches(['\n', '\r'])) else {
             continue;
         };
         if !source.starts_with(root) {
             continue;
         }
-        let stale = match fs::metadata(&source) {
-            Ok(meta) => FileStamp::from_metadata(&meta) != stamp,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        };
+        let stale = !current
+            || match fs::metadata(&source) {
+                Ok(meta) => FileStamp::from_metadata(&meta) != stamp,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
         if stale && fs::remove_file(&path).is_ok() {
             removed += 1;
         }
@@ -436,9 +674,12 @@ mod tests {
             size: 10,
             modified_ns: 42,
         };
-        let a = CacheKey::new(Path::new("C:\\x\\scan.pdf"), stamp, Some(3)).0;
-        assert_eq!(a, "C:\\x\\scan.pdf|10|42|page 3");
+        let a = CacheKey::new(Path::new("C:\\x\\scan.pdf"), stamp, Some(3));
+        assert_eq!(a.0, "C:\\x\\scan.pdf|10|42|page 3");
+        assert_eq!(a.line("fra+eng"), "ocr2|fra+eng|C:\\x\\scan.pdf|10|42|page 3");
         assert!(!CacheKey::new(Path::new("a\nb"), stamp, None).0.contains('\n'));
+        let p = CacheKey::part(Path::new("C:\\x\\cours.docx"), stamp, "word/media/a|b.png");
+        assert_eq!(p.0, "C:\\x\\cours.docx|10|42|part word/media/a_b.png");
     }
 
     #[test]
@@ -447,16 +688,65 @@ mod tests {
             size: 10,
             modified_ns: 42,
         };
-        for page in [None, Some(3)] {
-            let key = CacheKey::new(Path::new("C:\\x|y\\scan.pdf"), stamp, page).0;
+        let path = Path::new("C:\\x|y\\scan.pdf");
+        for key in [
+            CacheKey::new(path, stamp, None),
+            CacheKey::new(path, stamp, Some(3)),
+            CacheKey::part(path, stamp, "ppt/media/image2.jpeg"),
+        ] {
+            let line = key.line("fra+eng");
             assert_eq!(
-                CacheKey::parse(&key),
-                Some((PathBuf::from("C:\\x|y\\scan.pdf"), stamp)),
-                "{key}"
+                CacheKey::parse(&line),
+                Some((path.to_path_buf(), stamp, true)),
+                "{line}"
             );
         }
+        // Lignes écrites avant le jalon 19 : langues à la fin.
+        assert_eq!(
+            CacheKey::parse("C:\\x\\scan.pdf|10|42|page 3|fra+eng"),
+            Some((PathBuf::from("C:\\x\\scan.pdf"), stamp, false))
+        );
+        assert_eq!(
+            CacheKey::parse("C:\\x\\a.png|10|42|eng"),
+            Some((PathBuf::from("C:\\x\\a.png"), stamp, false))
+        );
         assert_eq!(CacheKey::parse("pas une clé"), None);
         assert_eq!(CacheKey::parse("a|b|c"), None);
+    }
+
+    #[test]
+    fn confiance_et_orientation() {
+        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+                   1\t1\t0\t0\t0\t0\t0\t0\t100\t100\t-1\t\n\
+                   5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t90\tLe\n\
+                   5\t1\t1\t1\t1\t2\t0\t0\t10\t10\t70\tthéorème\n\
+                   5\t1\t1\t1\t1\t3\t0\t0\t10\t10\t95\t \n";
+        let (words, conf) = mean_confidence(tsv);
+        assert_eq!(words, 2, "lignes de structure et mots vides ignorés");
+        assert!((conf - 80.0).abs() < 1e-9);
+        assert_eq!(mean_confidence("level\n"), (0, 0.0));
+        let osd = "Page number: 0\nOrientation in degrees: 180\nRotate: 180\nOrientation confidence: 1.94\n";
+        assert_eq!(parse_rotate(osd), Some(180));
+        assert_eq!(parse_rotate("Rotate: 0\r\n"), Some(0));
+        assert_eq!(parse_rotate("Too few characters"), None);
+    }
+
+    #[test]
+    fn pnm_retourne() {
+        // Gris 3 × 2 : 1 2 3 / 4 5 6 → 6 5 4 / 3 2 1.
+        let pgm = b"P5\n3 2\n255\n\x01\x02\x03\x04\x05\x06";
+        assert_eq!(flip_pnm(pgm).unwrap(), b"P5\n3 2\n255\n\x06\x05\x04\x03\x02\x01");
+        // Couleur 2 × 1 : les pixels (3 octets) gardent leur ordre interne.
+        let ppm = b"P6\n2 1\n255\nabcdef";
+        assert_eq!(flip_pnm(ppm).unwrap(), b"P6\n2 1\n255\ndefabc");
+        // Noir et blanc 3 × 1 (bits 1 0 0, ligne complétée à un octet) :
+        // devient un gris 0 255 255 retourné → 255 255 0.
+        let pbm = b"P4\n3 1\n\x80";
+        assert_eq!(flip_pnm(pbm).unwrap(), b"P5\n3 1\n255\n\xff\xff\x00");
+        // Tronqué ou inconnu : rien.
+        assert_eq!(flip_pnm(b"P5\n3 2\n255\n\x01"), None);
+        assert_eq!(flip_pnm(b"P3\n1 1\n255\n0 0 0"), None);
+        assert_eq!(flip_pnm(b""), None);
     }
 
     #[test]
@@ -484,10 +774,24 @@ mod tests {
                 CacheKey::new(Path::new("Z:\\ailleurs\\x.png"), FileStamp::default(), None),
             ),
         ];
+        // Écrites comme `cache_write` les écrit : préfixe et langues en tête.
         for (name, key) in &entries {
-            fs::write(cache.join(name), format!("{}\ntexte", key.0)).unwrap();
+            fs::write(cache.join(name), format!("{}\ntexte", key.line("fra+eng"))).unwrap();
         }
-        assert_eq!(purge_cache(&cache, &root), 2);
+        // Une entrée d'avant le jalon 19, d'un fichier inchangé : supprimée
+        // (plus jamais lue) ; la même d'un autre dossier reste.
+        let stamp = stamp_of(&kept);
+        let old = format!(
+            "{}|{}|{}|fra+eng\ntexte",
+            kept.display(),
+            stamp.size,
+            stamp.modified_ns
+        );
+        fs::write(cache.join("5.txt"), old).unwrap();
+        fs::write(cache.join("6.txt"), "Z:\\ailleurs\\x.png|1|2|fra+eng\ntexte").unwrap();
+        assert_eq!(purge_cache(&cache, &root), 3);
+        assert!(!cache.join("5.txt").exists(), "ancien format");
+        assert!(cache.join("6.txt").exists());
         assert!(cache.join("1.txt").exists());
         assert!(!cache.join("2.txt").exists(), "fichier modifié depuis");
         assert!(!cache.join("3.txt").exists(), "fichier supprimé");

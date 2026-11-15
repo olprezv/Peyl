@@ -105,7 +105,7 @@ fn ocr_page(doc: &Document, page: lopdf::ObjectId, number: u32, ctx: &PdfOcr<'_>
             .iter()
             .filter(|i| i.width > 0 && i.height > 0 && i.width.saturating_mul(i.height) <= MAX_IMAGE_PIXELS)
             .max_by_key(|i| i.width * i.height)?;
-        Some(encode_for_ocr(largest))
+        Some(encode_for_ocr(doc, largest))
     }))
     .ok()
     .flatten()?;
@@ -119,7 +119,7 @@ fn ocr_page(doc: &Document, page: lopdf::ObjectId, number: u32, ctx: &PdfOcr<'_>
 
 /// L'image dans un format que Tesseract lit, ou `None` si son encodage n'est
 /// pas pris en charge.
-fn encode_for_ocr(image: &PdfImage<'_>) -> Option<(Vec<u8>, &'static str)> {
+fn encode_for_ocr(doc: &Document, image: &PdfImage<'_>) -> Option<(Vec<u8>, &'static str)> {
     let filters: Vec<&str> = image
         .filters
         .as_deref()
@@ -148,10 +148,10 @@ fn encode_for_ocr(image: &PdfImage<'_>) -> Option<(Vec<u8>, &'static str)> {
         usize::try_from(image.width).ok()?,
         usize::try_from(image.height).ok()?,
     );
-    let (magic, row_bytes, max_value) = match (image.color_space.as_deref(), image.bits_per_component) {
-        (Some("DeviceGray"), Some(8)) => ("P5", w, Some(255)),
-        (Some("DeviceRGB"), Some(8)) => ("P6", w.checked_mul(3)?, Some(255)),
-        (Some("DeviceGray"), Some(1)) => ("P4", w.div_ceil(8), None),
+    let (magic, row_bytes, max_value) = match (components(doc, image)?, image.bits_per_component) {
+        (1, Some(8)) => ("P5", w, Some(255)),
+        (3, Some(8)) => ("P6", w.checked_mul(3)?, Some(255)),
+        (1, Some(1)) => ("P4", w.div_ceil(8), None),
         _ => return None,
     };
     let expected = row_bytes.checked_mul(h)?;
@@ -177,6 +177,28 @@ fn encode_for_ocr(image: &PdfImage<'_>) -> Option<(Vec<u8>, &'static str)> {
     let mut out = header.into_bytes();
     out.extend_from_slice(&pixels);
     Some((out, "pnm"))
+}
+
+/// Le nombre de composantes de couleur de l'image : 1 (gris) ou 3 (RVB).
+///
+/// Jalon 19 : `[/ICCBased <profil>]` (un profil de couleur, ce qu'écrivent
+/// Chrome et beaucoup de logiciels de scan) est lu d'après le `/N` de son
+/// profil ; les espaces étalonnés `CalGray` et `CalRGB` comme leurs équivalents
+/// simples. Pour l'OCR, la nuance de couleur ne compte pas.
+fn components(doc: &Document, image: &PdfImage<'_>) -> Option<i64> {
+    match image.color_space.as_deref()? {
+        "DeviceGray" | "CalGray" => Some(1),
+        "DeviceRGB" | "CalRGB" => Some(3),
+        "ICCBased" => {
+            let space = image.origin_dict.get(b"ColorSpace").ok()?.as_array().ok()?;
+            let profile = match space.get(1)? {
+                lopdf::Object::Reference(id) => doc.get_object(*id).ok()?,
+                other => other,
+            };
+            profile.as_stream().ok()?.dict.get(b"N").ok()?.as_i64().ok()
+        }
+        _ => None,
+    }
 }
 
 /// Décompression zlib bornée : jamais plus que `expected` octets (+1 pour
@@ -238,7 +260,7 @@ mod tests {
 
     fn encode(doc: &Document, page: lopdf::ObjectId) -> Option<(Vec<u8>, &'static str)> {
         let images = doc.get_page_images(page).unwrap();
-        encode_for_ocr(&images[0])
+        encode_for_ocr(doc, &images[0])
     }
 
     #[test]

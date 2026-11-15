@@ -216,8 +216,14 @@ pub fn extract_file(path: &Path, options: &ExtractOptions<'_>) -> Result<Extract
             let ocr = options.ocr.map(|ocr| pdf::PdfOcr { ocr, path, stamp });
             pdf::extract(&bytes, ocr.as_ref())
         }
-        FileKind::Docx => office::extract_docx(&bytes),
-        FileKind::Pptx => office::extract_pptx(&bytes),
+        FileKind::Docx | FileKind::Pptx => {
+            let ocr = options.ocr.map(|ocr| office::OfficeOcr { ocr, path, stamp });
+            if kind == FileKind::Docx {
+                office::extract_docx_with(&bytes, ocr.as_ref())
+            } else {
+                office::extract_pptx_with(&bytes, ocr.as_ref())
+            }
+        }
         FileKind::Image => {
             let ocr = options.ocr.ok_or(ExtractError::Unsupported)?;
             let extension = path

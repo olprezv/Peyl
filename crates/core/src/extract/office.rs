@@ -26,6 +26,28 @@
 //! **notes de l'orateur** sont ajoutées à la même unité, pour qu'une recherche
 //! dans les notes renvoie à la bonne diapo.
 //!
+//! # En-têtes et pieds de page (jalon 19)
+//!
+//! `word/header1.xml`, `word/footer2.xml`… : lus **après** le corps et les
+//! notes, pour que les numéros des paragraphes du corps ne bougent pas. Un
+//! en-tête identique à un autre (première page, pages paires) n'est compté
+//! qu'une fois.
+//!
+//! # Texte des images (jalon 19, avec l'OCR)
+//!
+//! Une capture d'écran collée dans un cours, un tableau photographié dans une
+//! diapo : avec l'OCR activé, chaque image (`<a:blip r:embed>`, ou
+//! `<v:imagedata r:id>` des anciens documents) est lue par Tesseract et son
+//! texte ajouté **à l'unité qui la contient** (son paragraphe, sa diapo). Une
+//! même image n'est lue et comptée qu'une fois par document (un logo répété
+//! sur chaque diapo). Sont ignorés : les dessins EMF/WMF/SVG (Tesseract ne les
+//! lit pas), les images de moins de [`MIN_IMAGE`] octets (icônes, puces),
+//! au-delà de [`MAX_OCR_IMAGES`] images par document, et les images des
+//! en-têtes et des dispositions. Une image que Tesseract ne lit pas, ou absente
+//! du cache quand on relit le document pour un extrait, ne donne aucun texte :
+//! le document, lui, reste lu. La clé du cache est l'image dans l'archive
+//! ([`CacheKey::part`]).
+//!
 //! # Texte en double
 //!
 //! Un objet récent (zone de texte, SmartArt…) est souvent écrit deux fois :
@@ -34,11 +56,68 @@
 //! compterait double (et fausserait BM25).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::path::Path;
 
+use super::ocr::{CacheKey, Ocr};
 use super::xml::{self, Event, local_name};
 use super::zip::{Archive, ZipError};
 use super::{ExtractError, Extracted};
+use crate::index::FileStamp;
 use crate::location::UnitKind;
+
+/// Plus petite image passée à l'OCR (en dessous : icône, puce, trait).
+pub const MIN_IMAGE: usize = 2 * 1024;
+/// Plus grande image passée à l'OCR.
+const MAX_IMAGE: u64 = 32 << 20;
+/// Au plus autant d'images lues par document : chacune coûte une seconde
+/// ou plus.
+pub const MAX_OCR_IMAGES: usize = 30;
+
+/// L'OCR des images d'un DOCX ou d'un PPTX : Tesseract, et l'identité du
+/// fichier pour le cache (comme [`super::pdf::PdfOcr`]).
+pub struct OfficeOcr<'a> {
+    pub ocr: &'a Ocr,
+    pub path: &'a Path,
+    pub stamp: FileStamp,
+}
+
+/// Les images d'une partie (le document Word, une diapo) à lire par l'OCR.
+struct Images<'o, 'r> {
+    ctx: &'o OfficeOcr<'o>,
+    /// Le dossier de la partie, pour résoudre les cibles des relations.
+    dir: &'r str,
+    rels: &'r [(String, String, String)],
+    /// Images déjà lues dans ce document (une fois chacune).
+    seen: &'r mut HashSet<String>,
+}
+
+impl Images<'_, '_> {
+    /// Le texte de l'image de relation `id`, ou rien.
+    fn text(&mut self, parts: &mut Parts<'_>, id: &str) -> Option<String> {
+        let (_, kind, target) = self.rels.iter().find(|(rid, _, _)| rid == id)?;
+        if !kind.ends_with("/image") || self.seen.len() >= MAX_OCR_IMAGES {
+            return None;
+        }
+        let part = resolve(self.dir, target);
+        let extension = part.rsplit_once('.')?.1.to_ascii_lowercase();
+        if !matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "gif"
+        ) || !self.seen.insert(part.clone())
+        {
+            return None;
+        }
+        let bytes = parts.bytes(&part, MAX_IMAGE).ok()??;
+        if bytes.len() < MIN_IMAGE {
+            return None;
+        }
+        let key = CacheKey::part(self.ctx.path, self.ctx.stamp, &part);
+        let text = self.ctx.ocr.recognize(&bytes, &extension, &key).ok()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+}
 
 /// Taille décompressée maximale d'un fichier XML de l'archive.
 const MAX_PART: u64 = 64 << 20;
@@ -137,13 +216,24 @@ impl Builder {
 /// Sont ignorés avec tout leur contenu : `<mc:Fallback>` (texte en double),
 /// et dans PowerPoint `<a:fld>` (numéro de diapo, date : du bruit).
 fn walk_text(xml_text: &str, out: &mut Builder, paragraphs: bool) {
+    walk(xml_text, out, paragraphs, None);
+}
+
+/// Comme [`walk_text`], en lisant aussi le texte des images si `images`
+/// est donné (avec `parts`, d'où elles sont tirées).
+fn walk(
+    xml_text: &str,
+    out: &mut Builder,
+    paragraphs: bool,
+    mut images: Option<(&mut Images<'_, '_>, &mut Parts<'_>)>,
+) {
     let skipped = |local: &str| local == "Fallback" || (!paragraphs && local == "fld");
     let mut in_text = 0usize;
     // Élément ignoré en cours, et profondeur d'imbrication d'éléments du même nom.
     let mut skipping: Option<(String, usize)> = None;
     for event in xml::Reader::new(xml_text) {
         match event {
-            Event::Start { name, empty, .. } => {
+            Event::Start { name, attrs, empty } => {
                 let local = local_name(name);
                 if let Some((skip, depth)) = &mut skipping {
                     if local == skip && !empty {
@@ -162,6 +252,18 @@ fn walk_text(xml_text: &str, out: &mut Builder, paragraphs: bool) {
                     }
                     "tab" => out.text.push('\t'),
                     "br" | "cr" => out.text.push('\n'),
+                    "blip" | "imagedata" => {
+                        let key = if local == "blip" { "r:embed" } else { "r:id" };
+                        if let (Some((images, parts)), Some(id)) = (images.as_mut(), xml::attr(attrs, key))
+                            && let Some(text) = images.text(parts, &id)
+                        {
+                            if !out.text.is_empty() && !out.text.ends_with(['\n', ' ']) {
+                                out.text.push('\n');
+                            }
+                            out.text.push_str(&text);
+                            out.text.push('\n');
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -194,18 +296,80 @@ fn walk_text(xml_text: &str, out: &mut Builder, paragraphs: bool) {
 
 /// DOCX : une unité par paragraphe non vide.
 pub fn extract_docx(bytes: &[u8]) -> Result<Extracted, ExtractError> {
+    extract_docx_with(bytes, None)
+}
+
+/// DOCX, avec le texte des images si `ocr` est donné (voir l'en-tête).
+pub fn extract_docx_with(bytes: &[u8], ocr: Option<&OfficeOcr<'_>>) -> Result<Extracted, ExtractError> {
     let mut parts = Parts::open(bytes)?;
     let document = parts
         .read("word/document.xml")?
         .ok_or_else(|| ExtractError::Office("word/document.xml absent : ce n'est pas un DOCX".into()))?;
     let mut out = Builder::default();
-    walk_text(&document, &mut out, true);
+    match ocr {
+        Some(ctx) => {
+            let rels = parts
+                .read("word/_rels/document.xml.rels")?
+                .map(|r| relations(&r))
+                .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut images = Images {
+                ctx,
+                dir: "word",
+                rels: &rels,
+                seen: &mut seen,
+            };
+            walk(&document, &mut out, true, Some((&mut images, &mut parts)));
+        }
+        None => walk_text(&document, &mut out, true),
+    }
     for extra in ["word/footnotes.xml", "word/endnotes.xml"] {
         if let Some(xml_text) = parts.read(extra)? {
             walk_text(&xml_text, &mut out, true);
         }
     }
+    // Jalon 19 : en-têtes puis pieds de page, chacun une fois.
+    let mut seen_texts: Vec<String> = Vec::new();
+    for name in header_parts(&parts) {
+        let Some(xml_text) = parts.read(&name)? else {
+            continue;
+        };
+        out.break_unit();
+        let mark = (out.text.len(), out.starts.len(), out.current);
+        walk_text(&xml_text, &mut out, true);
+        out.break_unit();
+        let added = out.text[mark.0..].trim().to_string();
+        if added.is_empty() || seen_texts.contains(&added) {
+            out.text.truncate(mark.0);
+            out.starts.truncate(mark.1);
+            out.current = mark.2;
+        } else {
+            seen_texts.push(added);
+        }
+    }
     Ok(out.finish(UnitKind::Paragraph))
+}
+
+/// Les en-têtes puis les pieds de page d'un DOCX, dans l'ordre de leurs
+/// numéros (`header1.xml`, `header2.xml`, …, puis `footer1.xml`…).
+fn header_parts(parts: &Parts<'_>) -> Vec<String> {
+    let mut found: Vec<(u8, u32, String)> = parts
+        .archive
+        .entries()
+        .iter()
+        .filter_map(|e| {
+            let file = e.name.strip_prefix("word/")?.strip_suffix(".xml")?;
+            let (kind, n) = if let Some(n) = file.strip_prefix("header") {
+                (0, n)
+            } else {
+                (1, file.strip_prefix("footer")?)
+            };
+            let n = if n.is_empty() { 0 } else { n.parse().ok()? };
+            Some((kind, n, e.name.clone()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, _, name)| name).collect()
 }
 
 /// Le chemin d'une cible de relation, relatif au dossier de la partie qui la
@@ -279,6 +443,11 @@ pub(super) fn slide_order(parts: &mut Parts<'_>) -> Result<Vec<String>, ExtractE
 
 /// PPTX : une unité par diapositive (notes de l'orateur comprises).
 pub fn extract_pptx(bytes: &[u8]) -> Result<Extracted, ExtractError> {
+    extract_pptx_with(bytes, None)
+}
+
+/// PPTX, avec le texte des images de chaque diapo si `ocr` est donné.
+pub fn extract_pptx_with(bytes: &[u8], ocr: Option<&OfficeOcr<'_>>) -> Result<Extracted, ExtractError> {
     let mut parts = Parts::open(bytes)?;
     let slides = slide_order(&mut parts)?;
     if slides.is_empty() {
@@ -287,19 +456,33 @@ pub fn extract_pptx(bytes: &[u8]) -> Result<Extracted, ExtractError> {
         ));
     }
     let mut out = Builder::default();
+    let mut seen = HashSet::new();
     for slide in &slides {
+        let (dir, file) = slide.rsplit_once('/').unwrap_or(("", slide));
+        let rels = parts
+            .read(&format!("{dir}/_rels/{file}.rels"))?
+            .map(|r| relations(&r))
+            .unwrap_or_default();
         if let Some(xml_text) = parts.read(slide)? {
-            walk_text(&xml_text, &mut out, false);
+            match ocr {
+                Some(ctx) => {
+                    let mut images = Images {
+                        ctx,
+                        dir,
+                        rels: &rels,
+                        seen: &mut seen,
+                    };
+                    walk(&xml_text, &mut out, false, Some((&mut images, &mut parts)));
+                }
+                None => walk_text(&xml_text, &mut out, false),
+            }
         }
         // Les notes : relation de type « notesSlide » de la diapo.
-        let (dir, file) = slide.rsplit_once('/').unwrap_or(("", slide));
-        if let Some(rels) = parts.read(&format!("{dir}/_rels/{file}.rels"))? {
-            for (_, kind, target) in relations(&rels) {
-                if kind.ends_with("/notesSlide")
-                    && let Some(notes) = parts.read(&resolve(dir, &target))?
-                {
-                    walk_text(&notes, &mut out, false);
-                }
+        for (_, kind, target) in &rels {
+            if kind.ends_with("/notesSlide")
+                && let Some(notes) = parts.read(&resolve(dir, target))?
+            {
+                walk_text(&notes, &mut out, false);
             }
         }
         out.force_unit();
@@ -356,6 +539,111 @@ mod tests {
             ("word/footnotes.xml", notes.as_bytes(), false),
         ]);
         assert_eq!(extract_docx(&zip).unwrap().units(), vec!["corps\n", "note\n"]);
+    }
+
+    /// Jalon 19 : le texte des images, avec le vrai Tesseract (ignoré, avec
+    /// un message, s'il n'est pas installé).
+    #[test]
+    fn images_lues_par_l_ocr() {
+        let Some(exe) = super::super::ocr::locate(None) else {
+            eprintln!("Tesseract introuvable : test ignoré");
+            return;
+        };
+        let Ok(ocr) = Ocr::new(exe, None) else { return };
+        let png: &[u8] = include_bytes!("../../../../tests/fixtures/ocr/tableau_rolle.png");
+        let ctx = OfficeOcr {
+            ocr: &ocr,
+            path: Path::new(r"C:\essai\cours.docx"),
+            stamp: FileStamp::default(),
+        };
+        let rels = r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/petit.png"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/dessin.emf"/></Relationships>"#;
+
+        // DOCX : l'image est lue dans son paragraphe ; la petite image et le
+        // dessin EMF sont ignorés ; sans OCR, rien ne change.
+        let document = format!(
+            r#"<w:document {W} xmlns:a="a" xmlns:r="r"><w:body><w:p><w:t>avant</w:t></w:p><w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p><w:p><w:t>après</w:t><a:blip r:embed="rId2"/><a:blip r:embed="rId3"/></w:p></w:body></w:document>"#
+        );
+        let zip = testing::build(&[
+            ("word/document.xml", document.as_bytes(), true),
+            ("word/_rels/document.xml.rels", rels.as_bytes(), true),
+            ("word/media/image1.png", png, false),
+            ("word/media/petit.png", &png[..100], false),
+            ("word/media/dessin.emf", png, false),
+        ]);
+        let with = extract_docx_with(&zip, Some(&ctx)).unwrap();
+        let units = with.units();
+        assert_eq!(units.len(), 3, "{units:?}");
+        assert!(units[1].contains("théorème de Rolle"), "{units:?}");
+        assert_eq!(units[2], "après\n");
+        assert_eq!(ocr.stats().recognized, 1, "petite image et EMF ignorés");
+        assert_eq!(extract_docx(&zip).unwrap().units(), vec!["avant\n", "après\n"]);
+
+        // PPTX : la même image sur deux diapos n'est lue et comptée qu'une fois.
+        let slide = |text: &str| {
+            format!(
+                r#"<p:sld xmlns:a="a" xmlns:r="r"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>"#
+            )
+        };
+        let slide_rels = rels.replace("media/", "../media/");
+        let (s1, s2) = (slide("un"), slide("deux"));
+        let zip = testing::build(&[
+            ("ppt/slides/slide1.xml", s1.as_bytes(), true),
+            ("ppt/slides/slide2.xml", s2.as_bytes(), true),
+            ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes(), true),
+            ("ppt/slides/_rels/slide2.xml.rels", slide_rels.as_bytes(), true),
+            ("ppt/media/image1.png", png, false),
+        ]);
+        let units: Vec<String> = extract_pptx_with(&zip, Some(&ctx))
+            .unwrap()
+            .units()
+            .iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert!(
+            units[0].starts_with("un\n") && units[0].contains("dérivée nulle"),
+            "{units:?}"
+        );
+        assert_eq!(units[1].trim(), "deux");
+    }
+
+    /// Jalon 19 : en-têtes puis pieds de page, après le corps et les notes,
+    /// dans l'ordre de leurs numéros ; un en-tête répété compte une fois.
+    #[test]
+    fn docx_en_tetes_et_pieds_de_page() {
+        let part =
+            |root: &str, text: &str| format!(r#"<w:{root} {W}><w:p><w:t>{text}</w:t></w:p></w:{root}>"#);
+        let document = format!(
+            r#"<w:document {W}><w:body><w:p><w:t>corps</w:t></w:p><w:p><w:t>suite</w:t></w:p></w:body></w:document>"#
+        );
+        let (h1, h2, h10) = (
+            part("hdr", "Thermo L2"),
+            part("hdr", "Thermo L2"),
+            part("hdr", "Annexe"),
+        );
+        let (f1, empty) = (part("ftr", "Université"), part("ftr", " "));
+        let notes =
+            format!(r#"<w:footnotes {W}><w:footnote><w:p><w:t>note</w:t></w:p></w:footnote></w:footnotes>"#);
+        let zip = testing::build(&[
+            ("word/footer1.xml", f1.as_bytes(), true),
+            ("word/header10.xml", h10.as_bytes(), true),
+            ("word/header2.xml", h2.as_bytes(), true),
+            ("word/document.xml", document.as_bytes(), true),
+            ("word/header1.xml", h1.as_bytes(), true),
+            ("word/footer2.xml", empty.as_bytes(), true),
+            ("word/footnotes.xml", notes.as_bytes(), true),
+            ("word/headerX.xml", h10.as_bytes(), true),
+        ]);
+        assert_eq!(
+            extract_docx(&zip).unwrap().units(),
+            vec![
+                "corps\n",
+                "suite\n",
+                "note\n",
+                "Thermo L2\n",
+                "Annexe\n",
+                "Université\n"
+            ]
+        );
     }
 
     fn slide(text: &str) -> String {
