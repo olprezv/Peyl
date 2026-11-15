@@ -285,3 +285,65 @@ jamais sur la vraie Corbeille, sauf la lecture seule ci-dessus.
 
 **À essayer** : Accueil → Corbeille ; restaurer un fichier envoyé à la Corbeille exprès
 (Suppr dans l'explorateur), puis un deuxième dont le nom a été repris entre-temps.
+
+## 6. Le presse-papiers de Windows
+
+Au jalon 11, Copier/Couper/Coller restaient **internes** à IndexFiles : des fichiers
+copiés dans IndexFiles ne se collaient pas dans l'Explorateur de Windows, ni l'inverse.
+Ils passent maintenant aussi par le presse-papiers de Windows.
+
+### 6.1 Les deux formats (`core/src/clipboard.rs`)
+
+Copier des fichiers dans l'Explorateur dépose deux formats :
+
+- **`CF_HDROP`** (n° 15) : un en-tête `DROPFILES` de 20 octets (`pFiles` = 20, point
+  nul, `fNC` = 0, `fWide` = 1), puis les chemins complets en UTF-16, chacun terminé par
+  un zéro, et un zéro de plus pour finir la liste. La forme verbatim (`\?\C:\…`) est
+  retirée à l'écriture : l'Explorateur attend `C:\…`.
+- **`Preferred DropEffect`** (format enregistré par son nom) : un `DWORD`, 1 pour
+  Copier, 2 pour Couper. L'Explorateur écrit 5 (copier | lien) pour Copier : seul le
+  bit « déplacer » **sans** « copier » donne un déplacement. Format absent ou illisible :
+  copier, le plus prudent (rien ne disparaît de la source).
+
+L'encodage et le décodage sont du code sûr, testé sur des octets (en-tête trop court,
+`pFiles` hors limites, liste tronquée, forme ANSI en Windows-1252 : jamais de panique).
+Les appels à Windows (`OpenClipboard`, `EmptyClipboard`, `SetClipboardData`,
+`GetClipboardData`, `GlobalAlloc`…) sont dans `watch/win32.rs` : le presse-papiers ouvert
+est refermé par un `Drop`, même sur erreur ; un bloc mémoire n'est libéré que s'il est
+encore à nous (le système le garde après un `SetClipboardData` réussi) ; un presse-papiers
+tenu par un autre programme est réessayé dix fois en une demi-seconde.
+
+### 6.2 Qui l'emporte au Coller
+
+`GetClipboardSequenceNumber` donne un numéro qui avance à **chaque** écriture, par
+n'importe quel programme, sans ouvrir le presse-papiers.
+
+- **Copier/Couper** dans IndexFiles écrivent les deux presse-papiers (l'interne et celui
+  de Windows) et notent le numéro qui suit l'écriture. Si Windows refuse, le copier reste
+  interne et le dit.
+- **Coller** lit celui de Windows : s'il contient des fichiers et que son numéro a changé
+  depuis le dernier Copier d'IndexFiles, ils ont été copiés ou coupés **ailleurs**, après :
+  ils l'emportent. Sinon, le presse-papiers interne. Un texte copié entre-temps (« Copier
+  le chemin ») n'a pas de fichiers : il n'efface pas le copier interne.
+- **Coller des fichiers coupés** : comme Windows, une seule fois. Le presse-papiers est
+  vidé, mais seulement si son numéro n'a pas bougé (`clear_if`, vérifié une fois ouvert :
+  personne ne peut y écrire entre-temps).
+- Le menu contextuel propose « Coller » aussi quand seuls des fichiers de Windows sont
+  disponibles (`IsClipboardFormatAvailable`, sans ouvrir le presse-papiers).
+
+Le collage passe par les transferts du jalon 11 : **jamais d'écrasement** (`x (2)`),
+déplacement entre volumes sans perte (jalon 11).
+
+### 6.3 Tests
+
+Les tests unitaires de `clipboard.rs` portent sur les octets (aller-retour `DROPFILES`,
+chemins verbatim et UNC, chemin vide sauté, décalage `pFiles`, forme ANSI, blocs abîmés, `DropEffect` 1, 2, 5,
+absent). **Le vrai presse-papiers n'est jamais touché par les tests** :
+`vrai_presse_papiers` est marqué `#[ignore]` et n'a pas été lancé (l'écran et le
+presse-papiers sont ceux de l'auteur). Le faux presse-papiers de `tools/apercu-ui/mock.js`
+sert aux rendus hors écran.
+
+**À essayer** : copier deux fichiers dans IndexFiles, coller dans l'Explorateur de
+Windows ; couper un fichier dans l'Explorateur, coller dans IndexFiles (il ne se recolle
+pas une deuxième fois) ; copier un texte ailleurs entre deux, le Coller d'IndexFiles
+garde ses fichiers.

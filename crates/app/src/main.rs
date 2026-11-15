@@ -765,6 +765,54 @@ fn explorer_cancel_transfer(state: State<'_, AppState>, id: u64) -> bool {
     state.transfers.cancel(id)
 }
 
+// --- Jalon 18 : le presse-papiers de Windows pour les fichiers. `async` :
+// l'ouverture du presse-papiers peut attendre un autre programme.
+
+#[tauri::command(async)]
+fn explorer_clipboard_state() -> explorer::ClipboardView {
+    explorer::clipboard_state()
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_read() -> Result<explorer::ClipboardView, String> {
+    let view = explorer::clipboard_read();
+    trace(format_args!(
+        "explorer_clipboard_read : {}",
+        view.as_ref().map_or_else(Clone::clone, |v| format!(
+            "{} fichier(s), {:?}",
+            v.paths.len(),
+            v.mode
+        ))
+    ));
+    view
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_write(app: AppHandle, paths: Vec<String>, mode: TransferMode) -> Result<u32, String> {
+    // La fenêtre de l'explorateur devient propriétaire du presse-papiers.
+    #[cfg(windows)]
+    let owner = app
+        .get_webview_window(EXPLORER)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &app;
+        None
+    };
+    let seq = explorer::clipboard_write(owner, &paths, mode);
+    trace(format_args!(
+        "explorer_clipboard_write {} fichier(s) ({mode:?}) : {seq:?}",
+        paths.len()
+    ));
+    seq
+}
+
+#[tauri::command(async)]
+fn explorer_clipboard_clear(seq: u32) -> Result<bool, String> {
+    explorer::clipboard_clear(seq)
+}
+
 /// Depuis la fenêtre de recherche : ouvre l'explorateur sur ce fichier (son
 /// dossier, fichier sélectionné), ou sur le dossier indexé.
 #[tauri::command(async)]
@@ -1150,6 +1198,10 @@ fn main() {
             explorer_subdirs,
             explorer_transfer,
             explorer_cancel_transfer,
+            explorer_clipboard_state,
+            explorer_clipboard_read,
+            explorer_clipboard_write,
+            explorer_clipboard_clear,
             open_settings,
             explorer_thumbnails,
             explorer_pdf_page,

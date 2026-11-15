@@ -225,7 +225,21 @@ export const explorer = {
   transfer: (sources: string[], dest: string, mode: TransferMode) =>
     invoke<number>("explorer_transfer", { sources, dest, mode }),
   cancelTransfer: (id: number) => invoke<boolean>("explorer_cancel_transfer", { id }),
+  // Jalon 18 : le presse-papiers de Windows pour les fichiers (CF_HDROP).
+  clipboardState: () => invoke<ClipboardView>("explorer_clipboard_state"),
+  clipboardRead: () => invoke<ClipboardView>("explorer_clipboard_read"),
+  clipboardWrite: (paths: string[], mode: TransferMode) => invoke<number>("explorer_clipboard_write", { paths, mode }),
+  clipboardClear: (seq: number) => invoke<boolean>("explorer_clipboard_clear", { seq }),
 };
+
+/** Le presse-papiers de Windows (jalon 18). `seq` change à chaque écriture,
+ * par n'importe quel programme ; `paths` n'est rempli que par une lecture. */
+export interface ClipboardView {
+  seq: number;
+  hasFiles: boolean;
+  paths: string[];
+  mode: TransferMode;
+}
 
 /** Depuis l'explorateur : ouvrir les réglages (jalon 12). */
 export const openSettings = () => invoke<void>("open_settings");
