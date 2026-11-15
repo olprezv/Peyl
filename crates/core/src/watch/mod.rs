@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use crate::BuildOptions;
 use crate::store::{Index, MergeReport, StoreError};
-use crate::sync::{SyncReport, sync, sync_paths};
+use crate::sync::{SyncReport, sync_all, sync_paths};
 
 /// Au-delà de ce nombre de chemins dans un lot, on reparcourt tout le dossier.
 pub const MAX_PATHS: usize = 256;
@@ -52,11 +52,12 @@ pub enum Change {
     Failed(String),
 }
 
-/// Surveille un dossier et ses sous-dossiers, dans un thread à part.
+/// Surveille un ou plusieurs dossiers (et leurs sous-dossiers), un thread
+/// par dossier, tous dans le même canal.
 pub struct Watcher {
     rx: Receiver<Change>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Watcher {
@@ -64,25 +65,38 @@ impl Watcher {
     /// `ReadDirectoryChangesW` ; ailleurs, en reparcourant le dossier toutes
     /// les 30 secondes.
     pub fn new(root: &Path) -> io::Result<Watcher> {
-        Self::start(root, true)
+        Self::start(std::slice::from_ref(&root.to_path_buf()), true)
+    }
+
+    /// Surveille plusieurs dossiers indexés (jalon 18). Un dossier qui ne peut
+    /// pas être surveillé (introuvable : disque débranché) est laissé de côté ;
+    /// erreur seulement si aucun ne peut l'être.
+    pub fn many(roots: &[PathBuf]) -> io::Result<Watcher> {
+        Self::start(roots, true)
     }
 
     /// Surveille `dir` seul, sans ses sous-dossiers : le dossier affiché par
     /// l'explorateur (jalon 10). Surveiller `C:` en entier signalerait chaque
     /// écriture du système.
     pub fn shallow(dir: &Path) -> io::Result<Watcher> {
-        Self::start(dir, false)
+        Self::start(std::slice::from_ref(&dir.to_path_buf()), false)
     }
 
-    fn start(root: &Path, subtree: bool) -> io::Result<Watcher> {
+    fn start(roots: &[PathBuf], subtree: bool) -> io::Result<Watcher> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread = spawn_watch_thread(root, subtree, tx, stop.clone())?;
-        Ok(Watcher {
-            rx,
-            stop,
-            thread: Some(thread),
-        })
+        let mut threads = Vec::with_capacity(roots.len());
+        let mut last_error = None;
+        for root in roots {
+            match spawn_watch_thread(root, subtree, tx.clone(), stop.clone()) {
+                Ok(thread) => threads.push(thread),
+                Err(e) => last_error = Some(e),
+            }
+        }
+        if threads.is_empty() {
+            return Err(last_error.unwrap_or_else(|| io::Error::other("aucun dossier à surveiller")));
+        }
+        Ok(Watcher { rx, stop, threads })
     }
 
     /// Le prochain changement, ou `None` après `timeout`.
@@ -106,18 +120,19 @@ impl Drop for Watcher {
     /// entre deux attentes au moment de la première annulation).
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let Some(thread) = self.thread.take() else { return };
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !thread.is_finished() && Instant::now() < deadline {
-            #[cfg(windows)]
-            {
-                use std::os::windows::io::AsRawHandle;
-                win32::cancel_blocking_io(thread.as_raw_handle());
+        for thread in std::mem::take(&mut self.threads) {
+            while !thread.is_finished() && Instant::now() < deadline {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    win32::cancel_blocking_io(thread.as_raw_handle());
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if thread.is_finished() {
-            let _ = thread.join();
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -432,13 +447,19 @@ pub fn run(
     stop: &AtomicBool,
     on_event: &mut dyn FnMut(WatchEvent),
 ) -> Result<(), StoreError> {
-    let root = index.root();
+    let roots = index.roots();
     let index_dir = std::path::absolute(index.dir()).unwrap_or_else(|_| index.dir().to_path_buf());
     let ocr_cache = options.ocr.as_ref().map(|_| index.dir().join("ocr-cache"));
-    let watcher = Watcher::new(&root)?;
+    let watcher = Watcher::many(roots)?;
     let mut merger = Merger::default();
+    let purge = |cache: &Path| -> usize {
+        roots
+            .iter()
+            .map(|root| crate::extract::ocr::purge_cache(cache, root))
+            .sum()
+    };
 
-    let report = sync(&index, &root, options)?;
+    let report = sync_all(&index, options)?;
     let mut retries = Retries::default();
     retries.schedule(&report.retry, Instant::now(), watch);
     let changed = report.changed();
@@ -447,15 +468,15 @@ pub fn run(
         merger.start(&index);
     }
     if let Some(cache) = &ocr_cache {
-        on_event(WatchEvent::OcrPurged(crate::extract::ocr::purge_cache(
-            cache, &root,
-        )));
+        on_event(WatchEvent::OcrPurged(purge(cache)));
     }
 
     let relevant = |path: &Path| {
-        path.starts_with(&root)
-            && !path.starts_with(&index_dir)
-            && path.strip_prefix(&root).is_ok_and(|rel| {
+        let Some(root) = roots.iter().find(|r| path.starts_with(r)) else {
+            return false;
+        };
+        !path.starts_with(&index_dir)
+            && path.strip_prefix(root).is_ok_and(|rel| {
                 !rel.components()
                     .any(|c| walk::is_excluded(&c.as_os_str().to_string_lossy(), &options.excludes))
             })
@@ -484,12 +505,12 @@ pub fn run(
             // Une seule passe (une seule validation) pour tout le lot ; au-delà
             // de MAX_PATHS chemins, reparcourir la racine coûte moins cher.
             let rescan = pending.rescan || pending.paths.len() > MAX_PATHS;
-            let scopes = if rescan {
-                vec![root.clone()]
+            let synced = if rescan {
+                sync_all(&index, options)
             } else {
-                pending.paths.clone()
+                sync_paths(&index, &pending.paths, options)
             };
-            let total = match sync_paths(&index, &scopes, options) {
+            let total = match synced {
                 Ok(report) => report,
                 Err(e) => {
                     on_event(WatchEvent::Error(e.to_string()));
@@ -510,7 +531,7 @@ pub fn run(
             if let Some(cache) = &ocr_cache
                 && (rescan || removed)
             {
-                let purged = crate::extract::ocr::purge_cache(cache, &root);
+                let purged = purge(cache);
                 if purged > 0 {
                     on_event(WatchEvent::OcrPurged(purged));
                 }

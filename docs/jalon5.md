@@ -103,6 +103,14 @@ un crash : la réconciliation suivante rattrape tout.
 
 ## 3. Le `MANIFEST` version 2 (`store/manifest.rs`)
 
+> **Jalon 18 : version 3.** Deux changements seulement : à la place de la racine, un
+> `varint` nombre de racines suivi de leurs chemins (les dossiers indexés, dans l'ordre
+> des réglages, jamais l'un dans l'autre) ; et des chemins d'échecs **absolus** (un
+> échec peut appartenir à n'importe quelle racine). La version 2 ci-dessous est encore
+> lue : une liste d'une racine, échecs rendus absolus ; le manifeste suivant est écrit en
+> version 3. Un programme du jalon 17 refuse un manifeste version 3 sans y toucher
+> (« manifeste en version 3 »). Détails : [`jalon18.md`](jalon18.md).
+
 ```text
 "IXFMAN\r\n" · version u32 = 2 · génération u64
 racine indexée (chemin, même codage que dans les segments)
@@ -678,7 +686,8 @@ raison qu'« absent ». Les entrées d'un autre dossier indexé sont laissées.
 
 - **Segments : inchangés**, version 2. Un segment ne sait rien des suppressions : il
   reste immuable, ce qui permet de le partager entre instantanés.
-- **`MANIFEST` : version 2** (section 3), version 1 encore lue. Le message d'erreur de
+- **`MANIFEST` : version 2** (section 3), version 1 encore lue (version 3 depuis le
+  jalon 18 : plusieurs racines). Le message d'erreur de
   version dit maintenant de quel fichier il s'agit (« segment au format 1 » ou
   « manifeste en version 3 »).
 - **Nouveau fichier `LOCK`** (vide), gardé d'une exécution à l'autre.
