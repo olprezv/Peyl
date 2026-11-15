@@ -242,7 +242,8 @@ impl DocCache {
 }
 
 pub struct Engine {
-    index_dir: PathBuf,
+    /// Le dossier de l'index (jalon 18 : il peut être déplacé).
+    index_dir: RwLock<PathBuf>,
     backend: Mutex<Backend>,
     shared: Arc<Shared>,
     /// Réglages de l'index ouvert.
@@ -272,7 +273,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub fn new(index_dir: PathBuf, notify: Notify) -> Engine {
         Engine {
-            index_dir,
+            index_dir: RwLock::new(index_dir),
             backend: Mutex::new(Backend::None),
             shared: Arc::new(Shared {
                 phase: Mutex::new((Phase::NoFolder, None)),
@@ -339,7 +340,7 @@ impl Engine {
         // alors en lecture seule.
         let engine = if settings.ocr {
             let found = ocr::locate(settings.tesseract.as_deref()).ok_or(ocr::OcrError::NotFound);
-            match found.and_then(|exe| Ocr::new(exe, Some(self.index_dir.join("ocr-cache")))) {
+            match found.and_then(|exe| Ocr::new(exe, Some(self.index_dir().join("ocr-cache")))) {
                 Ok(engine) => {
                     *lock(&self.ocr_languages) = Some(engine.languages().to_string());
                     Some(engine)
@@ -350,7 +351,7 @@ impl Engine {
             *lock(&self.ocr_languages) = None;
             None
         };
-        let index = match Index::open_roots(&self.index_dir, &roots, settings.ocr) {
+        let index = match Index::open_roots(&self.index_dir(), &roots, settings.ocr) {
             Ok(index) => Arc::new(index),
             Err(StoreError::Locked(_)) => {
                 return self.read_only_or_error(
@@ -391,7 +392,7 @@ impl Engine {
 
     /// Repli : chercher dans l'index existant, s'il y en a un.
     fn read_only_or_error(&self, why: String, settings: &Settings, locked: bool) -> Backend {
-        match DiskIndex::open(&self.index_dir) {
+        match DiskIndex::open(&self.index_dir()) {
             Ok(disk) => {
                 if disk.ocr() && lock(&self.ocr_languages).is_none() {
                     // Pour relire le cache OCR des extraits : les langues font
@@ -408,7 +409,7 @@ impl Engine {
                 self.shared
                     .set(Phase::ReadOnly, Some(why), Some(&disk), disk.ocr(), disk.roots());
                 Backend::ReadOnly {
-                    manifest: manifest_time(&self.index_dir),
+                    manifest: manifest_time(&self.index_dir()),
                     locked,
                     disk,
                 }
@@ -453,9 +454,9 @@ impl Engine {
             Backend::None => None,
             Backend::Writer { index, .. } => Some(index.snapshot()),
             Backend::ReadOnly { disk, manifest, .. } => {
-                let now = manifest_time(&self.index_dir);
+                let now = manifest_time(&self.index_dir());
                 if now != *manifest
-                    && let Ok(fresh) = DiskIndex::open(&self.index_dir)
+                    && let Ok(fresh) = DiskIndex::open(&self.index_dir())
                 {
                     *disk = Arc::new(fresh);
                     *manifest = now;
@@ -622,7 +623,7 @@ impl Engine {
         let reader = lock(&self.ocr_languages)
             .clone()
             .filter(|_| snapshot.ocr())
-            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+            .map(|languages| Ocr::cache_reader(self.index_dir().join("ocr-cache"), languages));
         let options = ExtractOptions {
             ocr: reader.as_ref(),
             ..ExtractOptions::default()
@@ -736,6 +737,32 @@ impl Engine {
         from_backend.unwrap_or_else(|| lock(&self.config).roots.clone())
     }
 
+    /// Le dossier de l'index.
+    pub fn index_dir(&self) -> PathBuf {
+        read(&self.index_dir).clone()
+    }
+
+    /// Déplace l'index vers `to` (jalon 18) : l'indexation est arrêtée, l'index
+    /// copié, vérifié, puis retiré de l'ancien emplacement
+    /// ([`indexfiles_core::store::location::move_index`]) ; enfin l'index est
+    /// rouvert, à son nouvel emplacement si tout s'est bien passé, sinon à
+    /// l'ancien.
+    pub fn move_index(
+        &self,
+        data: &Path,
+        to: &Path,
+    ) -> Result<indexfiles_core::store::location::Moved, String> {
+        self.shutdown();
+        let from = self.index_dir();
+        let result = indexfiles_core::store::location::move_index(data, &from, to).map_err(|e| e.to_string());
+        if let Ok(moved) = &result {
+            *write(&self.index_dir) = moved.to.clone();
+        }
+        let settings = lock(&self.config).clone();
+        self.configure(&settings);
+        result
+    }
+
     /// Le dossier indexé qui contient `path`, s'il y en a un.
     pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
         indexfiles_core::store::root_of(&self.roots(), path).map(Path::to_path_buf)
@@ -748,7 +775,7 @@ impl Engine {
         let reader = lock(&self.ocr_languages)
             .clone()
             .filter(|_| ocr)
-            .map(|languages| Ocr::cache_reader(self.index_dir.join("ocr-cache"), languages));
+            .map(|languages| Ocr::cache_reader(self.index_dir().join("ocr-cache"), languages));
         let options = ExtractOptions {
             ocr: reader.as_ref(),
             max_bytes,
@@ -1208,6 +1235,32 @@ mod tests {
             engine.status().roots,
             vec![normalize_root(&work).display().to_string()]
         );
+    }
+
+    /// Jalon 18 : l'index déplacé pendant que l'indexation tourne ; elle
+    /// s'arrête, puis reprend au nouvel emplacement.
+    #[test]
+    fn deplacer_l_index() {
+        let (work, dir) = workspace("deplacer");
+        let data = dir.parent().unwrap().join("donnees");
+        let from = indexfiles_core::store::location::index_dir_in(&data);
+        let (engine, _) = engine(&from);
+        engine.configure(&settings(&work));
+        wait_for("indexation", || engine.status().phase == Phase::Watching);
+        let to = dir.parent().unwrap().join("autre disque").join("index");
+        let moved = engine.move_index(&data, &to).unwrap();
+        assert_eq!(moved.leftover, None);
+        assert_eq!(engine.index_dir(), to);
+        assert_eq!(indexfiles_core::store::location::index_dir_in(&data), to);
+        wait_for("reprise", || engine.status().phase == Phase::Watching);
+        assert_eq!(engine.search(1, "pythagore").total, 1);
+        assert!(!from.join("MANIFEST").exists());
+        // Vers un dossier non vide : refusé, l'index reste où il est.
+        assert!(engine.move_index(&data, &work).is_err());
+        wait_for("reprise après refus", || {
+            engine.status().phase == Phase::Watching
+        });
+        assert_eq!(engine.index_dir(), to);
     }
 
     #[test]

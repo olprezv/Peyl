@@ -87,15 +87,14 @@ impl Paths {
     pub fn from_env() -> Paths {
         let data = std::env::var_os(DATA_DIR_VAR)
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let index = indexfiles_core::store::default_index_dir();
-                index.parent().map_or(index.clone(), Path::to_path_buf)
-            });
+            .unwrap_or_else(indexfiles_core::store::location::default_data_dir);
         Paths { data }
     }
 
+    /// `<données>\index`, ou l'emplacement où l'index a été déplacé (jalon
+    /// 18, `<données>\emplacement-index.txt`, lu aussi par le CLI).
     pub fn index(&self) -> PathBuf {
-        self.data.join("index")
+        indexfiles_core::store::location::index_dir_in(&self.data)
     }
 
     pub fn settings(&self) -> PathBuf {

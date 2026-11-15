@@ -98,6 +98,30 @@ async function choose() {
   if (folder) addRoot(folder);
 }
 
+// Jalon 18 : déplacer l'index (sur un autre disque, par exemple).
+const moveTarget = ref<string | null>(null);
+const moving = ref(false);
+
+async function chooseIndexDir() {
+  const folder = await api.pickFolder();
+  if (folder) moveTarget.value = folder;
+}
+
+async function moveIndex() {
+  if (!moveTarget.value) return;
+  moving.value = true;
+  error.value = null;
+  saved.value = false;
+  try {
+    apply(await api.moveIndex(moveTarget.value));
+    moveTarget.value = null;
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    moving.value = false;
+  }
+}
+
 async function save(confirmed = false) {
   if (!draft.value) return;
   if (typed.value.trim()) addRoot(typed.value);
@@ -262,10 +286,29 @@ function onKey(e: KeyboardEvent) {
         <span v-if="error" class="error" role="alert">{{ error }}</span>
       </div>
 
-      <p class="paths">
-        Index : {{ view.indexDir }}<br />
-        Réglages : {{ view.settingsPath }}
-      </p>
+      <div class="field index-dir">
+        <label>Emplacement de l'index</label>
+        <div class="row">
+          <span class="root-path" :title="view.indexDir">{{ view.indexDir }}</span>
+          <button type="button" class="secondary" :disabled="moving" @click="chooseIndexDir">Déplacer…</button>
+        </div>
+        <div v-if="moveTarget" class="confirm" role="alertdialog" aria-labelledby="move-text">
+          <p id="move-text">
+            Déplacer l'index dans {{ moveTarget }} (ou dans un sous-dossier <code>IndexFiles</code> s'il n'est pas
+            vide) ? L'indexation s'arrête le temps de la copie ; l'ancien emplacement n'est vidé qu'une fois la copie
+            vérifiée.
+          </p>
+          <div class="row">
+            <button type="button" class="primary" :disabled="moving" @click="moveIndex">
+              {{ moving ? "Déplacement…" : "Déplacer l'index" }}
+            </button>
+            <button type="button" class="secondary" :disabled="moving" @click="moveTarget = null">Annuler</button>
+          </div>
+        </div>
+        <p v-else class="hint">Sur un autre disque, s'il manque de place ici. Le CLI suit le même emplacement.</p>
+      </div>
+
+      <p class="paths">Réglages : {{ view.settingsPath }}</p>
     </form>
   </section>
 </template>
@@ -436,6 +479,16 @@ code {
 
 .confirm p {
   margin: 0 0 10px;
+}
+
+.index-dir {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+}
+
+.index-dir .confirm {
+  margin-top: 10px;
 }
 
 .paths {

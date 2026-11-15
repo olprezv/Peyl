@@ -114,7 +114,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         tesseract: indexfiles_core::extract::ocr::locate(settings.tesseract.as_deref())
             .map(|p| p.display().to_string()),
         settings,
-        index_dir: state.paths.index().display().to_string(),
+        index_dir: state.engine.index_dir().display().to_string(),
         settings_path: state.paths.settings().display().to_string(),
         shortcut_error: state.shortcut_error.lock().unwrap().clone(),
         warning: state.settings_warning.lock().unwrap().clone(),
@@ -208,6 +208,29 @@ fn save_settings(
         state.engine.configure(&settings);
     }
     Ok(settings_view(&state))
+}
+
+/// Déplace l'index (jalon 18). `dest` : le dossier choisi ; s'il n'est pas
+/// vide, l'index va dans un sous-dossier `IndexFiles` (qui doit, lui, être
+/// vide ou absent). L'indexation est arrêtée pendant la copie, puis reprend.
+#[tauri::command(async)]
+fn move_index(state: State<'_, AppState>, dest: String) -> Result<SettingsView, String> {
+    let dest = PathBuf::from(dest.trim());
+    if !dest.is_absolute() {
+        return Err(format!("« {} » n'est pas un chemin complet", dest.display()));
+    }
+    let empty = std::fs::read_dir(&dest).map_or(true, |mut e| e.next().is_none());
+    let target = if empty { dest } else { dest.join("IndexFiles") };
+    let moved = state.engine.move_index(&state.paths.data, &target)?;
+    trace(format_args!(
+        "index déplacé vers {} ({} fichiers, {} octets)",
+        moved.to.display(),
+        moved.files,
+        moved.bytes
+    ));
+    let mut view = settings_view(&state);
+    view.warning = moved.leftover;
+    Ok(view)
 }
 
 /// Boîte de dialogue « choisir un dossier ».
@@ -1103,6 +1126,7 @@ fn main() {
             status,
             get_settings,
             save_settings,
+            move_index,
             pick_folder,
             open_file,
             hide_window,

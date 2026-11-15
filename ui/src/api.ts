@@ -92,6 +92,8 @@ export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Jalon 18 : déplace l'index (copié, vérifié, puis retiré de l'ancien emplacement). */
+  moveIndex: (dest: string) => invoke<SettingsView>("move_index", { dest }),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_file", { path, reveal, at }),
   hide: () => invoke<void>("hide_window"),
 };

@@ -11,6 +11,10 @@
 //! └── ocr-cache/            texte reconnu par l'OCR (voir `extract::ocr`)
 //! ```
 //!
+//! Le dossier d'index est `<données>\index`, ou celui écrit dans
+//! `<données>\emplacement-index.txt` s'il a été déplacé (jalon 18, voir
+//! [`location`]).
+//!
 //! # Écriture sûre, même en cas de crash
 //!
 //! 1. un nouveau segment est écrit sous un nom temporaire, forcé sur le
@@ -38,6 +42,7 @@
 //! être ni supprimé ni remplacé.
 
 pub(crate) mod crc32;
+pub mod location;
 pub mod manifest;
 pub mod merge;
 pub mod reader;
@@ -163,14 +168,11 @@ pub fn root_of<'r>(roots: &'r [PathBuf], path: &Path) -> Option<&'r Path> {
 }
 
 /// Le dossier d'index par défaut : `%LOCALAPPDATA%\IndexFiles\index` sous
-/// Windows (dans le profil de l'utilisateur, jamais dans les dossiers indexés).
+/// Windows (dans le profil de l'utilisateur, jamais dans les dossiers
+/// indexés), ou l'emplacement où il a été déplacé (jalon 18, voir
+/// [`location`]).
 pub fn default_index_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("IndexFiles").join("index")
+    location::index_dir_in(&location::default_data_dir())
 }
 
 fn segment_name(generation: u64) -> String {
