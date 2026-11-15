@@ -132,7 +132,9 @@ impl Filters {
         let mut folded;
         let parents = path.parent().map(Path::components).into_iter().flatten();
         for component in parents {
-            let Component::Normal(name) = component else { continue };
+            let Component::Normal(name) = component else {
+                continue;
+            };
             lowercase_into(&name.to_string_lossy(), &mut lower);
             let key: &str = if lower.is_ascii() {
                 &lower
@@ -438,7 +440,11 @@ fn size_range(value: &str) -> Result<(u64, u64), FilterError> {
     };
     if let Some((a, b)) = value.split_once("..") {
         let lo = if a.is_empty() { Some(0.0) } else { size_bytes(a) };
-        let hi = if b.is_empty() { Some(f64::INFINITY) } else { size_bytes(b) };
+        let hi = if b.is_empty() {
+            Some(f64::INFINITY)
+        } else {
+            size_bytes(b)
+        };
         let (lo, hi) = (lo.ok_or_else(bad)?, hi.ok_or_else(bad)?);
         if a.is_empty() && b.is_empty() || lo > hi {
             return Err(bad());
@@ -726,7 +732,9 @@ mod tests {
         assert_eq!(range("..1ko"), (0, KO));
         assert_eq!(range("1go.."), (1024 * MO, u64::MAX));
         // Unités : français, anglais, binaire, sans casse ; octets sans unité.
-        for same in ["1mo", "1MO", "1Mb", "1mib", "1m", "1024ko", "1048576", "1048576o", "1048576B"] {
+        for same in [
+            "1mo", "1MO", "1Mb", "1mib", "1m", "1024ko", "1048576", "1048576o", "1048576B",
+        ] {
             assert_eq!(range(&format!(">={same}")).0, MO, "{same}");
         }
         assert_eq!(range(">=1to").0, 1024 * 1024 * MO);
@@ -738,7 +746,18 @@ mod tests {
         assert_eq!(range("<=10.5").1, 10);
         // Démesuré : saturé, pas de panique.
         assert_eq!(range(">=99999999to").0, u64::MAX);
-        for bad in ["", "mo", "10xo", "-5", "1,2,3mo", ",5mo", "<0", "20mo..2mo", "..", "1mo..x"] {
+        for bad in [
+            "",
+            "mo",
+            "10xo",
+            "-5",
+            "1,2,3mo",
+            ",5mo",
+            "<0",
+            "20mo..2mo",
+            "..",
+            "1mo..x",
+        ] {
             assert!(split(&format!("taille:{bad}")).is_err(), "{bad}");
         }
         assert_eq!(split("size:>1kb").unwrap().1, split("taille:>1ko").unwrap().1);
@@ -782,8 +801,14 @@ mod tests {
         assert_eq!(rest, "fourier");
         assert_eq!(f.within, ["maths"]);
         assert!(f.matches(&doc(r"C:\Cours\Maths\td.pdf", 0)));
-        assert!(f.matches(&doc(r"C:\Cours\MATHS2\Chap 1\td.pdf", 0)), "contient, sous-dossier");
-        assert!(!f.matches(&doc(r"C:\Cours\Physique\maths.pdf", 0)), "pas le nom du fichier");
+        assert!(
+            f.matches(&doc(r"C:\Cours\MATHS2\Chap 1\td.pdf", 0)),
+            "contient, sous-dossier"
+        );
+        assert!(
+            !f.matches(&doc(r"C:\Cours\Physique\maths.pdf", 0)),
+            "pas le nom du fichier"
+        );
         // Sans accents, des deux côtés.
         let (_, f) = split("dans:Équations").unwrap();
         assert!(f.matches(&doc(r"C:\Cours\equations diff\a.md", 0)));
@@ -801,7 +826,14 @@ mod tests {
         assert_eq!(split("in:x").unwrap().1, split("DANS:x").unwrap().1);
         // Le lecteur n'est pas un dossier.
         assert!(!split("dans:c").unwrap().1.matches(&doc(r"C:\a.txt", 0)));
-        for bad in ["dans:", "dans:\"\"", "-dans:", "dans:a\\b", "dans:a/b", "dans:\"  \""] {
+        for bad in [
+            "dans:",
+            "dans:\"\"",
+            "-dans:",
+            "dans:a\\b",
+            "dans:a/b",
+            "dans:\"  \"",
+        ] {
             assert!(split(bad).is_err(), "{bad}");
         }
     }
@@ -813,7 +845,10 @@ mod tests {
         assert_eq!(f.within, ["web prog"]);
         assert!(f.matches(&doc(r"D:\Études\Web Programming\tp.html", 0)));
         let (rest, f) = split("NOT dans:\"Web Prog\" x").unwrap();
-        assert_eq!((rest.as_str(), f.not_within.as_slice()), ("x", &["web prog".to_string()][..]));
+        assert_eq!(
+            (rest.as_str(), f.not_within.as_slice()),
+            ("x", &["web prog".to_string()][..])
+        );
         let (_, f) = split("-dans:\"a b\"").unwrap();
         assert_eq!(f.not_within, ["a b"]);
         // Guillemet non fermé : jusqu'au bout.

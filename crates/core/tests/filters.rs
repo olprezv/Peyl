@@ -44,7 +44,11 @@ fn found(report: &BuildReport, query: &str) -> Vec<String> {
 fn filtre_taille_sur_le_corpus() {
     let r = build();
     assert_eq!(found(&r, "taille:>10ko"), ["cours/signal.pdf"]);
-    assert_eq!(found(&r, "taille:39ko"), ["cours/signal.pdf"], "Ã  peu prÃ¨s 39 Ko");
+    assert_eq!(
+        found(&r, "taille:39ko"),
+        ["cours/signal.pdf"],
+        "Ã  peu prÃ¨s 39 Ko"
+    );
     assert_eq!(
         found(&r, "taille:<100"),
         [
@@ -65,7 +69,10 @@ fn filtre_taille_sur_le_corpus() {
     assert_eq!(found(&r, "taille:0"), ["notes/vide.txt"]);
     assert_eq!(found(&r, "taille:<=152 taille:>=152"), ["notes/algorithmes.md"]);
     // Avec des mots.
-    assert_eq!(found(&r, "pythagore taille:<100"), ["notes/ancien_windows1252.txt"]);
+    assert_eq!(
+        found(&r, "pythagore taille:<100"),
+        ["notes/ancien_windows1252.txt"]
+    );
     assert!(found(&r, "pythagore taille:>1ko").is_empty());
     // Mal Ã©crit : une erreur, aucun rÃ©sultat faux.
     assert!(matches!(
@@ -99,7 +106,10 @@ fn filtre_dans_sur_le_corpus() {
     );
     // Plusieurs `dans:` : tous requis.
     assert!(found(&r, "dans:notes dans:english").is_empty());
-    assert_eq!(found(&r, "pythagore dans:\"NOTES\""), ["notes/ancien_windows1252.txt"]);
+    assert_eq!(
+        found(&r, "pythagore dans:\"NOTES\""),
+        ["notes/ancien_windows1252.txt"]
+    );
     assert!(found(&r, "pythagore -dans:notes").is_empty());
     // Le nom du fichier ne compte pas : `signal.pdf` n'est pas dans Â« signal Â».
     assert!(found(&r, "dans:signal").is_empty());
@@ -116,7 +126,12 @@ fn filtres_de_la_recherche_par_nom() {
             .0
             .iter()
             .map(|n| {
-                let rel = n.path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = n
+                    .path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if n.is_dir { format!("{rel}/") } else { rel }
             })
             .collect();
