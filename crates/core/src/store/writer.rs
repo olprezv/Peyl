@@ -63,7 +63,9 @@ struct State {
     next_number: u64,
     /// Segments écrits mais pas encore validés : le ménage les épargne.
     reserved: HashSet<String>,
-    root: PathBuf,
+    /// Les dossiers indexés (jalon 18) : ceux donnés à l'ouverture, écrits
+    /// dans le manifeste à la validation suivante.
+    roots: Vec<PathBuf>,
     ocr: bool,
     /// La prochaine validation remplace tout l'index.
     rebuild: bool,
@@ -74,8 +76,6 @@ struct State {
 pub enum Rebuild {
     /// Demandé (`index --full`).
     Requested,
-    /// L'index existant porte sur un autre dossier.
-    OtherRoot(PathBuf),
     /// L'OCR a été activé ou désactivé depuis.
     OcrChanged,
     /// L'index existant n'a pas pu être lu (erreur d'entrée-sortie, peut-être
@@ -156,16 +156,35 @@ pub struct Index {
     /// Une seule fusion à la fois.
     merging: Mutex<()>,
     rebuild_reason: Option<Rebuild>,
+    /// Les dossiers indexés, fixés à l'ouverture : lus sans verrou (l'interface
+    /// les demande à chaque navigation, pendant qu'une validation tient l'état).
+    roots: Vec<PathBuf>,
 }
 
 impl Index {
-    /// Ouvre (ou crée) l'index de `root` dans `dir`.
-    ///
-    /// Si l'index existant porte sur un autre dossier, a été construit avec
-    /// une autre option d'OCR, ou est illisible, il sera **remplacé en
-    /// entier** à la première validation (voir [`Index::rebuild_reason`]).
-    /// D'ici là, il reste lisible tel quel.
+    /// Ouvre (ou crée) l'index du seul dossier `root` dans `dir` : comme
+    /// [`Index::open_roots`] avec une racine. Les documents des autres racines
+    /// d'un index existant ne sont retirés que par une passe complète
+    /// ([`crate::sync::sync_all`]) ; un simple [`crate::sync::sync`] ne les voit
+    /// pas.
     pub fn open(dir: &Path, root: &Path, ocr: bool) -> Result<Index, StoreError> {
+        Index::open_roots(dir, &[root.to_path_buf()], ocr)
+    }
+
+    /// Ouvre (ou crée) l'index des dossiers `roots` dans `dir` (jalon 18).
+    ///
+    /// Les racines remplacent celles de l'index existant : une racine
+    /// nouvelle est parcourue par la prochaine passe, et les documents d'une
+    /// racine qui n'y est plus sont retirés par la prochaine passe complète
+    /// (voir [`crate::sync::sync_all`]). Rien n'est reconstruit pour autant.
+    /// Aucune racine ne doit être dans une autre ([`super::check_roots`]).
+    ///
+    /// Si l'index existant a été construit avec une autre option d'OCR, ou
+    /// est illisible, il sera **remplacé en entier** à la première validation
+    /// (voir [`Index::rebuild_reason`]). D'ici là, il reste lisible tel quel.
+    pub fn open_roots(dir: &Path, roots: &[PathBuf], ocr: bool) -> Result<Index, StoreError> {
+        super::check_roots(roots)
+            .map_err(|why| StoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, why)))?;
         fs::create_dir_all(dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -182,7 +201,7 @@ impl Index {
         let empty = || {
             let manifest = Manifest {
                 generation: 0,
-                root: Some(root.to_path_buf()),
+                roots: Some(roots.to_vec()),
                 ocr,
                 segments: Vec::new(),
                 failures: Vec::new(),
@@ -190,10 +209,6 @@ impl Index {
             DiskIndex::assemble(dir, &manifest, Vec::new()).expect("index vide")
         };
         let (snapshot, reason) = match DiskIndex::open(dir) {
-            Ok(snap) if snap.root() != root => {
-                let other = snap.root().to_path_buf();
-                (snap, Some(Rebuild::OtherRoot(other)))
-            }
             Ok(snap) if snap.ocr() != ocr => (snap, Some(Rebuild::OcrChanged)),
             Ok(snap) => (snap, None),
             Err(StoreError::NotFound(_)) => (empty(), None),
@@ -233,7 +248,7 @@ impl Index {
             parts,
             next_number: last + 1,
             reserved: HashSet::new(),
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             ocr,
             rebuild: atomic,
             manifest,
@@ -254,6 +269,7 @@ impl Index {
             current: RwLock::new(Arc::new(snapshot)),
             merging: Mutex::new(()),
             rebuild_reason: reason,
+            roots: roots.to_vec(),
         })
     }
 
@@ -261,8 +277,14 @@ impl Index {
         &self.dir
     }
 
-    pub fn root(&self) -> PathBuf {
-        self.lock().root.clone()
+    /// Les dossiers indexés (jalon 18), dans l'ordre des réglages.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Le dossier indexé qui contient `path`.
+    pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
+        super::root_of(&self.roots, path).map(Path::to_path_buf)
     }
 
     /// Pourquoi l'index sera reconstruit en entier, le cas échéant.
@@ -322,14 +344,35 @@ impl Index {
         known
     }
 
+    /// Les fichiers indexés et les échecs notés **hors de tous** les dossiers
+    /// indexés (jalon 18 : un dossier retiré des réglages). Vides si l'index va
+    /// être reconstruit.
+    pub fn outside_roots(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let state = self.lock();
+        if state.rebuild {
+            return (Vec::new(), Vec::new());
+        }
+        let outside = |path: &Path| super::root_of(&state.roots, path).is_none();
+        let mut docs: Vec<PathBuf> = state.by_path.keys().filter(|p| outside(p)).cloned().collect();
+        docs.sort();
+        let failures = state
+            .manifest
+            .failures
+            .iter()
+            .filter(|f| outside(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        (docs, failures)
+    }
+
     /// Écrit un lot de documents en segment, sans le valider.
     pub fn stage(&self, batch: &InMemoryIndex) -> Result<Staged, StoreError> {
-        let (name, root) = {
-            let mut state = self.lock();
-            let name = state.allocate();
-            (name, state.root.clone())
-        };
-        let staged = self.write_segment(&name, |writer| Ok(segment::encode_into(batch, &root, writer)?));
+        let name = self.lock().allocate();
+        // Racine vide : le segment prend le dossier commun à ses documents
+        // (jalon 18, voir `segment::encode_docs`).
+        let staged = self.write_segment(&name, |writer| {
+            Ok(segment::encode_into(batch, Path::new(""), writer)?)
+        });
         if staged.is_err() {
             self.lock().reserved.remove(&name);
         }
@@ -396,7 +439,8 @@ impl Index {
         commit: Commit,
     ) -> Result<CommitReport, StoreError> {
         let rebuild = state.rebuild;
-        let mut changed = rebuild;
+        // Des racines changées (jalon 18) suffisent à écrire un manifeste.
+        let mut changed = rebuild || state.manifest.roots.as_deref() != Some(state.roots.as_slice());
         let mut segments: Vec<Pending> = if rebuild {
             Vec::new()
         } else {
@@ -505,7 +549,7 @@ impl Index {
         let generation = (state.manifest.generation + 1).max(state.next_number - 1);
         let manifest = Manifest {
             generation,
-            root: Some(state.root.clone()),
+            roots: Some(state.roots.clone()),
             ocr: state.ocr,
             segments: parts
                 .iter()
@@ -555,7 +599,7 @@ impl Index {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
         };
-        let (inputs, name, root) = {
+        let (inputs, name) = {
             let mut state = self.lock();
             if state.rebuild {
                 return Ok(None);
@@ -573,13 +617,13 @@ impl Index {
                 return Ok(None);
             };
             let inputs: Vec<Arc<Part>> = chosen.iter().map(|&i| state.parts[i].clone()).collect();
-            (inputs, state.allocate(), state.root.clone())
+            (inputs, state.allocate())
         };
         let result = (|| {
             let refs: Vec<&Part> = inputs.iter().map(Arc::as_ref).collect();
             let mut remap = Vec::new();
             let staged = self.write_segment(&name, |writer| {
-                let merged = merge::merge(&refs, &root, writer)?;
+                let merged = merge::merge(&refs, Path::new(""), writer)?;
                 remap = merged.remap;
                 Ok(merged.docs)
             })?;

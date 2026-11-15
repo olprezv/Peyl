@@ -16,7 +16,7 @@ use indexfiles_core::store::Commit;
 use indexfiles_core::watch::{self, WatchOptions};
 use indexfiles_core::{
     BuildOptions, DiskIndex, InMemoryIndex, Index, IndexRead, StoreError, build_index, search, search_top,
-    sync,
+    sync, sync_all,
 };
 
 fn corpus_dir() -> PathBuf {
@@ -353,14 +353,78 @@ fn autre_dossier_ou_autre_ocr_reconstruit() {
     // En attendant la reconstruction, l'ancien index reste lisible.
     assert!(index.snapshot().doc_count() > 0);
     drop(index);
+    // Jalon 18 : un autre dossier ne reconstruit plus rien. Les documents
+    // hors du nouveau dossier sont retirés par la passe complète ; ceux qui
+    // y sont déjà (`notes` était dans l'ancien) ne sont pas relus.
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    drop(index);
     let other = work.join("notes");
     let index = Index::open(&dir, &other, false).unwrap();
-    assert!(matches!(
-        index.rebuild_reason(),
-        Some(indexfiles_core::store::Rebuild::OtherRoot(_))
-    ));
-    sync(&index, &other, &BuildOptions::default()).unwrap();
+    assert_eq!(index.rebuild_reason(), None);
+    let report = sync_all(&index, &BuildOptions::default()).unwrap();
+    assert_eq!(report.added + report.modified, 0, "rien n'est relu");
+    assert!(report.removed > 0);
+    assert_eq!(index.snapshot().roots(), std::slice::from_ref(&other));
     assert_same_as_fresh(&*index.snapshot(), &other, "autre dossier");
+}
+
+/// Jalon 18 : deux dossiers indexés dans le même index.
+#[test]
+fn plusieurs_dossiers_indexes() {
+    let (work, dir) = workspace("plusieurs");
+    let second = work.with_file_name("second");
+    touch(&second.join("projet.md"), "Le zygomorphe du projet\n");
+    let roots = vec![work.clone(), second.clone()];
+    let index = Index::open_roots(&dir, &roots, false).unwrap();
+    let first = sync_all(&index, &BuildOptions::default()).unwrap();
+    let alone = build_index(&work, &BuildOptions::default()).index.doc_count();
+    assert_eq!(first.added, alone as usize + 1);
+    let snapshot = index.snapshot();
+    assert_eq!(snapshot.roots(), roots.as_slice());
+    assert_eq!(search(&*snapshot, "zygomorphe").unwrap().hits.len(), 1);
+    assert!(!search(&*snapshot, "convolution").unwrap().hits.is_empty());
+    assert_eq!(
+        snapshot.root_of(&second.join("projet.md")),
+        Some(second.as_path())
+    );
+    drop(snapshot);
+
+    // Un lot du watcher dans le second dossier.
+    touch(&second.join("autre.txt"), "zygomorphe encore\n");
+    let batch =
+        indexfiles_core::sync_paths(&index, &[second.join("autre.txt")], &BuildOptions::default()).unwrap();
+    assert_eq!(batch.added, 1);
+    assert_eq!(search(&*index.snapshot(), "zygomorphe").unwrap().hits.len(), 2);
+
+    // Relu tel quel : rien ne change, et l'ordre des racines est gardé.
+    drop(index);
+    let index = Index::open_roots(&dir, &roots, false).unwrap();
+    assert!(!sync_all(&index, &BuildOptions::default()).unwrap().changed());
+
+    // Le second dossier débranché : sauté, ses documents gardés.
+    let away = second.with_file_name("second-ailleurs");
+    fs::rename(&second, &away).unwrap();
+    let report = sync_all(&index, &BuildOptions::default()).unwrap();
+    assert!(!report.changed());
+    assert!(report.failed.iter().any(|(p, _)| *p == second));
+    assert_eq!(search(&*index.snapshot(), "zygomorphe").unwrap().hits.len(), 2);
+    fs::rename(&away, &second).unwrap();
+
+    // Le second dossier retiré des réglages : ses documents partent, sans
+    // reconstruction ; le premier n'est pas relu.
+    drop(index);
+    let index = Index::open_roots(&dir, std::slice::from_ref(&work), false).unwrap();
+    assert_eq!(index.rebuild_reason(), None);
+    let report = sync_all(&index, &BuildOptions::default()).unwrap();
+    assert_eq!((report.added, report.modified, report.removed), (0, 0, 2));
+    assert_eq!(index.snapshot().roots(), std::slice::from_ref(&work));
+    assert_same_as_fresh(&*index.snapshot(), &work, "second dossier retiré");
+
+    // Deux dossiers imbriqués : refusés.
+    drop(index);
+    let nested = Index::open_roots(&dir, &[work.clone(), work.join("notes")], false);
+    assert!(nested.is_err());
 }
 
 #[test]

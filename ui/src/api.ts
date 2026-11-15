@@ -7,7 +7,8 @@ export type Phase = "noFolder" | "indexing" | "watching" | "readOnly" | "error";
 
 export interface Status {
   phase: Phase;
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés (plusieurs). */
+  roots: string[];
   docs: number;
   generation: number;
   ocr: boolean;
@@ -64,7 +65,8 @@ export interface Snippet {
 }
 
 export interface Settings {
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés, jamais l'un dans l'autre. */
+  roots: string[];
   ocr: boolean;
   tesseract: string | null;
   excludes: string[];
@@ -90,6 +92,8 @@ export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Jalon 18 : déplace l'index (copié, vérifié, puis retiré de l'ancien emplacement). */
+  moveIndex: (dest: string) => invoke<SettingsView>("move_index", { dest }),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_file", { path, reveal, at }),
   hide: () => invoke<void>("hide_window"),
 };

@@ -84,7 +84,7 @@
   }
   const hit = (doc, name, folder, location, page, line) => ({ doc, path: ROOT() + "\\S5 Thermodynamique\\" + name, name, folder, ext: name.split(".").pop(), location, page, line, score: 1, isDir: false });
   const dirHit = (name, folder) => ({ ...hit(4294967295, name, folder, null, null, null), ext: "", isDir: true });
-  const status = { phase, root: phase === "noFolder" ? null : ROOT(), docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
+  const status = { phase, roots: phase === "noFolder" ? [] : [ROOT()], docs: 4821, generation: 3, ocr: false, message: phase === "error" ? "dossier indexé introuvable : C:\\Users\\camille\\Documents\\Cours" : phase === "readOnly" ? "un autre programme écrit déjà l'index" : null };
 
   // --- Jalon 14 : fausses vignettes (SVG) et faux accueil
   function pageSvg(n, small) {
@@ -159,7 +159,7 @@
     explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
     search: () => ({ seq: 1, total: 23, namesTotal: 3, namesPartial: false, names: [dirHit("Carnot", "S5 Thermodynamique\\TD"), { ...hit(4294967295, "Carnot - schéma.png", "S5 Thermodynamique", null, null, null), ext: "png" }, hit(4294967295, "Carnot - exercices.xlsx", "S5 Thermodynamique\\TD", null, null, null)], corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
     snippets: (a) => commands.explorer_snippets(a),
-    get_settings: () => ({ settings: { root: phase === "noFolder" ? null : ROOT(), ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    get_settings: () => ({ settings: { roots: phase === "noFolder" ? [] : [ROOT(), "D:\\Projets"], ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
     // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)
     explorer_thumbnails: (a) => a.paths.map((p) => fakeThumb(p, a.size)),
     explorer_pdf_page: (a) => ({ path: a.path, page: a.page, pageCount: 34, image: pageSvg(a.page + 1, false), width: 600, height: 848 }),

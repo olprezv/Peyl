@@ -1,0 +1,213 @@
+# Jalon 18 : plusieurs dossiers indexés, emplacement de l'index, et la suite
+
+Demandé le 2026-11-15, en quatre parties menées l'une après l'autre (chacune sur sa
+branche, vérifiée, puis fusionnée) :
+
+1. **plusieurs dossiers indexés** dans un seul index, et **emplacement de l'index**
+   réglable (sections 1 à 6) ;
+2. la Corbeille de Windows dans l'explorateur ;
+3. le presse-papiers de Windows ;
+4. les filtres `taille:` et `dans:`, et la fenêtre de l'explorateur retenue.
+
+Le format sur disque change pour la première partie : `MANIFEST` en **version 3**
+(`store/manifest.rs`), segments inchangés (`VERSION` de `store/segment.rs` inchangée).
+
+## 1. Plusieurs dossiers indexés
+
+Jusqu'au jalon 17, un index portait sur **un** dossier : en indexer un autre
+reconstruisait tout (`Rebuild::OtherRoot`). Maintenant, un index porte sur une **liste**
+de dossiers (les « racines »), dans l'ordre des réglages. Une seule règle : **aucun
+dossier n'est dans un autre** (`store::check_roots`, appelée à l'ouverture de
+l'écrivain, par le CLI et par l'application avant d'enregistrer). Deux racines
+imbriquées donneraient deux propriétaires au même fichier : laquelle parcourir,
+laquelle appliquer aux exclusions, quoi retirer quand l'une disparaît ? La comparaison
+ignore la casse sous Windows (`walk::starts_with_fs`).
+
+| Avant (jalon 17) | Maintenant |
+|---|---|
+| `Index::open(dir, racine, ocr)` | `Index::open_roots(dir, &[racines], ocr)` ; `open` reste, pour une racine |
+| `DiskIndex::root()`, `Index::root()` | `roots()`, et `root_of(chemin)` : la racine qui contient un chemin |
+| autre dossier → reconstruction complète | dossier ajouté : parcouru ; dossier retiré : ses documents sont retirés ; **rien n'est relu** ailleurs |
+| `sync(index, racine)` au démarrage | `sync_all(index)` : toutes les racines |
+
+`Rebuild::OtherRoot` disparaît. Restent les reconstructions pour l'OCR changé, l'index
+illisible ou d'un ancien format.
+
+### 1.1 Le `MANIFEST` version 3
+
+```text
+"IXFMAN\r\n" · version u32 = 3 · génération u64
+varint nombre de racines
+  pour chacune : chemin (même codage que dans les segments)
+u8 options · segments et suppressions (comme en version 2)
+varint nombre de fichiers illisibles
+  pour chacun : chemin ABSOLU · taille · date · raison
+CRC-32
+```
+
+Deux changements seulement par rapport à la version 2 : la liste de racines, et des
+chemins d'échecs absolus (un échec peut appartenir à n'importe quelle racine). Un
+manifeste version 2 est **lu et converti** (une racine, échecs rendus absolus) ; le
+manifeste suivant est écrit en version 3. Le test `lit_et_convertit_la_version_2` relit
+des octets figés, produits par l'`encode` du jalon 17. Un programme du jalon 17 refuse un
+manifeste version 3 **sans y toucher** (« format d'index inconnu (manifeste en version
+3) ») : il faut réinstaller l'application et le CLI ensemble.
+
+Un changement de racines suffit à écrire un manifeste (`commit_locked` compare
+`state.roots` à celles du dernier manifeste), même si aucun document ne change : sinon
+`snapshot().roots()` resterait l'ancienne liste.
+
+### 1.2 Les segments : format inchangé, racine élargie
+
+Un segment écrit sa « racine » une fois, puis les chemins relatifs à elle (jalon 2,
+section 4.6). Avec plusieurs racines, un segment peut mêler des fichiers de plusieurs
+dossiers (une fusion, une passe complète). Plutôt que de changer le format, la racine
+écrite devient le **dossier commun** aux documents du segment (`segment::common_base`) :
+
+- un ancêtre obtenu par `Path::parent()` est une tranche du chemin d'origine, donc
+  `base.join(relatif)` redonne **exactement** le chemin (séparateurs compris) ;
+- si les documents sont sur deux lecteurs (`C:\…` et `D:\…`), pas de dossier commun :
+  racine vide, chemins absolus (`"".join(absolu)` les rend tels quels) ;
+- un chemin qui ne se laisse pas rendre relatif exactement est écrit en entier.
+
+L'écrivain passe une racine vide à `encode_into` et à `merge::merge` pour obtenir ce
+comportement ; `store::save` (tests, jalons 2 à 4) garde l'ancienne. Les anciens
+segments (racine = dossier indexé) se lisent tels quels, et `DiskIndex::assemble` ne
+vérifie plus que tous les segments ont la même racine.
+
+Vérifié avec le vrai binaire du jalon 17 : un index de `tests/fixtures/corpus` écrit par
+lui, puis relu par le nouveau CLI, donne « 0 ajouté, 0 modifié, 8 inchangés » ; un second
+dossier ajouté ne relit que son fichier.
+
+### 1.3 La réconciliation (`sync.rs`)
+
+- **Chaque chemin a sa racine** (`store::root_of`) : la casse du disque, les exclusions
+  et la confiance dans la liste du dossier (`trust_listing`) se calculent par rapport à
+  elle. Un chemin hors de toute racine est ignoré.
+- **`sync_all`** réconcilie toutes les racines en une passe, et c'est **la seule** à
+  retirer ce qui est hors de toutes les racines (`Index::outside_roots` : les documents
+  et les échecs d'un dossier retiré des réglages). Un lot du watcher ne voit que ses
+  chemins : il ne doit rien retirer d'autre.
+- **Une racine introuvable** (disque débranché) n'est pas un dossier vide : elle est
+  sautée, notée dans `SyncReport::failed`, et ses documents sont gardés. Si **toutes**
+  sont introuvables, la passe échoue, comme avant (`dossier_disparu_ne_vide_pas_l_index`
+  reste vert).
+
+### 1.4 Le watcher et le catalogue des noms
+
+- `Watcher::many(racines)` : un thread `ReadDirectoryChangesW` par racine, **un seul
+  canal**. Une racine qui ne peut pas être surveillée (introuvable) est laissée de côté ;
+  erreur seulement si aucune ne peut l'être. Un « tout reparcourir » devient `sync_all`.
+  Le cache OCR est purgé racine par racine (`purge_cache` ne touche qu'aux entrées sous
+  la racine qu'on lui donne).
+- **Limites connues** : si la surveillance d'une racine s'arrête (clé USB retirée
+  pendant que l'application tourne), `watch::run` s'arrête pour **toutes** les racines
+  (état « erreur » ; rouvrir les réglages et enregistrer relance tout). Une racine
+  introuvable au démarrage n'est pas surveillée avant la prochaine réouverture de l'index
+  (réglages enregistrés, ou relance de l'application).
+- Les racines de l'écrivain sont fixées à l'ouverture et lues **sans verrou**
+  (`Index::roots`) : l'explorateur les demande à chaque navigation, et une validation
+  tient l'état de l'écrivain pendant l'écriture du manifeste.
+- `Catalog::scan_roots` et `Catalog::collect(&racines, …)` : le catalogue des noms couvre
+  toutes les racines ; les bornes (`ScanLimits`) valent pour l'ensemble. Les racines ne
+  s'emboîtant pas, le tri par chemin garde la propriété « le contenu d'un dossier est
+  une plage contiguë ».
+
+### 1.5 CLI
+
+`indexfiles index <dossier>...` et `watch <dossier>...` acceptent plusieurs dossiers.
+Ils **remplacent** ceux de l'index : un dossier de l'index qui n'est plus donné (par
+exemple ajouté dans l'application, qui partage le même index) perd ses documents, et le
+CLI le dit (« attention : « D:\Projets » n'est plus indexé… »). Avec plusieurs dossiers,
+les chemins affichés sont complets (relatifs, ils seraient ambigus).
+
+### 1.6 Application
+
+- Réglages : `roots` (liste) remplace `root`. Un `settings.json` du jalon 17 est repris :
+  son `root` devient le premier dossier, et n'est plus jamais réécrit
+  (`Settings::normalized`, test `reglages_du_jalon_17`). **Aucun dossier ⇒ aucun index
+  ouvert en écriture** : une passe sans racine retirerait tous les documents.
+- Enregistrer : un dossier **nouveau** doit exister ; un dossier déjà indexé et
+  introuvable peut rester (disque débranché). Casse du disque, doublons retirés,
+  `check_roots`.
+- Ajouter ou retirer un dossier ne reconstruit rien. Retirer demande confirmation (« ce
+  dossier ne sera plus indexé… ses fichiers restent sur le disque ») ; changer l'OCR
+  demande toujours la reconstruction.
+- Résultats : le dossier affiché est relatif à la racine qui contient le fichier ; avec
+  plusieurs racines, relatif à son **parent**, pour que le nom du dossier indexé reste
+  visible (« Projets\robot »).
+- L'explorateur montre chaque dossier indexé dans ses emplacements ; l'accueil par défaut
+  prend ses cartes dans le premier.
+
+## 2. Emplacement de l'index
+
+L'index est dans `%LOCALAPPDATA%\IndexFiles\index`. Pour le mettre ailleurs (sur D:,
+plus grand), on le **déplace** depuis les réglages (« Emplacement de l'index ·
+Déplacer… »). Le nouveau dossier est écrit dans
+`%LOCALAPPDATA%\IndexFiles\emplacement-index.txt` (module `store::location`) ; le CLI
+(`default_index_dir`) et l'application (`Paths::index`) lisent le même fichier, ils
+trouvent donc toujours le même index. Le fichier est en UTF-16LE sans BOM ni fin de
+ligne, ce que l'installeur sait relire ; un fichier retouché à la main en UTF-8 est
+accepté ; un chemin relatif est ignoré.
+
+Le déplacement (`location::move_index`), dans cet ordre :
+
+1. l'indexation est arrêtée (`Engine::move_index` appelle `shutdown`), puis le verrou
+   `LOCK` de l'ancien index est pris : un `indexfiles watch` lancé à côté fait refuser le
+   déplacement ;
+2. la destination doit être vide ou absente, et ni dans l'ancien dossier, ni le
+   contenir. Si le dossier choisi n'est pas vide, l'application vise un sous-dossier
+   `IndexFiles` ;
+3. les fichiers d'index **connus** sont copiés (`MANIFEST`, segments, `ocr-cache`) ;
+4. la copie est **rouverte** (CRC de chaque segment vérifié à l'ouverture) et comparée à
+   l'original (génération, nombre de documents). Un échec retire la copie : rien n'a
+   changé ;
+5. le nouvel emplacement est écrit (fichier temporaire, puis renommage). Revenir à
+   l'emplacement par défaut retire le fichier ;
+6. dans l'ancien dossier, seuls les fichiers que l'index crée sont supprimés, puis le
+   dossier s'il est vide. **Un fichier inconnu n'est jamais touché.** Un fichier
+   qu'on n'a pas pu supprimer est signalé (`Moved::leftover`) : une copie en trop,
+   jamais un index perdu.
+
+Puis l'index est rouvert, au nouvel emplacement si tout s'est bien passé, sinon à
+l'ancien.
+
+**Désinstallation** (`crates/app/installer-hooks.nsh`) : si la case « supprimer les
+données » est cochée, le crochet lit `emplacement-index.txt` (`FileReadUTF16LE`) ; s'il
+désigne un chemin complet (`X:\…`) qui contient un `MANIFEST`, il y supprime **seulement**
+`MANIFEST`, `LOCK`, les segments et le cache OCR, puis le dossier s'il est vide. Jamais
+de suppression récursive dans un dossier choisi par l'utilisateur. Le crochet n'a
+**pas encore été compilé** (`npm run bundle` interrompu, mémoire insuffisante) et ne sera
+**jamais exécuté** en essai : il se termine par la suppression de
+`%LOCALAPPDATA%\IndexFiles`, le vrai profil.
+
+## 3. Tests ajoutés (première partie)
+
+| Test | Ce qu'il vérifie |
+|---|---|
+| `manifest::lit_et_convertit_la_version_2` | octets v2 du jalon 17 relus, convertis, réécrits en v3 |
+| `store::racines_imbriquees_refusees` | imbriquées (dans les deux sens, casse ignorée), doublons, vide |
+| `segment::dossier_commun_des_documents` | dossier commun, deux lecteurs → chemins absolus, aller-retour |
+| `incremental::plusieurs_dossiers_indexes` | deux racines, lot du watcher, relecture, racine débranchée gardée, racine retirée sans rien relire, racines imbriquées refusées |
+| `incremental::autre_dossier_ou_autre_ocr_reconstruit` | réécrit : un autre dossier ne reconstruit plus, rien n'est relu |
+| `location::deplacer_puis_revenir` | aller et retour, cache OCR suivi, fichier inconnu laissé, fichier d'emplacement en UTF-16LE |
+| `location::refus_sans_rien_toucher` | destination non vide, imbriquée, écrivain actif : rien ne bouge |
+| `location::emplacement_ecrit_a_la_main` | UTF-8 avec BOM accepté, chemin relatif ignoré |
+| `settings::reglages_du_jalon_17` | un `settings.json` du jalon 17 donne `roots` ; `root` n'est plus écrit |
+| `engine::deux_dossiers_indexes` | deux dossiers, dossier du résultat, catalogue, retrait sans reconstruction |
+| `engine::deplacer_l_index` | déplacement pendant l'indexation, reprise, refus vers un dossier non vide |
+
+## 4. Comment l'essayer
+
+```
+cargo run -q -p indexfiles-cli -- index D:\Cours D:\Projets --index-dir %TEMP%\essai
+cargo run -q -p indexfiles-cli -- search "mot" --index-dir %TEMP%\essai
+cargo run -q -p indexfiles-cli -- index D:\Cours --index-dir %TEMP%\essai   # « D:\Projets n'est plus indexé »
+```
+
+Dans l'application (avec `INDEXFILES_DATA_DIR` vers un dossier temporaire d'abord) :
+Réglages → « Ajouter un dossier… », Enregistrer ; puis « Retirer » (confirmation) ; puis
+« Emplacement de l'index · Déplacer… » vers un dossier vide de D:.
+
+**Attention** : une fois l'index passé en version 3, l'application installée (jalon 17)
+ne sait plus le lire. Réinstaller avec l'installeur de ce jalon.

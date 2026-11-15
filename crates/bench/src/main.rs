@@ -155,7 +155,7 @@ fn main() {
 
 fn run_compact(index_dir: &Path) -> Result<(), String> {
     let snapshot = DiskIndex::open(index_dir).map_err(|e| e.to_string())?;
-    let index = Index::open(index_dir, snapshot.root(), snapshot.ocr()).map_err(|e| e.to_string())?;
+    let index = Index::open_roots(index_dir, snapshot.roots(), snapshot.ocr()).map_err(|e| e.to_string())?;
     drop(snapshot);
     let start = Instant::now();
     match index.compact().map_err(|e| e.to_string())? {

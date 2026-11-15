@@ -115,7 +115,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         tesseract: indexfiles_core::extract::ocr::locate(settings.tesseract.as_deref())
             .map(|p| p.display().to_string()),
         settings,
-        index_dir: state.paths.index().display().to_string(),
+        index_dir: state.engine.index_dir().display().to_string(),
         settings_path: state.paths.settings().display().to_string(),
         shortcut_error: state.shortcut_error.lock().unwrap().clone(),
         warning: state.settings_warning.lock().unwrap().clone(),
@@ -167,13 +167,27 @@ fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> Result<SettingsView, String> {
-    if let Some(root) = &settings.root
-        && !root.is_dir()
-    {
-        return Err(format!("« {} » n'est pas un dossier", root.display()));
-    }
-    settings.excludes.retain(|e| !e.trim().is_empty());
+    settings = settings.normalized();
     let previous = state.settings.lock().unwrap().clone();
+    // Jalon 18 : plusieurs dossiers. Un dossier nouveau doit exister ; un
+    // dossier déjà indexé et introuvable (disque débranché) peut rester.
+    let mut roots = Vec::with_capacity(settings.roots.len());
+    for root in &settings.roots {
+        if !root.is_dir() && !previous.roots.contains(root) {
+            return Err(format!("« {} » n'est pas un dossier", root.display()));
+        }
+        let root = if root.is_dir() {
+            engine::disk_path(root)
+        } else {
+            root.clone()
+        };
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    indexfiles_core::store::check_roots(&roots)?;
+    settings.roots = roots;
+    settings.excludes.retain(|e| !e.trim().is_empty());
     settings
         .save(&state.paths.settings())
         .map_err(|e| e.to_string())?;
@@ -195,6 +209,29 @@ fn save_settings(
         state.engine.configure(&settings);
     }
     Ok(settings_view(&state))
+}
+
+/// Déplace l'index (jalon 18). `dest` : le dossier choisi ; s'il n'est pas
+/// vide, l'index va dans un sous-dossier `IndexFiles` (qui doit, lui, être
+/// vide ou absent). L'indexation est arrêtée pendant la copie, puis reprend.
+#[tauri::command(async)]
+fn move_index(state: State<'_, AppState>, dest: String) -> Result<SettingsView, String> {
+    let dest = PathBuf::from(dest.trim());
+    if !dest.is_absolute() {
+        return Err(format!("« {} » n'est pas un chemin complet", dest.display()));
+    }
+    let empty = std::fs::read_dir(&dest).map_or(true, |mut e| e.next().is_none());
+    let target = if empty { dest } else { dest.join("IndexFiles") };
+    let moved = state.engine.move_index(&state.paths.data, &target)?;
+    trace(format_args!(
+        "index déplacé vers {} ({} fichiers, {} octets)",
+        moved.to.display(),
+        moved.files,
+        moved.bytes
+    ));
+    let mut view = settings_view(&state);
+    view.warning = moved.leftover;
+    Ok(view)
 }
 
 /// Boîte de dialogue « choisir un dossier ».
@@ -656,7 +693,8 @@ fn home_get(state: State<'_, AppState>) -> home::HomeView {
 fn home_view(state: &AppState) -> home::HomeView {
     let saved = state.home.lock().unwrap().clone();
     let customized = saved.is_some();
-    let config = saved.unwrap_or_else(|| home::HomeConfig::defaults(state.engine.root().as_deref()));
+    let config = saved
+        .unwrap_or_else(|| home::HomeConfig::defaults(state.engine.roots().first().map(PathBuf::as_path)));
     home::view(&config, customized, explorer::places(&state.engine).drives)
 }
 
@@ -1017,10 +1055,10 @@ fn main() {
             let (mut settings, warning) = Settings::load(&paths.settings());
             // Premier lancement après le CLI : on reprend son index (même
             // dossier, même option OCR) au lieu de le reconstruire.
-            if settings.root.is_none()
-                && let Some((root, ocr)) = Engine::existing_index(&paths.index())
+            if settings.roots.is_empty()
+                && let Some((roots, ocr)) = Engine::existing_index(&paths.index())
             {
-                settings.root = Some(root);
+                settings.roots = roots;
                 settings.ocr = ocr;
                 let _ = settings.save(&paths.settings());
             }
@@ -1090,6 +1128,7 @@ fn main() {
             status,
             get_settings,
             save_settings,
+            move_index,
             pick_folder,
             open_file,
             hide_window,

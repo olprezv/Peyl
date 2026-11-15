@@ -1019,7 +1019,7 @@ const indexTitle = computed(() => {
   if (!s) return "";
   if (s.phase === "noFolder") return "La recherche dans le contenu des fichiers demande un dossier indexé.";
   const n = `${s.docs.toLocaleString("fr-FR")} document${s.docs > 1 ? "s" : ""} indexé${s.docs > 1 ? "s" : ""}`;
-  const where = s.root ? ` dans ${s.root}` : "";
+  const where = s.roots.length ? ` dans ${s.roots.join(", ")}` : "";
   return [`${n}${where}`, s.message].filter(Boolean).join("\n") + "\nCliquer pour ouvrir les réglages.";
 });
 

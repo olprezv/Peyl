@@ -15,6 +15,16 @@ moment. Le code correspondant est dans `crates/core/src/store/`.
 > format d'un segment change `VERSION` dans `store/segment.rs` ; un changement du
 > manifeste change `VERSION` dans `store/manifest.rs`.
 
+> **Mise à jour du jalon 18 (plusieurs dossiers indexés).** Le format des segments ne
+> change toujours pas, mais le sens de leur « racine » (section 4.6) s'élargit : c'est
+> le **dossier commun** aux documents du segment, écrit une fois, et non plus forcément
+> le dossier indexé. Un segment dont les documents sont sur deux lecteurs écrit une
+> racine vide et des chemins absolus ; un chemin qui ne se laisse pas rendre relatif
+> exactement est écrit en entier. Les anciens segments (racine = dossier indexé) se
+> lisent tels quels. Le **`MANIFEST`** passe en **version 3** : une *liste* de racines
+> et des chemins d'échecs absolus ; la version 2 est encore lue et convertie
+> ([`jalon5.md`](jalon5.md), section 3, et [`jalon18.md`](jalon18.md)).
+
 ---
 
 ## 1. En bref
