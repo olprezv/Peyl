@@ -179,7 +179,31 @@
     home_card: (a) => ({ path: a.path, files: 12 + (a.path.length % 30), truncated: false, error: null, recent: ["Chapitre 3 - Cycles.pdf", "Fiche de révision.md", "TD4.pdf", "Projet.pptx"].slice(0, a.recent).map((n, i) => ({ path: a.path + "\\" + n, name: n, ext: n.split(".").pop(), modified: now - (i + (a.path.length % 5)) * day })) }),
     explorer_rename: (a) => a.path,
     explorer_new_folder: (a) => a.dir + "\\Nouveau dossier",
+    // Jalon 18 : la Corbeille (scènes `bin`, `binRestore`, `binEmpty`, avec start=home).
+    recycle_bin_list: () => binView(),
+    recycle_bin_restore: (a) => {
+      const out = a.ids.map((id, i) => {
+        const it = binItems.find((x) => x.id === id);
+        if (i === 1) return { id, name: it.name, target: null, renamed: false, recreated: false, error: "accès refusé : rien n'a été déplacé" };
+        const renamed = i === 0;
+        const name = renamed ? it.name.replace(/(\.[^.]+)?$/, " (2)$1") : it.name;
+        return { id, name: it.name, target: it.folder + "\\" + name, renamed, recreated: i === 2, error: null };
+      });
+      binItems = binItems.filter((x) => !out.some((r) => r.id === x.id && !r.error));
+      return out;
+    },
+    explorer_recycle_bin: () => null,
   };
+  let binItems = scene === "binEmpty" ? [] : [
+    ["Chapitre 3 - Cycles.pdf", ROOT() + "\\S5 Thermodynamique", 2_400_000, 0.02],
+    ["TD4 corrigé.docx", ROOT() + "\\S5 Thermodynamique\\TD", 81_000, 0.3],
+    ["Brouillon", ROOT() + "\\S5 Mécanique des fluides\\Projet", 14_200_000, 1.2],
+    ["notes-amphi.md", "C:\\Users\\camille\\Desktop", 3_100, 2.5],
+    ["capture 2026-11-02.png", "C:\\Users\\camille\\Pictures\\Captures d'écran", 640_000, 9],
+    ["mesures banc 2.xlsx", "D:\\Projets\\robot-suiveur\\Données", 1_250_000, 21],
+    ["ancien rapport.pdf", "D:\\Projets\\robot-suiveur", 5_800_000, 60],
+  ].map(([name, folder, size, ago], i) => ({ id: `C:\\$Recycle.Bin\\S-1-5-21-0-0-0-1001\\$I${i}AB${i}C`, name, folder, original: folder + "\\" + name, deleted: now - ago * day, size, dir: !name.includes("."), ext: name.includes(".") ? name.split(".").pop() : "", icon: name.includes(".") ? "." + name.split(".").pop() : "dir" }));
+  function binView() { return { items: binItems, drives: ["C:", "D:"], problems: [] }; }
 
   // Jalon 16 : une diapositive chargée (20 puces) doit s'allonger, pas être coupée.
   const baseDocument = commands.explorer_document;
@@ -239,6 +263,15 @@
     if (scene === "viewer") { pickRow(Number(q.get("row") ?? 4)); await wait(50); key(" "); }
     if (scene === "many") { pickRow(0); await wait(50); for (let i = 0; i < 30; i++) key("ArrowDown"); }
     if (scene === "pick") { pickRow(Number(q.get("row") ?? 4)); }
+    // Jalon 18 : la Corbeille, ouverte depuis l'accueil.
+    if (scene.startsWith("bin")) {
+      $(".drive.bin")?.click();
+      await wait(200);
+      const binRows = $$(".bin-view .row[role=row]");
+      const pickBin = (i, o) => binRows[i] && mouse(binRows[i], "mousedown", o);
+      pickBin(0); pickBin(1, { ctrl: true }); pickBin(2, { ctrl: true });
+      if (scene === "binRestore") { await wait(50); button("Restaurer")?.click(); }
+    }
   }
   addEventListener("load", () => void play());
 })();

@@ -38,6 +38,7 @@ import {
 import FileList from "./FileList.vue";
 import Grid from "./Grid.vue";
 import Home from "./Home.vue";
+import RecycleBin from "./RecycleBin.vue";
 import SearchResults from "./SearchResults.vue";
 import Steps from "./Steps.vue";
 import TransferPanel from "./TransferPanel.vue";
@@ -219,8 +220,15 @@ async function load(path: string, how: LoadOptions = {}) {
   }
 }
 
+// Jalon 18 : la Corbeille, montrée à la place de l'accueil (bouton de l'accueil).
+const binOpen = ref(false);
+watch(atHome, (home) => {
+  if (!home) binOpen.value = false;
+});
+
 /** L'accueil (jalon 14). */
 function openHome(push = true) {
+  binOpen.value = false;
   const t = tab.value;
   if (!t || t.dir === null) return;
   if (push) {
@@ -967,7 +975,7 @@ onUnmounted(() => {
 });
 
 // --- Titre et barre d'état
-const title = computed(() => (atHome.value ? "Accueil" : (listing.value?.crumbs.at(-1)?.name ?? "")));
+const title = computed(() => (atHome.value ? (binOpen.value ? "Corbeille" : "Accueil") : (listing.value?.crumbs.at(-1)?.name ?? "")));
 
 /** Les mentions de la barre d'état, affichées côte à côte (comme Windows). */
 const statusParts = computed<string[]>(() => {
@@ -1153,8 +1161,9 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
     </header>
 
     <div class="main">
+      <RecycleBin v-if="atHome && binOpen && !searching" @close="binOpen = false" @reveal="reveal" @say="say" />
       <Home
-        v-if="atHome && !searching"
+        v-else-if="atHome && !searching"
         :view="homeView"
         :thumbnails="previews.thumbnails"
         @go="go"
@@ -1163,6 +1172,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
         @drop="onDrop"
         @changed="(v) => (homeView = v)"
         @say="say"
+        @bin="binOpen = true"
       />
       <div v-else class="panel">
         <Steps
