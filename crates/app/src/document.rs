@@ -99,7 +99,7 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
                 .into_iter()
                 .map(|b| match b {
                     Block::Heading { level, runs: r } => BlockView::Heading { level, runs: runs(r) },
-                    Block::Paragraph { runs: r, bullet } => BlockView::Paragraph {
+                    Block::Paragraph { runs: r, bullet, .. } => BlockView::Paragraph {
                         runs: runs(r),
                         bullet,
                     },

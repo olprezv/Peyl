@@ -149,3 +149,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   - plusieurs dossiers indexés (changement du manifeste) ;
   - installeur NSIS jamais construit ;
   - redimensionnement d'une fenêtre sans bordure non vérifié.
+
+## Jalon 19 en cours (branche `jalon19`, 2026-11-15)
+- Fait et commité : MANIFEST v4 (version de l extraction), en-têtes DOCX, OCR des images DOCX/PPTX, pages à l envers (osd + GDI+), images PDF ICCBased, purge du cache OCR corrigée, fautes dans le suffixe (27/30 au lieu de 17/30, `tests/fautes.rs`), formats Excel (`extract/numfmt.rs`), diapositives à leur place côté cœur (`Section::layout`).
+- WAND écarté sur mesure : OR de 5 mots très fréquents 36 ms dont 17 ms de score ; ET sous 4 ms.
+- Reste : afficher `layout` dans `crates/app/src/document.rs`, `ui/src/api.ts`, `OfficeView.vue` et le faux pont de `tools/apercu-ui` ; écrire `docs/jalon19.md` ; mettre à jour `docs/jalon2.md`, `docs/jalon5.md` (MANIFEST v4), `CLAUDE.md` (gdiplus) ; fusionner ; refaire l installeur.
