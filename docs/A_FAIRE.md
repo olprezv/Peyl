@@ -27,6 +27,29 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
+- **Jalon 18 commencé (2026-11-15), à reprendre UN PAR UN à la main** (demande de l'auteur :
+  « tout d'un coup », puis sous-agents arrêtés faute de jetons). Quatre branches locales,
+  chacune avec un seul commit `wip`, **non vérifié** (ni fmt, ni clippy, ni tests, ni
+  `npm run build`), chacune dans un worktree sous `.claude/worktrees/agent-*` :
+  - `jalon18-racines` (5 fichiers, store seulement : MANIFEST v3 avec `roots: Vec`, nouveaux
+    segments à racine vide = chemins absolus, anciens lisibles ; reste : sync, watcher,
+    catalogue, engine, réglages, interface, **emplacement de l'index** (copier, vérifier,
+    puis supprimer), crochet NSIS, docs jalon2/jalon5) — **à fusionner en premier** ;
+  - `jalon18-corbeille` (10 fichiers, le plus avancé : `core/src/recycle.rs` lecture des
+    `$I`, `app/src/trash.rs`, `ui/src/explorer/RecycleBin.vue` ; restaurer sans écraser,
+    jamais vider ni supprimer définitivement ; restait : main.rs) ;
+  - `jalon18-presse-papiers` (8 fichiers : `core/src/clipboard.rs` DROPFILES, FFI
+    presse-papiers dans win32.rs ; restait : api.ts et ExplorerApp.vue) ;
+  - `jalon18-filtres-fenetre` (7 fichiers : `taille:` et `dans:` dans query/filter.rs et
+    names.rs, `core/tests/filters.rs` ; restait : aide CLI et interface, puis **fenêtre de
+    l'explorateur retenue** dans `<données>/fenetre.json`, pas encore commencée).
+  - Méthode : pour chaque branche, `git diff main..jalon18-x`, relire, terminer, puis
+    fmt/clippy/tests/`npm run build` dans le worktree (préparer : `cmd /c mklink /J
+    ui\node_modules D:\Code\IndexFiles\ui\node_modules`, `npm run build` ; la retirer avant
+    commit), fusionner dans `main`, écrire sa partie de `docs/jalon18.md`. Les consignes
+    données aux agents (ne jamais lancer l'application, pas de nouvelle dépendance, pas de
+    test sur la vraie Corbeille ni le vrai presse-papiers, apparence inchangée) restent
+    valables. Supprimer les worktrees à la fin (`git worktree remove`).
 - **Jalon 17 terminé (2026-11-14)** : `docs/jalon17.md`. Recherche par nom partout
   (catalogue en mémoire, fenêtre de recherche comprise ; clavier rendu à la barre après un
   clic) ; bouton Corbeille sur l'accueil ; vitesse d'ouverture : une image pour tous les
