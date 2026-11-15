@@ -73,7 +73,8 @@ est écrit de zéro.
     à gauche), grille de vignettes (Windows pour tout, PDF par `Windows.Data.Pdf`), aperçu
     en grand (Espace), accueil éditable (`home.json`), ambiance « atelier ». Arbre et volet
     d'aperçu retirés. **✔ terminé** (explication : `docs/jalon14.md`)
-   - Pas encore validés par l'auteur : l'accueil en cartes et l'ambiance « atelier ».
+   - Accueil en cartes, ambiance « atelier » et apparence générale : validés par l'auteur
+     le 2026-11-14 (« en soi ça me va »).
 15. Vignettes : deux threads (file à deux étages, pages d'abord), cache sur le disque
     (`<données>/vignettes`, 256 Mo). Aperçu Office (`IPreviewHandler`) essayé par une
     sonde puis écarté : il lance Word/PowerPoint invisibles, et Word ne se referme pas.

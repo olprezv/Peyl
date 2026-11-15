@@ -37,8 +37,9 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   l'application installée, même avec `INDEXFILES_DATA_DIR` ; `mesure-explorateur.ps1`
   impose la vue (`-Vue`). Faire fermer l'application installée avant de mesurer.
 - Avis de l'auteur sur le jalon 16 : « bien plus rapide » ; Norl marche (un bogue de
-  clavier de la fenêtre de recherche, corrigé au jalon 17). **Pas encore validés** :
-  l'accueil en cartes par matière et l'ambiance « atelier ».
+  clavier de la fenêtre de recherche, corrigé au jalon 17). **Validés le 2026-11-14** :
+  l'accueil en cartes par matière, l'ambiance « atelier » et l'apparence en général
+  (« en soi ça me va »).
 - Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9 ; mesure par
   l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
