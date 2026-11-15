@@ -378,27 +378,25 @@ fn put_deltas(out: &mut Vec<u8>, values: &[u32]) {
 /// aucun document.
 fn common_base(docs: &[&DocMeta]) -> PathBuf {
     let mut parents = docs.iter().map(|d| d.path.parent().unwrap_or(Path::new("")));
-    let Some(first) = parents.next() else {
+    let Some(mut common) = parents.next() else {
         return PathBuf::new();
     };
-    let mut common: Vec<std::path::Component<'_>> = first.components().collect();
+    // Un ancêtre obtenu par `parent()` est une tranche du chemin d'origine :
+    // `base.join(relatif)` redonne exactement le chemin (séparateurs compris).
     for parent in parents {
-        let same = common
-            .iter()
-            .zip(parent.components())
-            .take_while(|(a, b)| **a == *b)
-            .count();
-        common.truncate(same);
-        if common.is_empty() {
-            break;
+        while !parent.starts_with(common) {
+            match common.parent() {
+                Some(up) => common = up,
+                None => return PathBuf::new(),
+            }
         }
     }
     // Sans racine (`C:` seul, ou un chemin relatif), `base.join(relatif)` ne
     // redonnerait pas le chemin : on garde alors les chemins absolus.
-    if !common.iter().any(|c| matches!(c, std::path::Component::RootDir)) {
+    if !common.has_root() {
         return PathBuf::new();
     }
-    common.iter().collect()
+    common.to_path_buf()
 }
 
 /// Encode la section DOCS. `root` vide (écrivain du jalon 18) : la racine
@@ -1129,6 +1127,31 @@ pub fn decode_ordinals(payload: &[u8], term_count: usize) -> Result<Vec<TermId>,
 mod tests {
     use super::*;
     use crate::extract::text::from_string;
+
+    /// Jalon 18 : la racine écrite est le dossier commun aux documents, ou
+    /// rien s'ils sont sur deux lecteurs ; les chemins relus sont les mêmes.
+    #[test]
+    fn dossier_commun_des_documents() {
+        let doc = |path: &str| DocMeta {
+            path: PathBuf::from(path),
+            language: Language::French,
+            token_count: 1,
+            locations: LocationMap::new(UnitKind::Line, vec![0]),
+            stamp: FileStamp::default(),
+        };
+        let same = [doc(r"C:\Cours\Maths\a.txt"), doc(r"C:\Cours\Physique\b.txt")];
+        let disjoint = [doc(r"C:\Cours\a.txt"), doc(r"D:\Projets\b.txt")];
+        for (docs, base) in [(&same[..], r"C:\Cours"), (&disjoint[..], "")] {
+            let refs: Vec<&DocMeta> = docs.iter().collect();
+            if cfg!(windows) {
+                assert_eq!(common_base(&refs), PathBuf::from(base));
+            }
+            let (root, decoded) = decode_docs(&encode_docs(docs.iter(), Path::new(""))).unwrap();
+            assert_eq!(root, common_base(&refs));
+            assert_eq!(decoded, docs);
+        }
+        assert_eq!(common_base(&[]), PathBuf::new());
+    }
 
     /// Un segment écrit au fil de l'eau dans un fichier (jalon 8) est
     /// identique, octet pour octet, au segment encodé en mémoire.

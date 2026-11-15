@@ -288,7 +288,11 @@ mod tests {
         assert!(inner.contains("déjà dans"), "{inner}");
         // Dans l'autre sens aussi.
         assert!(check_roots(&[p(r"C:\Cours\Maths"), p(r"C:\Cours")]).is_err());
-        assert!(check_roots(&[p(r"C:\Cours"), p(r"C:\Cours")]).unwrap_err().contains("deux fois"));
+        assert!(
+            check_roots(&[p(r"C:\Cours"), p(r"C:\Cours")])
+                .unwrap_err()
+                .contains("deux fois")
+        );
         if cfg!(windows) {
             assert!(check_roots(&[p(r"C:\Cours"), p(r"c:\cours\maths")]).is_err());
         }

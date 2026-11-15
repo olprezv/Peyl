@@ -197,7 +197,7 @@ impl Index {
         let empty = || {
             let manifest = Manifest {
                 generation: 0,
-                root: Some(root.to_path_buf()),
+                roots: Some(roots.to_vec()),
                 ocr,
                 segments: Vec::new(),
                 failures: Vec::new(),
@@ -205,10 +205,6 @@ impl Index {
             DiskIndex::assemble(dir, &manifest, Vec::new()).expect("index vide")
         };
         let (snapshot, reason) = match DiskIndex::open(dir) {
-            Ok(snap) if snap.root() != root => {
-                let other = snap.root().to_path_buf();
-                (snap, Some(Rebuild::OtherRoot(other)))
-            }
             Ok(snap) if snap.ocr() != ocr => (snap, Some(Rebuild::OcrChanged)),
             Ok(snap) => (snap, None),
             Err(StoreError::NotFound(_)) => (empty(), None),
@@ -248,7 +244,7 @@ impl Index {
             parts,
             next_number: last + 1,
             reserved: HashSet::new(),
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             ocr,
             rebuild: atomic,
             manifest,
@@ -276,8 +272,14 @@ impl Index {
         &self.dir
     }
 
-    pub fn root(&self) -> PathBuf {
-        self.lock().root.clone()
+    /// Les dossiers indexés (jalon 18), dans l'ordre des réglages.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.lock().roots.clone()
+    }
+
+    /// Le dossier indexé qui contient `path`.
+    pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
+        super::root_of(&self.lock().roots, path).map(Path::to_path_buf)
     }
 
     /// Pourquoi l'index sera reconstruit en entier, le cas échéant.
@@ -337,14 +339,35 @@ impl Index {
         known
     }
 
+    /// Les fichiers indexés et les échecs notés **hors de tous** les dossiers
+    /// indexés (jalon 18 : un dossier retiré des réglages). Vides si l'index va
+    /// être reconstruit.
+    pub fn outside_roots(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let state = self.lock();
+        if state.rebuild {
+            return (Vec::new(), Vec::new());
+        }
+        let outside = |path: &Path| super::root_of(&state.roots, path).is_none();
+        let mut docs: Vec<PathBuf> = state.by_path.keys().filter(|p| outside(p)).cloned().collect();
+        docs.sort();
+        let failures = state
+            .manifest
+            .failures
+            .iter()
+            .filter(|f| outside(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        (docs, failures)
+    }
+
     /// Écrit un lot de documents en segment, sans le valider.
     pub fn stage(&self, batch: &InMemoryIndex) -> Result<Staged, StoreError> {
-        let (name, root) = {
-            let mut state = self.lock();
-            let name = state.allocate();
-            (name, state.root.clone())
-        };
-        let staged = self.write_segment(&name, |writer| Ok(segment::encode_into(batch, &root, writer)?));
+        let name = self.lock().allocate();
+        // Racine vide : le segment prend le dossier commun à ses documents
+        // (jalon 18, voir `segment::encode_docs`).
+        let staged = self.write_segment(&name, |writer| {
+            Ok(segment::encode_into(batch, Path::new(""), writer)?)
+        });
         if staged.is_err() {
             self.lock().reserved.remove(&name);
         }
@@ -411,7 +434,8 @@ impl Index {
         commit: Commit,
     ) -> Result<CommitReport, StoreError> {
         let rebuild = state.rebuild;
-        let mut changed = rebuild;
+        // Des racines changées (jalon 18) suffisent à écrire un manifeste.
+        let mut changed = rebuild || state.manifest.roots.as_deref() != Some(state.roots.as_slice());
         let mut segments: Vec<Pending> = if rebuild {
             Vec::new()
         } else {
@@ -520,7 +544,7 @@ impl Index {
         let generation = (state.manifest.generation + 1).max(state.next_number - 1);
         let manifest = Manifest {
             generation,
-            root: Some(state.root.clone()),
+            roots: Some(state.roots.clone()),
             ocr: state.ocr,
             segments: parts
                 .iter()
@@ -570,7 +594,7 @@ impl Index {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
         };
-        let (inputs, name, root) = {
+        let (inputs, name) = {
             let mut state = self.lock();
             if state.rebuild {
                 return Ok(None);
@@ -588,13 +612,13 @@ impl Index {
                 return Ok(None);
             };
             let inputs: Vec<Arc<Part>> = chosen.iter().map(|&i| state.parts[i].clone()).collect();
-            (inputs, state.allocate(), state.root.clone())
+            (inputs, state.allocate())
         };
         let result = (|| {
             let refs: Vec<&Part> = inputs.iter().map(Arc::as_ref).collect();
             let mut remap = Vec::new();
             let staged = self.write_segment(&name, |writer| {
-                let merged = merge::merge(&refs, &root, writer)?;
+                let merged = merge::merge(&refs, Path::new(""), writer)?;
                 remap = merged.remap;
                 Ok(merged.docs)
             })?;

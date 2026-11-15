@@ -7,7 +7,8 @@ export type Phase = "noFolder" | "indexing" | "watching" | "readOnly" | "error";
 
 export interface Status {
   phase: Phase;
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés (plusieurs). */
+  roots: string[];
   docs: number;
   generation: number;
   ocr: boolean;
@@ -64,7 +65,8 @@ export interface Snippet {
 }
 
 export interface Settings {
-  root: string | null;
+  /** Jalon 18 : les dossiers indexés, jamais l'un dans l'autre. */
+  roots: string[];
   ocr: boolean;
   tesseract: string | null;
   excludes: string[];

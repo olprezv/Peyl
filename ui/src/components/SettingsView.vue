@@ -59,22 +59,49 @@ const cacheText = computed(() => {
   return `${n} vignette${n > 1 ? "s" : ""} gardée${n > 1 ? "s" : ""} sur le disque (${mo < 10 ? mo.toFixed(1) : Math.round(mo)} Mo sur 256).`;
 });
 
-/** Un autre dossier ou une autre option OCR reconstruit l'index. */
+/** Une autre option OCR reconstruit l'index (jalon 18 : un dossier ajouté ou
+ * retiré, non). */
 const rebuilds = computed(() => {
   const before = view.value?.settings;
   const after = draft.value;
   if (!before || !after) return false;
-  return before.root !== null && (before.root !== after.root || before.ocr !== after.ocr);
+  return before.roots.length > 0 && before.ocr !== after.ocr;
 });
+
+/** Les dossiers retirés : leurs documents quittent l'index. */
+const removed = computed(() => {
+  const before = view.value?.settings;
+  const after = draft.value;
+  if (!before || !after) return [];
+  return before.roots.filter((r) => !after.roots.includes(r));
+});
+
+const needsConfirm = computed(() => rebuilds.value || removed.value.length > 0);
+
+/** Dossier à ajouter, tapé à la main. */
+const typed = ref("");
+
+function addRoot(folder: string) {
+  const path = folder.trim();
+  if (!path || !draft.value) return;
+  const key = path.toLowerCase();
+  if (!draft.value.roots.some((r) => r.toLowerCase() === key)) draft.value.roots.push(path);
+  typed.value = "";
+}
+
+function removeRoot(i: number) {
+  draft.value?.roots.splice(i, 1);
+}
 
 async function choose() {
   const folder = await api.pickFolder();
-  if (folder && draft.value) draft.value.root = folder;
+  if (folder) addRoot(folder);
 }
 
 async function save(confirmed = false) {
   if (!draft.value) return;
-  if (rebuilds.value && !confirmed) {
+  if (typed.value.trim()) addRoot(typed.value);
+  if (needsConfirm.value && !confirmed) {
     confirming.value = true;
     return;
   }
@@ -118,12 +145,29 @@ function onKey(e: KeyboardEvent) {
       <p v-if="view.warning" class="warning">{{ view.warning }}</p>
 
       <div class="field">
-        <label for="root">Dossier indexé</label>
+        <label for="root">Dossiers indexés</label>
+        <ul v-if="draft.roots.length" class="roots">
+          <li v-for="(r, i) in draft.roots" :key="r" class="row">
+            <span class="root-path" :title="r">{{ r }}</span>
+            <button type="button" class="secondary" :aria-label="`Retirer ${r}`" @click="removeRoot(i)">Retirer</button>
+          </li>
+        </ul>
         <div class="row">
-          <input id="root" v-model="draft.root" type="text" spellcheck="false" placeholder="D:\Cours" />
-          <button type="button" class="secondary" @click="choose">Parcourir…</button>
+          <input
+            id="root"
+            v-model="typed"
+            type="text"
+            spellcheck="false"
+            placeholder="D:\Cours"
+            aria-label="Dossier à ajouter"
+            @keydown.enter.prevent="addRoot(typed)"
+          />
+          <button type="button" class="secondary" @click="choose">Ajouter un dossier…</button>
         </div>
-        <p class="hint">Tout ce qu'il contient est indexé, sous-dossiers compris, puis tenu à jour.</p>
+        <p class="hint">
+          Tout ce qu'ils contiennent est indexé, sous-dossiers compris, puis tenu à jour. Un dossier ne peut pas être
+          dans un autre.
+        </p>
       </div>
 
       <div class="field">
@@ -194,11 +238,20 @@ function onKey(e: KeyboardEvent) {
 
       <div v-if="confirming" class="confirm" role="alertdialog" aria-labelledby="confirm-text">
         <p id="confirm-text">
-          Changer de dossier ou d'option OCR reconstruit l'index : tout est relu, ce qui peut prendre plusieurs
-          minutes. La recherche reste possible dans l'ancien index pendant ce temps.
+          <template v-if="removed.length">
+            {{ removed.length > 1 ? "Ces dossiers ne seront plus indexés" : "Ce dossier ne sera plus indexé" }} :
+            {{ removed.join(", ") }}. Leurs fichiers restent sur le disque ; seule la recherche dans leur contenu
+            disparaît.
+          </template>
+          <template v-if="rebuilds">
+            Changer l'option OCR reconstruit l'index : tout est relu, ce qui peut prendre plusieurs minutes. La
+            recherche reste possible dans l'ancien index pendant ce temps.
+          </template>
         </p>
         <div class="row">
-          <button type="button" class="primary" @click="save(true)">Reconstruire l'index</button>
+          <button type="button" class="primary" @click="save(true)">
+            {{ rebuilds ? "Reconstruire l'index" : "Retirer de l'index" }}
+          </button>
           <button type="button" class="secondary" @click="confirming = false">Annuler</button>
         </div>
       </div>
@@ -289,6 +342,28 @@ h1 {
 .row {
   display: flex;
   gap: 8px;
+}
+
+/* Jalon 18 : la liste des dossiers indexés. */
+.roots {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.roots li {
+  align-items: center;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.root-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 13px / 1.5 var(--code);
 }
 
 input[type="text"],

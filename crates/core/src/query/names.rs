@@ -177,7 +177,8 @@ pub struct Patch {
 /// Tous les fichiers et dossiers sous une racine, triés par chemin.
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    root: PathBuf,
+    /// Les dossiers parcourus (jalon 18 : tous les dossiers indexés).
+    roots: Vec<PathBuf>,
     /// Triés par chemin (ordre des composants : le contenu d'un dossier suit
     /// immédiatement le dossier).
     items: Vec<Item>,
@@ -239,9 +240,9 @@ fn walk_into(
 
 impl Catalog {
     /// Un catalogue vide de `root` (en attendant le parcours).
-    pub fn empty(root: &Path) -> Catalog {
+    pub fn empty(roots: &[PathBuf]) -> Catalog {
         Catalog {
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             items: Vec::new(),
             complete: false,
         }
@@ -250,18 +251,28 @@ impl Catalog {
     /// Parcourt `root` (sans la racine elle-même), sans entrer dans les
     /// dossiers exclus. Les liens symboliques ne sont pas suivis.
     pub fn scan(root: &Path, excludes: &[String], limits: ScanLimits) -> Catalog {
+        Catalog::scan_roots(std::slice::from_ref(&root.to_path_buf()), excludes, limits)
+    }
+
+    /// Comme [`Catalog::scan`], pour plusieurs dossiers (jalon 18 : les
+    /// dossiers indexés, jamais l'un dans l'autre). Les bornes valent pour
+    /// l'ensemble.
+    pub fn scan_roots(roots: &[PathBuf], excludes: &[String], limits: ScanLimits) -> Catalog {
         let mut items = Vec::new();
-        let complete = walk_into(root, false, excludes, limits, Instant::now(), &mut items);
+        let start = Instant::now();
+        let complete = roots
+            .iter()
+            .all(|root| walk_into(root, false, excludes, limits, start, &mut items));
         items.sort_by(|a, b| a.named.path.cmp(&b.named.path));
         Catalog {
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             items,
             complete,
         }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     pub fn len(&self) -> usize {
@@ -287,8 +298,11 @@ impl Catalog {
     /// Relit sur le disque les chemins `changed` (donnés par le watcher) :
     /// un chemin disparu sera retiré avec son contenu ; un dossier apparu (ou
     /// déplacé ici) est parcouru en entier. Ne touche pas au catalogue.
-    pub fn collect(root: &Path, excludes: &[String], changed: &[PathBuf]) -> Patch {
-        let mut changed: Vec<&PathBuf> = changed.iter().filter(|p| relevant(root, p, excludes)).collect();
+    pub fn collect(roots: &[PathBuf], excludes: &[String], changed: &[PathBuf]) -> Patch {
+        let mut changed: Vec<&PathBuf> = changed
+            .iter()
+            .filter(|p| roots.iter().any(|root| relevant(root, p, excludes)))
+            .collect();
         changed.sort();
         changed.dedup();
         let mut patch = Patch::default();
@@ -357,7 +371,7 @@ impl Catalog {
         };
         // Le contenu d'un dossier est contigu : on ne parcourt que lui.
         let range = match scope {
-            Some(scope) if scope != self.root => {
+            Some(scope) if self.roots.len() != 1 || scope != self.roots[0] => {
                 let start = self
                     .items
                     .partition_point(|item| item.named.path.as_path() < scope);
@@ -483,7 +497,7 @@ mod tests {
     }
 
     fn found(catalog: &Catalog, input: &str, scope: Option<&Path>) -> Vec<String> {
-        let root = catalog.root().to_path_buf();
+        let root = catalog.roots()[0].clone();
         catalog
             .search(input, scope, 50)
             .0
@@ -559,7 +573,7 @@ mod tests {
             // Hors de la racine : ignoré.
             std::env::temp_dir(),
         ];
-        let patch = Catalog::collect(&dir, &[], &changed);
+        let patch = Catalog::collect(std::slice::from_ref(&dir), &[], &changed);
         catalog.apply(patch);
         assert_eq!(found(&catalog, "b.pdf", None), Vec::<String>::new());
         assert_eq!(found(&catalog, "d.png", None), ["Nouveau/Sous/d.png"]);
@@ -571,7 +585,11 @@ mod tests {
 
         // Un fichier dont le contenu change : une seule entrée, la plus récente.
         std::fs::write(dir.join("Cours/a.txt"), b"plus long").unwrap();
-        catalog.apply(Catalog::collect(&dir, &[], &[dir.join("Cours").join("a.txt")]));
+        catalog.apply(Catalog::collect(
+            std::slice::from_ref(&dir),
+            &[],
+            &[dir.join("Cours").join("a.txt")],
+        ));
         let (hits, total) = catalog.search("a.txt", None, 5);
         assert_eq!(total, 1);
         assert_eq!(hits[0].stamp.size, 9);

@@ -166,13 +166,27 @@ fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> Result<SettingsView, String> {
-    if let Some(root) = &settings.root
-        && !root.is_dir()
-    {
-        return Err(format!("« {} » n'est pas un dossier", root.display()));
-    }
-    settings.excludes.retain(|e| !e.trim().is_empty());
+    settings = settings.normalized();
     let previous = state.settings.lock().unwrap().clone();
+    // Jalon 18 : plusieurs dossiers. Un dossier nouveau doit exister ; un
+    // dossier déjà indexé et introuvable (disque débranché) peut rester.
+    let mut roots = Vec::with_capacity(settings.roots.len());
+    for root in &settings.roots {
+        if !root.is_dir() && !previous.roots.contains(root) {
+            return Err(format!("« {} » n'est pas un dossier", root.display()));
+        }
+        let root = if root.is_dir() {
+            engine::disk_path(root)
+        } else {
+            root.clone()
+        };
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    indexfiles_core::store::check_roots(&roots)?;
+    settings.roots = roots;
+    settings.excludes.retain(|e| !e.trim().is_empty());
     settings
         .save(&state.paths.settings())
         .map_err(|e| e.to_string())?;
@@ -654,7 +668,8 @@ fn home_get(state: State<'_, AppState>) -> home::HomeView {
 fn home_view(state: &AppState) -> home::HomeView {
     let saved = state.home.lock().unwrap().clone();
     let customized = saved.is_some();
-    let config = saved.unwrap_or_else(|| home::HomeConfig::defaults(state.engine.root().as_deref()));
+    let config = saved
+        .unwrap_or_else(|| home::HomeConfig::defaults(state.engine.roots().first().map(PathBuf::as_path)));
     home::view(&config, customized, explorer::places(&state.engine).drives)
 }
 
@@ -1015,10 +1030,10 @@ fn main() {
             let (mut settings, warning) = Settings::load(&paths.settings());
             // Premier lancement après le CLI : on reprend son index (même
             // dossier, même option OCR) au lieu de le reconstruire.
-            if settings.root.is_none()
-                && let Some((root, ocr)) = Engine::existing_index(&paths.index())
+            if settings.roots.is_empty()
+                && let Some((roots, ocr)) = Engine::existing_index(&paths.index())
             {
-                settings.root = Some(root);
+                settings.roots = roots;
                 settings.ocr = ocr;
                 let _ = settings.save(&paths.settings());
             }

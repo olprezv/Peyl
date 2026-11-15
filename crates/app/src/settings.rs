@@ -21,7 +21,12 @@ pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+Space";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
-    /// Le dossier indexé (un seul par index, comme le CLI).
+    /// Les dossiers indexés (jalon 18 : plusieurs, jamais l'un dans l'autre),
+    /// dans un seul index.
+    pub roots: Vec<PathBuf>,
+    /// Jalons 6 à 17 : le seul dossier indexé. Lu dans un ancien fichier, puis
+    /// versé dans `roots` ([`Settings::load`]) ; jamais réécrit.
+    #[serde(skip_serializing)]
     pub root: Option<PathBuf>,
     /// OCR des images et des PDF scannés (désactivé par défaut).
     pub ocr: bool,
@@ -59,6 +64,7 @@ impl Default for Previews {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            roots: Vec::new(),
             root: None,
             ocr: false,
             tesseract: None,
@@ -143,7 +149,14 @@ impl Settings {
     }
 
     /// Valeurs vides remplacées par les valeurs par défaut.
-    fn normalized(mut self) -> Settings {
+    pub fn normalized(mut self) -> Settings {
+        // Un ancien fichier (jalon 17) : son dossier devient le premier.
+        if let Some(root) = self.root.take()
+            && !self.roots.contains(&root)
+        {
+            self.roots.insert(0, root);
+        }
+        self.roots.retain(|r| !r.as_os_str().is_empty());
         if self.shortcut.trim().is_empty() {
             self.shortcut = DEFAULT_SHORTCUT.to_string();
         }
@@ -152,9 +165,10 @@ impl Settings {
     }
 
     /// Vrai si passer de `self` à `other` demande de rouvrir l'index (et donc,
-    /// pour un autre dossier ou une autre option OCR, de le reconstruire).
+    /// pour une autre option OCR, de le reconstruire ; un dossier ajouté ou
+    /// retiré ne reconstruit rien, jalon 18).
     pub fn index_changes(&self, other: &Settings) -> bool {
-        self.root != other.root
+        self.roots != other.roots
             || self.ocr != other.ocr
             || self.tesseract != other.tesseract
             || self.excludes != other.excludes
@@ -194,7 +208,7 @@ mod tests {
         let dir = scratch("aller-retour");
         let path = dir.join("settings.json");
         let s = Settings {
-            root: Some(PathBuf::from(r"D:\Cours")),
+            roots: vec![PathBuf::from(r"D:\Cours"), PathBuf::from(r"C:\Projets")],
             ocr: true,
             excludes: vec!["*.log".into()],
             ..Settings::default()
@@ -205,8 +219,42 @@ mod tests {
         fs::write(&path, r#"{"root": "D:\\Cours", "shortcut": ""}"#).unwrap();
         let (s, warning) = Settings::load(&path);
         assert!(warning.is_none());
-        assert_eq!(s.root, Some(PathBuf::from(r"D:\Cours")));
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
+        // Jalon 18 : l'ancien dossier unique devient la liste, et n'est plus écrit.
+        assert_eq!(s.roots, vec![PathBuf::from(r"D:\Cours")]);
+        assert_eq!(s.root, None);
+        s.save(&path).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("\"roots\"") && !written.contains("\"root\""),
+            "{written}"
+        );
+        assert_eq!(Settings::load(&path).0, s);
+    }
+
+    /// Le fichier tel que l'écrivait le jalon 17 (tous les champs).
+    #[test]
+    fn reglages_du_jalon_17() {
+        let dir = scratch("jalon17");
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{
+  "root": "D:\\Cours",
+  "ocr": false,
+  "tesseract": null,
+  "excludes": ["brouillons"],
+  "shortcut": "Alt+Shift+Space",
+  "autostart": true,
+  "previews": { "thumbnails": true, "full": false }
+}"#,
+        )
+        .unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(s.roots, vec![PathBuf::from(r"D:\Cours")]);
+        assert_eq!(s.excludes, vec!["brouillons".to_string()]);
+        assert!(s.autostart && !s.previews.full);
     }
 
     #[test]

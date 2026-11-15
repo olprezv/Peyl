@@ -179,40 +179,79 @@ pub fn sync_paths(
     scopes: &[PathBuf],
     options: &BuildOptions,
 ) -> Result<SyncReport, StoreError> {
-    let root = index.root();
-    if !root.is_dir() {
-        return Err(StoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("dossier indexé introuvable : {}", root.display()),
-        )));
-    }
+    sync_scopes(index, scopes, options, false)
+}
+
+/// Réconcilie **tous** les dossiers indexés (jalon 18) : démarrage du
+/// watcher, commande `index`, « tout reparcourir ». C'est aussi la seule passe
+/// qui retire les documents et les échecs **hors de toutes les racines** (un
+/// dossier retiré des réglages) : un lot du watcher ne voit que ses chemins.
+///
+/// Un dossier indexé introuvable (disque débranché) est sauté, noté dans
+/// [`SyncReport::failed`], et ses documents sont gardés ; si **tous** le
+/// sont, la passe échoue, comme avant le jalon 18.
+pub fn sync_all(index: &Index, options: &BuildOptions) -> Result<SyncReport, StoreError> {
+    sync_scopes(index, &index.roots(), options, true)
+}
+
+fn sync_scopes(
+    index: &Index,
+    scopes: &[PathBuf],
+    options: &BuildOptions,
+    prune: bool,
+) -> Result<SyncReport, StoreError> {
+    let roots = index.roots();
     let mut report = SyncReport {
         generation: index.snapshot().generation(),
         ..SyncReport::default()
     };
+    // Un dossier indexé introuvable n'est pas un dossier vide : on n'y touche
+    // pas. Tous introuvables : une erreur (rien ne peut être réconcilié).
+    let missing: Vec<&PathBuf> = roots.iter().filter(|r| !r.is_dir()).collect();
+    if !roots.is_empty() && missing.len() == roots.len() {
+        let list: Vec<String> = missing.iter().map(|r| r.display().to_string()).collect();
+        return Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("dossier indexé introuvable : {}", list.join(", ")),
+        )));
+    }
     let index_dir = std::path::absolute(index.dir()).unwrap_or_else(|_| index.dir().to_path_buf());
-    // Les chemins utiles : dans le dossier indexé, hors du dossier d'index,
-    // avec la casse réelle du disque, et sans ceux qu'un autre couvre déjà.
-    let mut wanted: Vec<PathBuf> = scopes
-        .iter()
-        .filter(|s| s.starts_with(&root) && !s.starts_with(&index_dir))
-        .map(|s| walk::disk_case(&root, s))
-        .collect();
+    // Les chemins utiles : dans un dossier indexé présent, hors du dossier
+    // d'index, avec la casse réelle du disque, et sans ceux qu'un autre couvre
+    // déjà.
+    let mut wanted: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for scope in scopes {
+        let Some(root) = crate::store::root_of(&roots, scope) else {
+            continue;
+        };
+        if scope.starts_with(&index_dir) {
+            continue;
+        }
+        if missing.iter().any(|m| m.as_path() == root) {
+            let entry = (root.to_path_buf(), "dossier indexé introuvable".to_string());
+            if !report.failed.contains(&entry) {
+                report.failed.push(entry);
+            }
+            continue;
+        }
+        wanted.push((walk::disk_case(root, scope), root.to_path_buf()));
+    }
     wanted.sort();
-    let mut scopes: Vec<PathBuf> = Vec::with_capacity(wanted.len());
-    for scope in wanted {
-        if !scopes.last().is_some_and(|parent| scope.starts_with(parent)) {
-            scopes.push(scope);
+    let mut scopes: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(wanted.len());
+    for (scope, root) in wanted {
+        if !scopes.last().is_some_and(|(parent, _)| scope.starts_with(parent)) {
+            scopes.push((scope, root));
         }
     }
-    if scopes.is_empty() {
+    if scopes.is_empty() && !prune {
         return Ok(report);
     }
+    let paths: Vec<PathBuf> = scopes.iter().map(|(scope, _)| scope.clone()).collect();
 
     let mut pass = Pass {
         index,
         options,
-        known: index.known(&scopes),
+        known: index.known(&paths),
         rebuilding: index.is_rebuilding(),
         seen: HashSet::new(),
         incomplete: Vec::new(),
@@ -222,6 +261,13 @@ pub fn sync_paths(
         commit: Commit::default(),
         report: &mut report,
     };
+    if prune && !pass.rebuilding {
+        // Hors de toutes les racines : un dossier retiré des réglages.
+        let (docs, failures) = index.outside_roots();
+        pass.report.removed += docs.len();
+        pass.commit.removed.extend(docs);
+        pass.commit.forget_failures.extend(failures);
+    }
     let cancelled = || {
         options
             .cancel
@@ -230,10 +276,10 @@ pub fn sync_paths(
     };
     std::thread::scope(|threads| -> Result<(), StoreError> {
         let mut pipeline = Pipeline::new(threads, options);
-        'scopes: for scope in &scopes {
+        'scopes: for (scope, root) in &scopes {
             // Un chemin exclu (`.git`, `node_modules`…) n'est pas parcouru : ce
             // que l'index y aurait est retiré.
-            if scope_excluded(&root, scope, &options.excludes) {
+            if scope_excluded(root, scope, &options.excludes) {
                 continue;
             }
             match fs::symlink_metadata(scope) {
@@ -247,7 +293,7 @@ pub fn sync_paths(
                     // tout le dossier indexé (démarrage, `index`) : un lot du
                     // watcher vise des fichiers qui viennent de changer, peut-être
                     // encore ouverts, dont l'entrée de dossier peut être en retard.
-                    let trust_listing = *scope == root;
+                    let trust_listing = scope == root;
                     let mut entries = walk::listed(scope, &options.excludes);
                     loop {
                         let start = Instant::now();
@@ -290,7 +336,7 @@ pub fn sync_paths(
         }
         // Ce qui n'a pas été parcouru n'a pas été vu : on ne supprime rien, on
         // valide ce qui a été lu.
-        pass.incomplete.extend(scopes.iter().cloned());
+        pass.incomplete.extend(paths.iter().cloned());
     }
     pass.finish()?;
     report.ocr = options.ocr.as_ref().map(Ocr::stats);
