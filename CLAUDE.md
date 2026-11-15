@@ -85,8 +85,9 @@ est écrit de zéro.
     **✔ terminé** (explication et mesures : `docs/jalon16.md`)
 17. Recherche par nom partout (catalogue en mémoire de tous les fichiers et dossiers,
     tenu à jour par le watcher ; fenêtre de recherche comprise), Corbeille de Windows
-    depuis l'accueil, vitesse d'ouverture d'un gros dossier. **En pause** : les deux
-    premiers faits, la vitesse à reprendre (explication et état : `docs/jalon17.md`).
+    depuis l'accueil, vitesse d'ouverture d'un gros dossier (une image pour tous les
+    dossiers ordinaires, icônes gardées sur le disque ; mesures qui imposent la vue).
+    **✔ terminé** (explication et mesures : `docs/jalon17.md`)
    - Mesures : fermer d'abord l'application installée (`D:\App\IndexFiles`), sinon son
      instance unique reçoit les arguments de l'essai.
    - La suite (pistes de `docs/jalon16.md` section 9, `docs/jalon11.md` section 11 et

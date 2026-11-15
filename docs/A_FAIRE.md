@@ -1,4 +1,4 @@
-# À faire à la reprise (état au 2026-11-14, jalon 17 en pause)
+# À faire à la reprise (état au 2026-11-14, jalon 17 terminé)
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -27,22 +27,27 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **Jalon 17 en cours, mis en pause par l'auteur (2026-11-14)** : `docs/jalon17.md`.
-  Faits et commités : recherche par nom partout (catalogue en mémoire de tous les fichiers
-  et dossiers, fenêtre de recherche comprise ; clavier rendu à la barre après un clic) ;
-  bouton Corbeille sur l'accueil (ouvre celle de Windows). Installeur reconstruit.
-- **À reprendre** : vitesse à l'ouverture de Téléchargements en vignettes (choix de
-  l'auteur) ; état et plan dans `docs/jalon17.md`, section 4. **Faire fermer l'application
-  installée avant de mesurer** (sinon l'instance unique reçoit les arguments de l'essai).
+- **Jalon 17 terminé (2026-11-14)** : `docs/jalon17.md`. Recherche par nom partout
+  (catalogue en mémoire, fenêtre de recherche comprise ; clavier rendu à la barre après un
+  clic) ; bouton Corbeille sur l'accueil ; vitesse d'ouverture : une image pour tous les
+  dossiers ordinaires et icônes gardées sur le disque (Téléchargements, premier écran :
+  176 → 29 ms en deuxième visite, 570 → 430 ms à froid, mesuré sur le PC fixe).
+  Installeur reconstruit. Rien n'est en cours.
+- **Mesures** : le profil WebView2 (vue, onglets dans `localStorage`) est celui de
+  l'application installée, même avec `INDEXFILES_DATA_DIR` ; `mesure-explorateur.ps1`
+  impose la vue (`-Vue`). Faire fermer l'application installée avant de mesurer.
 - Avis de l'auteur sur le jalon 16 : « bien plus rapide » ; Norl marche (un bogue de
   clavier de la fenêtre de recherche, corrigé au jalon 17). **Pas encore validés** :
   l'accueil en cartes par matière et l'ambiance « atelier ».
-- Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9.
+- Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9 ; mesure sur le
+  portable (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
 - **Réinstaller l'application** avec l'installeur du jalon 17
   (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, dans `D:\App\IndexFiles`,
   là où elle est installée), puis suivre `docs/jalon17.md`, section 6.
+- **Deux onglets ajoutés par mes essais** (`D:\Basics`, `target\bench\gros`) dans
+  l'explorateur installé : les fermer s'ils reviennent (`docs/jalon17.md`, section 4.1).
 - **Norl** : essayer la branche `indexfiles` avec `npm run dev` dans `D:\Code\Norl`, puis
   décider de la PR (la fusionner la publie).
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,

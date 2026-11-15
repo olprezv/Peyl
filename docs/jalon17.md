@@ -1,13 +1,15 @@
-# Jalon 17 : recherche par nom partout, Corbeille, (vitesse : en pause)
+# Jalon 17 : recherche par nom partout, Corbeille, vitesse d'ouverture
 
 Demandé le 2026-11-14, dans cet ordre :
 
 1. **corriger la recherche par nom** : chercher le nom d'un fichier ne le trouvait pas ;
 2. **Corbeille, version simple** : pouvoir y accéder depuis IndexFiles ;
 3. **ouverture d'un gros dossier plus fluide** (Téléchargements, vue en vignettes, sur
-   le portable). **Mis en pause** : mesures commencées, rien de changé (section 4).
+   le portable). Mis en pause, puis repris le même jour (section 4).
 
-Le format de l'index sur disque ne change pas (`VERSION` inchangées).
+Le format de l'index sur disque ne change pas (`VERSION` inchangées). Le cache des
+vignettes sur le disque garde son format (`IFV1`) ; il reçoit seulement des icônes en
+plus (section 4.4).
 
 ## 1. Pourquoi un fichier ne se trouvait pas par son nom
 
@@ -96,38 +98,134 @@ Rendus hors écran vérifiés (`tools/apercu-ui/rendre.sh`) : fenêtre de recher
 sombre), résultats de l'explorateur, accueil (large et étroit). Le bouton Corbeille n'a
 pas été cliqué pour de vrai (il ouvrirait une fenêtre sur l'écran de l'auteur).
 
-## 4. Vitesse à l'ouverture d'un gros dossier : en pause
+## 4. Vitesse à l'ouverture d'un gros dossier
 
-Ce qui a été fait :
+### 4.1 Pourquoi la première mesure donnait 0 vignette
 
-- `tools/mesure-explorateur.ps1` compte maintenant le **CPU et la mémoire des processus
-  WebView2** de l'application (descendants de son processus), qui décodent les images et
-  dessinent la page. Ils n'étaient pas comptés au jalon 16.
-- Dossier d'essai de 3 030 fichiers : `target\bench\gros` (Téléchargements six fois, en
-  liens physiques, sans place prise).
-- **Une seule mesure valable** (`D:\Basics`, 517 entrées, cache vide, 20 s, sans défiler) :
-  CPU application 0,6 s, **CPU WebView2 4,9 s**, mémoire WebView2 privée 205 Mo ;
-  affichage du dossier 90 ms, mais **deux tâches longues** de l'interface (136 ms et
-  83 ms) à l'ouverture ; **0 vignette** produite (au jalon 16 : 25 en 0,6 s) : à
-  comprendre avant toute conclusion (fenêtre cachée ? régression ?).
+Ni une fenêtre cachée ni une régression : **les essais n'étaient pas en vue vignettes.**
+`INDEXFILES_DATA_DIR` sépare les réglages, l'index et le cache des vignettes, mais **pas
+le profil WebView2** (`%LOCALAPPDATA%\fr.indexfiles\EBWebView`), où vit le
+`localStorage`. Or la vue choisie (grandes vignettes, petites, compacte, liste) et les
+onglets de l'explorateur sont rangés dans ce `localStorage`. Un essai reprenait donc la
+dernière vue de l'application installée : la liste, sans aucune vignette.
 
-**Piste principale** : le coût est côté WebView2 (rendu de la page, décodage des images),
-pas dans le Rust ; les deux tâches longues sont des à-coups visibles à l'ouverture.
+Deux conséquences, et leurs corrections :
 
-À faire à la reprise :
+- **Mesures faussées.** `INDEXFILES_PERF` devient une liste séparée par des virgules :
+  `defile` (jalon 16) et maintenant `vue=large|small|compact|list`, qui **impose la vue**
+  (`perf_mode`, `parse_perf` dans `main.rs` ; `perf.ts` ; `ExplorerApp.vue`). Pendant un
+  tel essai, ni la vue ni les onglets ne sont lus ou enregistrés, et un seul onglet
+  s'ouvre, celui de `--explorer`. `tools/mesure-explorateur.ps1` prend `-Vue`
+  (`large` par défaut). La trace d'ouverture d'un dossier donne la vue.
+- **Tes onglets touchés.** Les essais du jalon 17, avant cette correction, ont ajouté
+  deux onglets à ceux que l'application installée rouvre : `D:\Basics` et
+  `D:\Code\IndexFiles\target\bench\gros`. Je n'ai pas modifié ce stockage : ferme ces
+  onglets à la main s'ils apparaissent.
 
-1. Comprendre les 0 vignettes de la mesure (refaire avec `-Defile`, comparer au jalon 16).
-2. Profiler les deux tâches longues (création de ~500 tuiles réactives ? aperçu du premier
-   fichier sélectionné ? icônes ?).
-3. Mesurer `target\bench\gros` (3 030 fichiers).
-4. Pistes : demander d'abord à Windows les vignettes qu'il a **déjà en cache**
-   (`SIIGBF_INCACHEONLY`) ; listes non réactives en profondeur (`shallowRef`/`markRaw`) ;
-   aperçu du premier fichier après l'affichage.
+Deuxième piège, noté dans `CLAUDE.md` : `npm run tauri -- build --no-bundle` ne refait
+pas `ui/dist` (il n'y a pas de `beforeBuildCommand`). Sans `npm run build` d'abord,
+l'application embarque l'ancienne interface.
 
-**Précaution** : l'application installée ne doit pas tourner pendant les mesures. Sinon
-l'instance unique reçoit les arguments de l'essai (`--hidden --explorer <dossier>`) :
-c'est arrivé une fois pendant ce jalon (l'explorateur installé a pu aller, caché, sur
-`target\bench\gros` ; rien n'a été modifié).
+### 4.2 Ce que disent les mesures
+
+Application release, fenêtre cachée, 12 à 15 s par essai. Le premier lancement d'un
+binaire neuf est écarté : une fois, il a donné 2,1 s au lieu de 0,57 s (antivirus).
+
+| Dossier | CPU WebView2 | Tâche longue au démarrage | Liste | Affichage |
+|---|---:|---:|---:|---:|
+| dossier vide | 2,7 s | 68 ms | 18 ms | 19 ms |
+| `D:\Basics` (517 entrées) | 3,1 s | 54 ms | 10 ms | 48 ms |
+| `target\bench\gros` (3 030) | 2,6 s | 51 ms | 32 ms | 34 ms |
+
+- **Le CPU de WebView2 et la tâche longue ne dépendent pas du dossier** : ils sont les
+  mêmes pour un dossier vide. C'est le démarrage de WebView2 et du JavaScript. Les pistes
+  notées à la pause (tuiles réactives, `shallowRef`, aperçu du premier fichier) n'avaient
+  donc rien pour elles : abandonnées.
+- **Seules les vignettes changent avec le contenu** : CPU de l'application 0,3 s →
+  1,1 s, pointe de mémoire 38 → 163 Mo (les modules de vignettes de Windows chargés
+  dans le processus).
+- Avec `-GarderCache` (deuxième visite), le premier écran est complet en **176 ms**,
+  contre **570 ms** à froid. Le problème est donc la première visite d'un dossier, et ce
+  qui reste refait à chaque visite.
+
+### 4.3 Le détail, vignette par vignette
+
+Une ligne de trace par demande faite par un thread (`trace_job`, `thumbs.rs`) : type de
+fichier, attente en file, durée du travail, résultat. Extrait de l'ouverture à froid
+de `D:\Basics` :
+
+```
+vignette .pdf  : attente 288 ms, travail 18 ms, 148×192 vraie
+vignette .pksz : attente 0 ms, travail 128 ms, 192×192 icône
+vignette .     : attente 70 ms, travail 24 ms, 192×192 icône      (un dossier)
+```
+
+- Les **PDF** passent un par un (règle du jalon 16) : 20 à 130 ms chacun, d'où des
+  attentes de 100 à 300 ms. Le total reste correct (570 ms pour l'écran) : la règle reste.
+- Au deuxième passage, **les 176 ms restantes sont toutes des icônes** : 11 dossiers et
+  quelques fichiers sans vraie vignette (`.pksz`, sans extension). Leurs images
+  n'allaient **jamais** dans le cache disque (« une icône se refait vite »), donc elles
+  étaient redemandées à Windows à chaque visite : 8 à 30 ms pour un dossier, jusqu'à
+  156 ms pour un `.pksz` (l'essai de vraie vignette raté, puis l'icône). Pendant ce
+  temps, la tuile montre la petite icône de type, puis change d'aspect quand la grande
+  arrive.
+
+### 4.4 Les deux changements (`crates/app/src/thumbs.rs`)
+
+| Changement | Détail |
+|---|---|
+| **Une image pour tous les dossiers ordinaires** | `thumb_key` : un dossier sans icône à lui a la clé `<taille>\|0\|dossier\|0\|`, partagée. `plain_folder` : Windows ne lit le `desktop.ini` d'un dossier (icône personnalisée, dossiers connus comme Téléchargements) que s'il porte l'attribut **lecture seule ou système** (`PathIsSystemFolder`) ; sans eux, son icône est celle de tous les dossiers. Un dossier à icône garde sa clé à lui. Avant, la clé d'un dossier contenait sa date, qui change à chaque fichier ajouté : une nouvelle demande à chaque fois. |
+| **Une demande par clé** | Plusieurs tuiles qui partagent une clé (des dossiers) dans un même lot : un seul travail, la réponse est recopiée à chaque rang avec son propre chemin. |
+| **Les icônes vont aussi sur le disque** | Sauf l'icône d'un fichier **dans le nuage** (`icons::cloud_only`) : une fois téléchargé, il aura une vraie vignette avec la même date, donc la même clé. Une icône de dossier fait 14 Ko, une fois par taille. |
+
+Limite : si un module de vignettes est installé plus tard pour un type (un lecteur de
+`.pksz`, par exemple), l'icône gardée reste affichée tant que le fichier ne change pas
+ou que le cache ne l'a pas évincée (256 Mo, les moins utilisées d'abord), ou jusqu'à ce
+qu'on vide le cache depuis les réglages.
+
+### 4.5 Mesures, avant et après
+
+`D:\Basics`, vue grandes vignettes, 25 vignettes au premier écran. Mesure : de
+« dossier affiché » à la dernière vignette reçue (nouvelle ligne de
+`mesure-explorateur.ps1`).
+
+| Premier écran complet | Avant | Après |
+|---|---:|---:|
+| à froid (cache vidé) | 570 à 574 ms | **422 à 437 ms** (−25 %) |
+| deuxième visite (cache gardé) | 176 ms | **29 ms** (−84 %) |
+| appels à Windows, deuxième visite | 12 | **0** |
+| CPU de l'application, deuxième visite | 0,6 s | 0,3 s |
+| pointe de mémoire, deuxième visite | 50 Mo | 34 Mo |
+
+Défilement complet de `target\bench\gros` (3 030 fichiers, à froid, `-Defile`) : pire
+écart entre deux pas 19 ms, aucun de plus de 50 ms, 43 vignettes produites (premier et
+dernier écran).
+
+### 4.6 Ce que ces mesures ne disent pas
+
+- **Fenêtre cachée** : une WebView2 cachée ne peint pas la page. Le CPU de WebView2
+  mesuré ne dit donc rien du dessin des tuiles ni du décodage des images dans une
+  fenêtre visible. Je ne peux pas l'affirmer « hors de cause » sans une fenêtre visible,
+  donc sans ton écran.
+- **« À froid »** veut dire : cache d'IndexFiles vidé. Le cache de vignettes de Windows,
+  lui, reste chaud. L'idée `SIIGBF_INCACHEONLY` n'a pas été essayée : les PDF, la plus
+  grosse part, ne passent pas par lui (moteur `Windows.Data.Pdf`), et les icônes sont
+  maintenant gardées par IndexFiles.
+- **La machine** : mesuré sur le PC fixe, pas sur le portable. Les rapports (−25 %,
+  −84 %) devraient tenir, pas les millisecondes.
+- **Le scénario** : chaque essai lance l'application. Ouvrir Téléchargements dans une
+  application déjà lancée évite le démarrage de WebView2, mais pas les vignettes.
+
+Pour mesurer sur le portable (application installée **fermée**, zone de notification
+comprise) :
+
+```
+powershell -File tools\mesure-explorateur.ps1 -Exe D:\App\IndexFiles\indexfiles-app.exe -Dossier <Téléchargements> -Donnees $env:TEMP\if-mesure -Secondes 15
+powershell -File tools\mesure-explorateur.ps1 -Exe D:\App\IndexFiles\indexfiles-app.exe -Dossier <Téléchargements> -Donnees $env:TEMP\if-mesure -Secondes 15 -GarderCache
+```
+
+La ligne « dernière vignette … ms après » et les lignes `vignette .xxx : attente …` de
+`$env:TEMP\if-mesure\trace.txt` disent où passe le temps.
 
 ## 5. Tests
 
@@ -137,8 +235,12 @@ c'est arrivé une fois pendant ce jalon (l'explorateur installé a pu aller, cac
 - `app` : `lister_chercher_dans_le_dossier` : un PNG non indexé et un dossier trouvés par
   leur nom, `is_known` contre `is_indexed`, exclusions, noms dans la fenêtre de recherche,
   dossier hors de l'index parcouru, **classeur ajouté puis supprimé suivi par le watcher**.
+- `app` (vitesse) : `dossiers_partages_et_icones_sur_le_disque` (deux dossiers ordinaires :
+  un seul travail et la même image ; un dossier en lecture seule garde la sienne ; un
+  dossier créé ensuite ne coûte rien ; relancé, tout vient du disque, icônes comprises) ;
+  `perf_tests::liste_de_mesures` (`defile,vue=large` ; une vue inconnue est ignorée).
 - `cargo fmt`, `cargo clippy --workspace --all-targets` sans avertissement,
-  `cargo test --workspace` vert, `npm run build` (vue-tsc) vert.
+  `cargo test --workspace` vert (305 tests), `npm run build` (vue-tsc) vert.
 
 ## 6. Comment tester
 
@@ -153,3 +255,9 @@ c'est arrivé une fois pendant ce jalon (l'explorateur installé a pu aller, cac
    s'il n'est pas indexé) : les noms de ce dossier apparaissent.
 5. Créer un fichier dans le dossier indexé, attendre une seconde, le chercher par son nom.
 6. Accueil : « Corbeille » ouvre la Corbeille de Windows.
+7. Vitesse : ouvrir Téléchargements en grandes vignettes, en sortir, y revenir. Les
+   dossiers ont tout de suite leur grande icône (plus de petite icône qui change), et la
+   deuxième visite montre tout l'écran d'un coup. Si l'explorateur rouvre un onglet
+   `D:\Basics` ou `target\bench\gros` que tu n'as pas ouvert, il vient de mes essais
+   (section 4.1) : le fermer.
+8. Sur le portable, si l'ouverture te semble encore lente : la mesure de la section 4.6.
