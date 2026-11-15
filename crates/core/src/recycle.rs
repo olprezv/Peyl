@@ -100,7 +100,9 @@ pub fn parse_info(bytes: &[u8]) -> Result<Info, &'static str> {
         _ => return Err("version de fiche inconnue"),
     };
     let units: Vec<u16> = path_units
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&c| c != 0)
         .collect();
@@ -190,7 +192,9 @@ pub fn read_bin(bin: &Path, problems: &mut Vec<String>) -> io::Result<Vec<Item>>
         let Ok(entry) = entry else { continue };
         let file_name = entry.file_name();
         let Some(name) = file_name.to_str() else { continue };
-        let Some(suffix) = name.strip_prefix("$I") else { continue };
+        let Some(suffix) = name.strip_prefix("$I") else {
+            continue;
+        };
         if suffix.is_empty() {
             continue;
         }
@@ -199,9 +203,10 @@ pub fn read_bin(bin: &Path, problems: &mut Vec<String>) -> io::Result<Vec<Item>>
         let Ok(meta) = std::fs::symlink_metadata(&data) else {
             continue;
         };
-        let info = match read_small(&info_path).map_err(|e| e.to_string()).and_then(|b| {
-            parse_info(&b).map_err(str::to_string)
-        }) {
+        let info = match read_small(&info_path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| parse_info(&b).map_err(str::to_string))
+        {
             Ok(info) => info,
             Err(why) => {
                 problems.push(format!("{} : {why}", info_path.display()));
@@ -233,7 +238,9 @@ pub fn read_bin(bin: &Path, problems: &mut Vec<String>) -> io::Result<Vec<Item>>
 fn read_small(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(128 << 10).read_to_end(&mut bytes)?;
+    std::fs::File::open(path)?
+        .take(128 << 10)
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -364,7 +371,10 @@ fn restore_item(item: &Item, report: &mut Restored) -> Result<PathBuf, String> {
     let (Some(parent), Some(name)) = (original.parent(), original.file_name()) else {
         return Err("emplacement d'origine invalide".into());
     };
-    if original.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+    if original
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
         return Err("emplacement d'origine invalide".into());
     }
     // Jamais de copie entre volumes : l'élément revient sur son lecteur.
@@ -390,8 +400,12 @@ fn restore_item(item: &Item, report: &mut Restored) -> Result<PathBuf, String> {
             ));
         }
         Err(_) => {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("dossier d'origine impossible à recréer ({}) : {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "dossier d'origine impossible à recréer ({}) : {e}",
+                    parent.display()
+                )
+            })?;
             report.recreated = true;
         }
     }
@@ -407,7 +421,9 @@ fn restore_item(item: &Item, report: &mut Restored) -> Result<PathBuf, String> {
                 return Ok(target);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("n'est plus dans la Corbeille".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err("n'est plus dans la Corbeille".into());
+            }
             Err(e) => return Err(format!("{e} : rien n'a été déplacé")),
         }
     }
@@ -447,7 +463,11 @@ mod tests {
     fn trash(bin: &Path, suffix: &str, original: &Path, content: Option<&str>, deleted_ms: i64) -> String {
         let info = bin.join(format!("$I{suffix}"));
         let size = content.map_or(0, |c| c.len() as u64);
-        std::fs::write(&info, encode_info_v2(size, deleted_ms, &original.to_string_lossy())).unwrap();
+        std::fs::write(
+            &info,
+            encode_info_v2(size, deleted_ms, &original.to_string_lossy()),
+        )
+        .unwrap();
         let data = bin.join(format!("$R{suffix}"));
         match content {
             Some(text) => std::fs::write(&data, text).unwrap(),
@@ -472,7 +492,10 @@ mod tests {
         assert_eq!(info.version, 2);
         assert_eq!(info.size, 0x5AD4_78D0);
         // 0x01DD7239_50C36D30 : un jour de 2026, en millisecondes Unix.
-        assert_eq!(info.deleted_ms, (0x01DD_7239_50C3_6D30i64 - FILETIME_UNIX_EPOCH) / 10_000);
+        assert_eq!(
+            info.deleted_ms,
+            (0x01DD_7239_50C3_6D30i64 - FILETIME_UNIX_EPOCH) / 10_000
+        );
         assert!(info.deleted_ms > 1_700_000_000_000);
         assert_eq!(info.original, PathBuf::from("C:\\Users\\moi\\a.txt"));
         // Aller-retour par l'encodeur.
@@ -535,11 +558,18 @@ mod tests {
         assert_eq!(listing.items[0].name, "TD");
         assert!(listing.items[0].is_dir);
         let file = &listing.items[1];
-        assert_eq!((file.id.as_str(), file.name.as_str(), file.size), (a.as_str(), "rapport.pdf", 3));
+        assert_eq!(
+            (file.id.as_str(), file.name.as_str(), file.size),
+            (a.as_str(), "rapport.pdf", 3)
+        );
         assert_eq!(file.original, home.join("rapport.pdf"));
         assert_eq!(file.data, bin.join("$RAAAAAA.pdf"));
         assert!(!file.is_dir);
-        assert_eq!(listing.problems.len(), 2, "fiche abîmée et dossier absent : {listing:?}");
+        assert_eq!(
+            listing.problems.len(),
+            2,
+            "fiche abîmée et dossier absent : {listing:?}"
+        );
         assert_eq!(listing.bins, vec![bin]);
     }
 
@@ -554,28 +584,50 @@ mod tests {
         let taken = trash(&bin, "BBBBBB.pdf", &home.join("rapport.pdf"), Some("ancien"), 2);
         std::fs::write(home.join("rapport.pdf"), "nouveau").unwrap();
         // Le dossier d'origine a disparu : recréé.
-        let gone = trash(&bin, "CCCCCC", &home.join("Ancien").join("Projet").join("TD"), None, 3);
+        let gone = trash(
+            &bin,
+            "CCCCCC",
+            &home.join("Ancien").join("Projet").join("TD"),
+            None,
+            3,
+        );
 
-        let report = restore_in(&[bin.clone()], &[free.clone(), taken.clone(), gone.clone(), free.clone()]);
-        assert_eq!(report.len(), 3, "un identifiant en double n'est traité qu'une fois");
+        let report = restore_in(
+            std::slice::from_ref(&bin),
+            &[free.clone(), taken.clone(), gone.clone(), free.clone()],
+        );
+        assert_eq!(
+            report.len(),
+            3,
+            "un identifiant en double n'est traité qu'une fois"
+        );
         assert!(report.iter().all(|r| r.error.is_none()), "{report:?}");
 
         assert_eq!(std::fs::read_to_string(home.join("libre.txt")).unwrap(), "libre");
         assert!(!report[0].renamed && !report[0].recreated);
         // Le fichier qui a pris la place est intact ; l'élément revient à côté.
-        assert_eq!(std::fs::read_to_string(home.join("rapport.pdf")).unwrap(), "nouveau");
-        assert_eq!(std::fs::read_to_string(home.join("rapport (2).pdf")).unwrap(), "ancien");
+        assert_eq!(
+            std::fs::read_to_string(home.join("rapport.pdf")).unwrap(),
+            "nouveau"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("rapport (2).pdf")).unwrap(),
+            "ancien"
+        );
         assert!(report[1].renamed);
-        assert_eq!(report[1].target.as_deref(), Some(home.join("rapport (2).pdf").as_path()));
+        assert_eq!(
+            report[1].target.as_deref(),
+            Some(home.join("rapport (2).pdf").as_path())
+        );
         let td = home.join("Ancien").join("Projet").join("TD");
         assert!(td.join("sous").join("a.txt").is_file());
         assert!(report[2].recreated);
         // La Corbeille est vide : fiches et éléments sont partis.
-        assert!(list_bins(&[bin.clone()]).items.is_empty());
+        assert!(list_bins(std::slice::from_ref(&bin)).items.is_empty());
         assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 0);
 
         // Une deuxième fois : plus rien à restaurer, rien ne bouge.
-        let again = restore_in(&[bin.clone()], &[free]);
+        let again = restore_in(std::slice::from_ref(&bin), &[free]);
         assert!(again[0].error.is_some());
         assert_eq!(std::fs::read_to_string(home.join("libre.txt")).unwrap(), "libre");
     }
@@ -588,19 +640,31 @@ mod tests {
         // Un identifiant qui n'est pas une fiche de la Corbeille : rien ne bouge.
         let outside = base.join("dehors.txt");
         std::fs::write(&outside, "x").unwrap();
-        let report = restore_in(&[bin.clone()], &[outside.to_string_lossy().into_owned()]);
+        let report = restore_in(std::slice::from_ref(&bin), &[outside.to_string_lossy().into_owned()]);
         assert!(report[0].error.is_some() && outside.exists());
 
         // Le « dossier » d'origine est devenu un fichier : refusé, l'élément reste.
         std::fs::write(base.join("Cours"), "un fichier").unwrap();
-        let id = trash(&bin, "AAAAAA.txt", &base.join("Cours").join("a.txt"), Some("a"), 1);
-        let report = restore_in(&[bin.clone()], std::slice::from_ref(&id));
+        let id = trash(
+            &bin,
+            "AAAAAA.txt",
+            &base.join("Cours").join("a.txt"),
+            Some("a"),
+            1,
+        );
+        let report = restore_in(std::slice::from_ref(&bin), std::slice::from_ref(&id));
         assert!(report[0].error.is_some(), "{report:?}");
         assert!(bin.join("$RAAAAAA.txt").is_file() && bin.join("$IAAAAAA.txt").is_file());
 
         // Chemin d'origine avec `..` : refusé.
-        let id = trash(&bin, "BBBBBB.txt", &base.join("x").join("..").join("b.txt"), Some("b"), 1);
-        let report = restore_in(&[bin.clone()], &[id]);
+        let id = trash(
+            &bin,
+            "BBBBBB.txt",
+            &base.join("x").join("..").join("b.txt"),
+            Some("b"),
+            1,
+        );
+        let report = restore_in(std::slice::from_ref(&bin), &[id]);
         assert!(report[0].error.is_some());
         assert!(bin.join("$RBBBBBB.txt").is_file());
     }
@@ -615,9 +679,18 @@ mod tests {
         // annoncée sur un autre : jamais de copie entre volumes.
         let here = volume_of(&bin).unwrap();
         let other = if here == "Q" { "R" } else { "Q" };
-        let id = trash(&bin, "AAAAAA.txt", Path::new(&format!("{other}:\\a.txt")), Some("a"), 1);
-        let report = restore_in(&[bin.clone()], &[id]);
-        assert!(report[0].error.as_deref().unwrap().contains("lecteur"), "{report:?}");
+        let id = trash(
+            &bin,
+            "AAAAAA.txt",
+            Path::new(&format!("{other}:\\a.txt")),
+            Some("a"),
+            1,
+        );
+        let report = restore_in(std::slice::from_ref(&bin), &[id]);
+        assert!(
+            report[0].error.as_deref().unwrap().contains("lecteur"),
+            "{report:?}"
+        );
         assert!(bin.join("$RAAAAAA.txt").is_file());
     }
 
@@ -631,7 +704,13 @@ mod tests {
         assert!(!bins.is_empty(), "aucune Corbeille trouvée");
         let listing = list_bins(&bins);
         for item in &listing.items {
-            println!("{} | {} | {} o | {}", item.name, item.original.display(), item.size, item.deleted_ms);
+            println!(
+                "{} | {} | {} o | {}",
+                item.name,
+                item.original.display(),
+                item.size,
+                item.deleted_ms
+            );
         }
         println!("problèmes : {:?}", listing.problems);
     }

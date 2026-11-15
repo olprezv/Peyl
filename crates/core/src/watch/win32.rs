@@ -2006,12 +2006,21 @@ pub fn notify_restored(from: &Path, to: &Path, is_dir: bool, bin: &Path) {
     let from = wide_nul(from.as_os_str());
     let to = wide_nul(to.as_os_str());
     let bin = wide_nul(bin.as_os_str());
-    let event = if is_dir { SHCNE_RENAMEFOLDER } else { SHCNE_RENAMEITEM };
+    let event = if is_dir {
+        SHCNE_RENAMEFOLDER
+    } else {
+        SHCNE_RENAMEITEM
+    };
     // SAFETY: chemins UTF-16 terminés par un zéro, vivants pendant les appels ;
     // le shell les convertit avant de rendre la main (pas d'attente du
     // traitement : un shell occupé ne bloque pas la restauration).
     unsafe {
         SHChangeNotify(event, SHCNF_PATHW, from.as_ptr().cast(), to.as_ptr().cast());
-        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, bin.as_ptr().cast(), std::ptr::null());
+        SHChangeNotify(
+            SHCNE_UPDATEDIR,
+            SHCNF_PATHW,
+            bin.as_ptr().cast(),
+            std::ptr::null(),
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! ici, les vues pour l'interface et les commandes Tauri, groupées.
 //!
 //! Pas de « vider la Corbeille », pas de suppression définitive : règle du
-//! projet. Voir `docs/jalon18-corbeille.md`.
+//! projet. Voir `docs/jalon18.md`, section 5.
 
 use std::path::Path;
 
