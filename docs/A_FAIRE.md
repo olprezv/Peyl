@@ -30,8 +30,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - **Jalon 18 terminé (2026-11-15)** (`docs/jalon18.md`) : plusieurs dossiers indexés
   (MANIFEST v3) et emplacement de l'index ; Corbeille dans l'explorateur ; presse-papiers
   de Windows ; filtres `taille:` et `dans:` ; fenêtre de l'explorateur retenue
-  (`<données>\fenetre.json`, section 8, jamais vue à l'écran). Reste : reconstruire
-  l'installeur (`npm run bundle`) si ce n'est pas fait ci-dessous.
+  (`<données>\fenetre.json`, section 8, jamais vue à l'écran). Installeur du jalon 18 reconstruit.
 - **Attention** : le nouvel index (v3) n'est plus lisible par l'application installée du
   jalon 17 : réinstaller avant de lancer le nouveau CLI sur l'index réel.
 - **Jalon 17 terminé (2026-11-14)** : `docs/jalon17.md`. Recherche par nom partout
@@ -51,9 +50,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 17
+- **Réinstaller l'application** avec l'installeur du jalon 18 (obligatoire avant de
+  toucher l'index réel avec le nouveau CLI : index v3)
   (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, dans `D:\App\IndexFiles`,
-  là où elle est installée), puis suivre `docs/jalon17.md`, section 6.
+  là où elle est installée), puis suivre `docs/jalon17.md`, section 6, et
+  `docs/jalon18.md`, section 8 (fenêtre retenue).
 - **Deux onglets ajoutés par mes essais** (`D:\Basics`, `target\bench\gros`) dans
   l'explorateur installé : les fermer s'ils reviennent (`docs/jalon17.md`, section 4.1).
 - **Dire si Téléchargements s'ouvre encore lentement à l'écran** : tout a été mesuré
@@ -112,8 +113,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   sans gain retirés (longue file des tâches) ; format sur disque inchangé.
 
 ## Suite possible (sur demande)
-- Après le jalon 12 : réglage « emplacement de l'index » (sur D:), taille de la fenêtre
-  retenue, numéro de version (`docs/jalon12.md`, section 8).
+- Après le jalon 12 : numéro de version (emplacement de l'index et fenêtre retenue :
+  faits au jalon 18) (`docs/jalon12.md`, section 8).
 - Jalon 13 possible : `docs/jalon11.md`, section 11 (plusieurs dossiers indexés,
   presse-papiers de Windows, miniatures, transferts visibles après réouverture, filtres
   `taille:` et `dans:`).
@@ -132,8 +133,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   - renommage : course **corrigée au jalon 11** (`MoveFileExW` sans remplacement) ;
   - boîte « supprimer définitivement ? » de Windows sans fenêtre parente : peut s'ouvrir
     derrière l'explorateur ;
-  - taille de la fenêtre de l'explorateur non retenue (icônes de Windows : faites au
-    jalon 11).
+  - taille de la fenêtre de l'explorateur : retenue au jalon 18 (icônes de Windows :
+    faites au jalon 11).
 - Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
 - Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?) ; OCR des
   images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ; images à

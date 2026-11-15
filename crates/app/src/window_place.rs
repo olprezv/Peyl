@@ -74,6 +74,33 @@ impl WindowPlace {
             && self.y < 30_000
     }
 
+    /// Ce rectangle couvre-t-il la zone de travail d'un écran, comme une fenêtre
+    /// agrandie ? Windows (via tao) envoie `Moved` **avant** de noter la fenêtre
+    /// agrandie (`WM_WINDOWPOSCHANGED` puis `WM_SIZE`) : au moment de ce `Moved`,
+    /// `is_maximized` est encore faux et la taille est déjà celle de l'écran. Ne
+    /// pas retenir un tel rectangle comme place normale rend l'ordre des
+    /// événements indifférent. Agrandie, la largeur intérieure est celle de
+    /// l'écran (les bords passent dehors) et la hauteur celle de l'écran moins la
+    /// barre de titre.
+    pub fn covers_screen(&self, screens: &[Rect]) -> bool {
+        // L'écran où elle est (celui de sa barre de titre), pas un plus petit à côté.
+        screens.iter().any(|s| {
+            self.fits(std::slice::from_ref(s))
+                && u64::from(self.width) + 16 >= u64::from(s.width)
+                && u64::from(self.height) * 100 >= u64::from(s.height) * 85
+        })
+    }
+
+    /// Plus grande que l'écran de sa barre de titre (résolution baissée depuis) :
+    /// ramenée à sa taille.
+    pub fn clamped(mut self, screens: &[Rect]) -> WindowPlace {
+        if let Some(s) = screens.iter().find(|s| self.fits(std::slice::from_ref(s))) {
+            self.width = self.width.min(s.width);
+            self.height = self.height.min(s.height);
+        }
+        self
+    }
+
     /// La barre de titre retombe-t-elle sur l'un de ces écrans ? Sinon (écran
     /// débranché, résolution changée), la fenêtre serait inatteignable : on la
     /// recentre plutôt.
@@ -132,6 +159,81 @@ mod tests {
         assert!(place(-1500, 200).fits(&[left, FULL_HD]));
         assert!(!place(-1500, 200).fits(&[FULL_HD]));
         assert!(!place(100, 100).fits(&[]), "aucun écran connu");
+    }
+
+    #[test]
+    fn agrandie_jamais_retenue_comme_normale() {
+        // Écran 1920 × 1080, barre des tâches de 40 px : zone 1920 × 1040.
+        // Agrandie à 100 % : cadre en (-8, -8), intérieur 1920 × 1009.
+        let maximized = WindowPlace {
+            x: -8,
+            y: -8,
+            width: 1920,
+            height: 1009,
+            maximized: false,
+        };
+        assert!(maximized.covers_screen(&[FULL_HD]));
+        // À 150 %, la barre de titre est plus haute : 1920 × 994.
+        assert!(
+            WindowPlace {
+                height: 994,
+                ..maximized
+            }
+            .covers_screen(&[FULL_HD])
+        );
+        // Une moitié d'écran (ancrage à gauche), ou la taille par défaut : retenues.
+        assert!(
+            !WindowPlace {
+                width: 960,
+                ..maximized
+            }
+            .covers_screen(&[FULL_HD])
+        );
+        assert!(!place(100, 100).covers_screen(&[FULL_HD]));
+        // 1920 × 1009 sur un écran 2560 × 1400 : pas agrandie, même si un autre
+        // écran fait 1920 de large.
+        let wide = Rect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1400,
+        };
+        assert!(
+            !WindowPlace {
+                x: 2000,
+                y: 50,
+                ..maximized
+            }
+            .covers_screen(&[FULL_HD, wide])
+        );
+        // Agrandie sur l'écran de gauche, grand ou non.
+        let big = Rect {
+            x: -2560,
+            y: 0,
+            width: 2560,
+            height: 1400,
+        };
+        assert!(
+            WindowPlace {
+                x: -2568,
+                width: 2560,
+                height: 1369,
+                ..maximized
+            }
+            .covers_screen(&[big, FULL_HD])
+        );
+    }
+
+    #[test]
+    fn ramenee_a_la_taille_de_l_ecran() {
+        let huge = WindowPlace {
+            width: 2500,
+            height: 1400,
+            ..place(0, 0)
+        };
+        let c = huge.clamped(&[FULL_HD]);
+        assert_eq!((c.width, c.height), (1920, 1040));
+        assert_eq!(place(100, 100).clamped(&[FULL_HD]), place(100, 100));
     }
 
     #[test]

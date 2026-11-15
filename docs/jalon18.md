@@ -385,14 +385,30 @@ logique sans Tauri, testée seule) :
   si la fenêtre est réduite (Windows la range alors en −32000, −32000) ou agrandie : dans
   ce cas seul `maximized` passe à vrai, et la place gardée est celle d'avant, celle que
   « Restaurer » retrouvera à la prochaine ouverture.
+- **Piège de l'ordre des événements.** Dans tao (`event_loop.rs`, 0.37), `Moved` part de
+  `WM_WINDOWPOSCHANGED`, **avant** `WM_SIZE`, qui seul note la fenêtre agrandie. Agrandie
+  par la barre de titre, la fenêtre envoie donc d'abord un `Moved` où `is_maximized` est
+  encore faux et où la taille est déjà celle de l'écran : retenu tel quel, ce rectangle
+  serait devenu la place « normale », et « Restaurer » aurait rendu une fenêtre plein
+  écran. Règle indépendante de l'ordre (`WindowPlace::covers_screen`) : un rectangle qui
+  couvre la zone de travail de **son** écran (largeur à 16 px près, au moins 85 % de la
+  hauteur, la barre de titre en moins) n'est jamais retenu comme place normale. Une
+  fenêtre étirée à la main à la taille de l'écran garde donc la place d'avant.
 - **Écrite rarement** : à la fermeture de l'explorateur (`Destroyed`) et à « Quitter »
   (`quit_app`, car `exit` ne détruit pas forcément les fenêtres une à une). Pas d'écriture
   à chaque pixel de déplacement. Écriture atomique (fichier `.tmp` puis renommage), comme
   `home.json`. Un arrêt forcé (gestionnaire des tâches) perd la dernière place, pas plus.
+- **Relue aussi à la fermeture.** Une fenêtre cachée n'envoie ni `Moved` ni `Resized`
+  (constaté : aucun événement en `--hidden --explorer`, même sans place retenue). La place
+  est donc aussi relue directement sur la fenêtre à la demande de fermeture
+  (`CloseRequested`) et à « Quitter », tant qu'elle existe : les événements ne servent
+  qu'à connaître la place normale d'une fenêtre agrandie.
 - **Écran débranché.** À l'ouverture, la place n'est reprise que si la **barre de titre**
   (bande de 32 px en haut) retombe sur la zone de travail d'un écran branché, sur au moins
   120 px de large et la moitié de sa hauteur (`WindowPlace::fits`) ; sinon, fenêtre centrée
-  à la taille par défaut, comme avant. On peut donc toujours la saisir. Un fichier abîmé,
+  à la taille par défaut, comme avant. On peut donc toujours la saisir. Plus grande que
+  cet écran (résolution baissée depuis), elle est ramenée à sa taille
+  (`WindowPlace::clamped`). Un fichier abîmé,
   ou des valeurs absurdes (taille nulle, plus de 32 767 px, position réduite), sont ignorés.
 - Lancée cachée (`--hidden --explorer`, pour les essais), la fenêtre est placée mais ni
   montrée ni agrandie : agrandir une fenêtre sous Windows la montre.
@@ -401,14 +417,23 @@ Tests (`window_place::tests`) : à l'écran ou non (bord droit, au-dessus de l'�
 de gauche débranché, aucun écran), place réduite ou absurde, enregistrement puis relecture
 (BOM toléré, `maximized` facultatif, fichier tronqué ignoré). Essai réel : application
 lancée en `--hidden --explorer` avec un `fenetre.json` préparé dans
-`INDEXFILES_DATA_DIR`, la trace dit `place retenue … à l'écran : true`. **Rien n'a été vu
-à l'écran** (pas de capture : l'écran est celui de l'auteur).
+`INDEXFILES_DATA_DIR`, la trace dit `place retenue … à l'écran : true` : **seules la
+lecture et la vérification contre les écrans ont été essayées**. Le suivi des déplacements
+et l'écriture à la fermeture ou à « Quitter » n'ont **jamais tourné** : une fenêtre cachée
+n'envoie pas d'événement, et fermer l'application proprement depuis un essai (`taskkill`
+par nom) a été refusé, car cela aurait aussi touché l'application installée. **Rien n'a
+été vu à l'écran** (pas de capture : l'écran est celui de l'auteur).
 
 Pour l'essayer : ouvrir l'explorateur, le déplacer et le redimensionner, le fermer, le
 rouvrir (zone de notification → « Explorateur ») ; recommencer agrandi ; puis quitter
 l'application avec l'explorateur ouvert et la relancer.
 
-## 9. Pas fait
+## 9. Installeur, et ce qui reste
 
-- **Installeur** : à reconstruire (`npm run bundle`), ce qui compilera aussi le crochet NSIS
-  (section 2) ; interrompu une fois faute de mémoire.
+- **Installeur reconstruit** (`npm run bundle`, 3,3 Mo) :
+  `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`. Le crochet NSIS de la
+  section 2 compile. L'installeur n'a pas été lancé : réinstaller est à faire par
+  l'auteur, **avant** tout usage du nouveau CLI sur l'index réel (index v3, illisible par
+  l'application du jalon 17).
+- À essayer à l'écran : la fenêtre retenue (section 8), dont le suivi et l'écriture n'ont
+  jamais tourné.

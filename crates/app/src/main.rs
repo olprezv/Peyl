@@ -927,9 +927,18 @@ fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri:
 /// des écrans branchés (zones de travail, sans la barre des tâches).
 fn remembered_place(app: &AppHandle) -> Option<window_place::WindowPlace> {
     let place = (*app.try_state::<AppState>()?.explorer_place.lock().unwrap())?;
-    let screens: Vec<_> = app
-        .available_monitors()
-        .ok()?
+    let screens = screens(app);
+    let fits = place.fits(&screens);
+    trace(format_args!(
+        "explorateur : place retenue {place:?}, à l'écran : {fits}"
+    ));
+    fits.then(|| place.clamped(&screens))
+}
+
+/// Les zones de travail des écrans branchés (sans la barre des tâches).
+fn screens(app: &AppHandle) -> Vec<window_place::Rect> {
+    app.available_monitors()
+        .unwrap_or_default()
         .iter()
         .map(|m| {
             let area = m.work_area();
@@ -940,12 +949,7 @@ fn remembered_place(app: &AppHandle) -> Option<window_place::WindowPlace> {
                 height: area.size.height,
             }
         })
-        .collect();
-    let fits = place.fits(&screens);
-    trace(format_args!(
-        "explorateur : place retenue {place:?}, à l'écran : {fits}"
-    ));
-    fits.then_some(place)
+        .collect()
 }
 
 /// Suit la place de l'explorateur à chaque déplacement ou redimensionnement.
@@ -976,7 +980,11 @@ fn track_place(window: &tauri::Window) {
         height: size.height,
         maximized: false,
     };
-    if next.sane() {
+    // Le `Moved` d'un agrandissement arrive avant que la fenêtre soit notée
+    // agrandie : un rectangle qui couvre l'écran n'est pas une place normale.
+    let kept = next.sane() && !next.covers_screen(&screens(window.app_handle()));
+    trace(format_args!("explorateur : place {next:?}, retenue : {kept}"));
+    if kept {
         *place = Some(next);
     }
 }
@@ -1082,6 +1090,9 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 /// libéré), puis quitte.
 fn quit_app(app: &AppHandle) {
     // `exit` ne détruit pas forcément les fenêtres une à une avant la fin.
+    if let Some(explorer) = app.get_webview_window(EXPLORER) {
+        track_place(&explorer.as_ref().window());
+    }
     save_place(app);
     if let Some(state) = app.try_state::<AppState>() {
         // Une copie en cours s'arrête proprement (Windows retire le fichier
@@ -1247,7 +1258,11 @@ fn main() {
                     state.folders.stop();
                 }
             }
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label() == EXPLORER => {
+            // Une fenêtre cachée n'envoie ni `Moved` ni `Resized` : la place est
+            // aussi relue à la demande de fermeture, fenêtre encore là.
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
+                if window.label() == EXPLORER =>
+            {
                 track_place(window);
             }
             _ if window.label() != "main" => {}
