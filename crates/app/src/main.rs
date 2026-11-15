@@ -19,6 +19,7 @@ mod media;
 mod settings;
 mod shell;
 mod thumbs;
+mod trash;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -389,7 +390,8 @@ fn explorer_new_folder(dir: String) -> Result<String, String> {
 
 /// Envoie à la Corbeille, après confirmation dans l'interface. Jamais de
 /// suppression définitive : voir `indexfiles_core::browse::recycle`.
-/// Jalon 17 : ouvre la Corbeille de Windows (IndexFiles ne la montre pas).
+/// Jalon 17 : ouvre la Corbeille de Windows. Jalon 18 : IndexFiles la montre
+/// lui-même (`trash.rs`) ; ce bouton reste, pour celle de Windows.
 #[tauri::command(async)]
 fn explorer_recycle_bin() -> Result<(), String> {
     shell::recycle_bin().map_err(|e| format!("Corbeille introuvable : {e}"))
@@ -1139,6 +1141,8 @@ fn main() {
             explorer_new_folder,
             explorer_recycle,
             explorer_recycle_bin,
+            trash::recycle_bin_list,
+            trash::recycle_bin_restore,
             explorer_target,
             open_path,
             open_explorer,

@@ -211,3 +211,77 @@ Réglages → « Ajouter un dossier… », Enregistrer ; puis « Retirer » (con
 
 **Attention** : une fois l'index passé en version 3, l'application installée (jalon 17)
 ne sait plus le lire. Réinstaller avec l'installeur de ce jalon.
+
+## 5. La Corbeille dans l'explorateur
+
+Au jalon 17, le bouton « Corbeille » de l'accueil ouvrait celle de Windows. Il montre
+maintenant son contenu dans IndexFiles (`ui/src/explorer/RecycleBin.vue`), à la place de
+l'accueil : nom, emplacement d'origine, date de suppression, taille ; tri par colonne ;
+sélection multiple ; **« Restaurer »**, et « Ouvrir dans Windows » pour le reste. **Pas
+de « vider la Corbeille », pas de suppression définitive** (règle du projet).
+
+### 5.1 Comment Windows range la Corbeille (`core/src/recycle.rs`)
+
+Chaque lecteur a un dossier caché `X:\$Recycle.Bin`, et dedans un dossier par
+utilisateur, nommé d'après son SID. Un élément supprimé y devient deux entrées de même
+suffixe :
+
+- `$R7ZO0P3.pdf` : le fichier (ou le dossier) lui-même, renommé ;
+- `$I7ZO0P3.pdf` : une fiche de quelques centaines d'octets.
+
+| Octets | Version 1 (Vista à 8) | Version 2 (Windows 10, 11) |
+|---|---|---|
+| 0..8 | `u64` version | `u64` version |
+| 8..16 | `i64` taille (dossier : tout son contenu) | idem |
+| 16..24 | FILETIME de suppression (100 ns depuis 1601) | idem |
+| 24.. | chemin UTF-16, 260 caractères complétés de zéros | `u32` longueur en caractères, puis le chemin |
+
+`parse_info` lit les deux versions et refuse une fiche abîmée (trop courte, version
+inconnue, longueur absurde, chemin vide ou relatif) sans jamais paniquer ; une fiche de
+plus de 128 Ko n'est pas lue. Une fiche sans son `$R…` (déjà restaurée) est ignorée sans
+bruit ; une fiche illisible est signalée dans `problems`.
+
+Seule la Corbeille de l'utilisateur courant est lue : son SID vient du jeton du
+processus (`win32::current_user_sid` : `OpenProcessToken`, `GetTokenInformation`,
+`ConvertSidToStringSidW`), sur chaque disque fixe ou amovible présent (pas les lecteurs
+réseau ni les CD, parfois lents à répondre).
+
+### 5.2 Restaurer
+
+Restaurer, comme l'Explorateur : renommer `$R…` en son chemin d'origine (même volume :
+un renommage, rien n'est copié), puis retirer la fiche `$I…`, devenue sans objet. Trois
+règles en plus :
+
+1. **Jamais d'écrasement.** Si le nom est pris, l'élément revient sous `rapport (2).pdf`
+   (règle des conflits du jalon 11), et le renommage lui-même refuse de remplacer
+   (`MoveFileExW` sans `MOVEFILE_REPLACE_EXISTING`) : un fichier créé entre le choix du
+   nom et le renommage est protégé par le système ; on reprend alors un nom libre.
+2. **Rien hors de la Corbeille.** L'interface ne passe qu'un identifiant (le chemin de la
+   fiche), retrouvé dans une lecture **fraîche** des dossiers de la Corbeille : elle ne
+   peut pas faire déplacer un fichier quelconque. Le chemin d'origine doit être sur le
+   lecteur de cette Corbeille (lettre changée : refusé, « restaurer depuis la Corbeille
+   de Windows ») et sans `..`.
+3. **Rien de supprimé**, sauf la fiche `$I…` d'un élément déjà restauré.
+
+Un dossier d'origine disparu est recréé ; un « dossier » d'origine devenu fichier fait
+refuser la restauration (rien ne bouge). Après chaque restauration, `SHChangeNotify`
+prévient le shell : une fenêtre de l'Explorateur ouverte sur la Corbeille ou sur le
+dossier d'origine se met à jour. L'interface affiche un compte rendu par élément (« le
+nom était pris, revenu sous … · Afficher », « dossier d'origine recréé », erreurs).
+
+### 5.3 Tests
+
+| Test | Ce qu'il vérifie |
+|---|---|
+| `recycle::fiche_version_2`, `fiche_version_1` | octets réels de Windows 11, version 1 sur 544 octets |
+| `recycle::fiches_abimees` | trop courte, version inconnue, longueur absurde, chemin vide ou relatif, taille négative |
+| `recycle::lire_un_faux_dossier_de_corbeille` | fiche orpheline ignorée, fiche abîmée signalée, tri par date |
+| `recycle::restaurer_sans_ecraser` | nom pris → `(2)`, dossier recréé, identifiant en double, deuxième restauration sans effet |
+| `recycle::refus`, `refus_d_un_autre_lecteur` | identifiant hors Corbeille, parent devenu fichier, `..`, autre lecteur : rien ne bouge |
+| `recycle::lire_la_vraie_corbeille` (`--ignored`) | lecture seule de la vraie Corbeille : 15 éléments lus, aucun problème, sur ce portable |
+
+Les tests travaillent sur un faux `$Recycle.Bin\<SID>` dans le dossier temporaire :
+jamais sur la vraie Corbeille, sauf la lecture seule ci-dessus.
+
+**À essayer** : Accueil → Corbeille ; restaurer un fichier envoyé à la Corbeille exprès
+(Suppr dans l'explorateur), puis un deuxième dont le nom a été repris entre-temps.

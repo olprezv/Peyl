@@ -436,3 +436,43 @@ export const web = {
   /** Le texte reçu par `--search` au lancement. */
   takeSearch: () => invoke<string | null>("take_search"),
 };
+
+// --- Jalon 18 : la Corbeille dans l'explorateur (lister, restaurer).
+export interface BinItemView {
+  /** À renvoyer à `bin.restore` (le chemin de la fiche `$I…`). */
+  id: string;
+  name: string;
+  /** Chemin d'origine complet. */
+  original: string;
+  /** Dossier d'origine. */
+  folder: string;
+  /** Date de suppression (ms depuis 1970). */
+  deleted: number;
+  size: number;
+  dir: boolean;
+  ext: string;
+  icon: string;
+}
+
+export interface BinView {
+  items: BinItemView[];
+  drives: string[];
+  problems: string[];
+}
+
+export interface RestoredView {
+  id: string;
+  name: string;
+  target: string | null;
+  renamed: boolean;
+  recreated: boolean;
+  error: string | null;
+}
+
+export const bin = {
+  list: () => invoke<BinView>("recycle_bin_list"),
+  /** Restaure à l'emplacement d'origine ; jamais d'écrasement (`x (2)`). */
+  restore: (ids: string[]) => invoke<RestoredView[]>("recycle_bin_restore", { ids }),
+  /** Ouvre la Corbeille de Windows. */
+  openInWindows: () => invoke<void>("explorer_recycle_bin"),
+};

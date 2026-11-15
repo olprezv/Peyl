@@ -1902,3 +1902,125 @@ pub fn installed_programs() -> Vec<(String, Option<String>, Option<String>)> {
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// Jalon 18 : la Corbeille dans IndexFiles (`crate::recycle`). Le SID de
+// l'utilisateur courant, pour ne lire que **sa** Corbeille
+// (`X:\$Recycle.Bin\<SID>`), et la notification du shell après une
+// restauration (l'Explorateur de Windows se met à jour).
+//
+// | Fonction                 | Rôle                                            |
+// |--------------------------|-------------------------------------------------|
+// | `OpenProcessToken`       | `advapi32` : le jeton du processus, en lecture  |
+// | `GetTokenInformation`    | `advapi32` : l'utilisateur du jeton (son SID)   |
+// | `ConvertSidToStringSidW` | `advapi32` : le SID en texte (`S-1-5-21-…`)     |
+// | `LocalFree`              | `kernel32` : libérer ce texte                   |
+// | `SHChangeNotify`         | `shell32` : prévenir le shell d'un renommage    |
+// ---------------------------------------------------------------------------
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: Handle, desired_access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(
+        token: Handle,
+        class: u32,
+        information: *mut c_void,
+        length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalFree(memory: *mut c_void) -> *mut c_void;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHChangeNotify(event_id: i32, flags: u32, item1: *const c_void, item2: *const c_void);
+}
+
+const TOKEN_QUERY: u32 = 0x0008;
+/// `TOKEN_INFORMATION_CLASS::TokenUser`.
+const TOKEN_USER_CLASS: u32 = 1;
+const SHCNE_RENAMEITEM: i32 = 0x0000_0001;
+const SHCNE_RENAMEFOLDER: i32 = 0x0002_0000;
+const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
+/// Les éléments sont des chemins UTF-16 terminés par un zéro.
+const SHCNF_PATHW: u32 = 0x0005;
+
+/// Le SID de l'utilisateur du processus, en texte (`S-1-5-21-…-1001`).
+pub fn current_user_sid() -> Option<String> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut raw = null_mut();
+    // SAFETY: pseudo-handle du processus courant ; `raw` reçoit un jeton ouvert,
+    // rangé tout de suite dans un `OwnedHandle` qui le refermera.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+        return None;
+    }
+    // SAFETY: `raw` est un handle valide que personne d'autre ne possède.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // `TOKEN_USER` commence par un pointeur vers le SID, rangé plus loin dans
+    // le même tampon : des `u64` pour l'alignement d'un pointeur.
+    let mut buffer = vec![0u64; 64];
+    let mut len = 0u32;
+    // SAFETY: `buffer` vit pendant l'appel et sa taille en octets est passée ;
+    // `len` reçoit la taille écrite (ou nécessaire).
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TOKEN_USER_CLASS,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * 8) as u32,
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: l'appel a réussi : le tampon commence par un `TOKEN_USER`, dont
+    // le premier champ est le pointeur vers le SID (dans `buffer`, encore vivant).
+    let sid = unsafe { *buffer.as_ptr().cast::<*mut c_void>() };
+    let mut text: *mut u16 = null_mut();
+    // SAFETY: `sid` est un SID valide (rendu par le système) ; `text` reçoit
+    // une chaîne allouée par `LocalAlloc`, libérée plus bas.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
+        return None;
+    }
+    // SAFETY: `text` est terminé par un zéro (contrat de la fonction) ; on le
+    // lit jusqu'au zéro, puis on le libère une seule fois.
+    let sid = unsafe {
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let value = std::ffi::OsString::from_wide(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        value
+    };
+    sid.into_string().ok()
+}
+
+/// Prévient le shell que `from` (dans la Corbeille) est devenu `to` : une
+/// fenêtre de l'Explorateur ouverte sur la Corbeille ou sur le dossier
+/// d'origine se met à jour, et l'icône de la Corbeille aussi.
+pub fn notify_restored(from: &Path, to: &Path, is_dir: bool, bin: &Path) {
+    let from = wide_nul(from.as_os_str());
+    let to = wide_nul(to.as_os_str());
+    let bin = wide_nul(bin.as_os_str());
+    let event = if is_dir {
+        SHCNE_RENAMEFOLDER
+    } else {
+        SHCNE_RENAMEITEM
+    };
+    // SAFETY: chemins UTF-16 terminés par un zéro, vivants pendant les appels ;
+    // le shell les convertit avant de rendre la main (pas d'attente du
+    // traitement : un shell occupé ne bloque pas la restauration).
+    unsafe {
+        SHChangeNotify(event, SHCNF_PATHW, from.as_ptr().cast(), to.as_ptr().cast());
+        SHChangeNotify(
+            SHCNE_UPDATEDIR,
+            SHCNF_PATHW,
+            bin.as_ptr().cast(),
+            std::ptr::null(),
+        );
+    }
+}

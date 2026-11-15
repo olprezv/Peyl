@@ -16,6 +16,7 @@ pub mod launch;
 pub mod location;
 pub mod png;
 pub mod query;
+pub mod recycle;
 pub mod snippet;
 pub mod store;
 pub mod sync;
