@@ -640,7 +640,10 @@ mod tests {
         // Un identifiant qui n'est pas une fiche de la Corbeille : rien ne bouge.
         let outside = base.join("dehors.txt");
         std::fs::write(&outside, "x").unwrap();
-        let report = restore_in(std::slice::from_ref(&bin), &[outside.to_string_lossy().into_owned()]);
+        let report = restore_in(
+            std::slice::from_ref(&bin),
+            &[outside.to_string_lossy().into_owned()],
+        );
         assert!(report[0].error.is_some() && outside.exists());
 
         // Le « dossier » d'origine est devenu un fichier : refusé, l'élément reste.
