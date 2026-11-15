@@ -369,6 +369,37 @@ fn autre_dossier_ou_autre_ocr_reconstruit() {
     assert_same_as_fresh(&*index.snapshot(), &other, "autre dossier");
 }
 
+/// Jalon 19 : un index construit par une extraction plus ancienne (manifeste
+/// version 3, ou version d'extraction différente) est reconstruit d'un seul
+/// coup ; en attendant, il reste lisible.
+#[test]
+fn extraction_plus_ancienne_reconstruit() {
+    use indexfiles_core::store::manifest::Manifest;
+    let (work, dir) = workspace("extraction");
+    let index = Index::open(&dir, &work, false).unwrap();
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    drop(index);
+    let path = dir.join("MANIFEST");
+    let mut manifest = Manifest::decode(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(manifest.extraction, indexfiles_core::extract::VERSION);
+    manifest.extraction = 0;
+    fs::write(&path, manifest.encode()).unwrap();
+
+    let index = Index::open(&dir, &work, false).unwrap();
+    assert_eq!(
+        index.rebuild_reason(),
+        Some(&indexfiles_core::store::Rebuild::ExtractionChanged { found: 0 })
+    );
+    let before = index.snapshot().doc_count();
+    assert!(before > 0, "l'ancien index reste lisible");
+    sync_all(&index, &BuildOptions::default()).unwrap();
+    assert_same_as_fresh(&*index.snapshot(), &work, "après reconstruction");
+    drop(index);
+    let index = Index::open(&dir, &work, false).unwrap();
+    assert_eq!(index.rebuild_reason(), None, "noté à jour");
+    assert_eq!(index.snapshot().extraction(), indexfiles_core::extract::VERSION);
+}
+
 /// Jalon 18 : deux dossiers indexés dans le même index.
 #[test]
 fn plusieurs_dossiers_indexes() {

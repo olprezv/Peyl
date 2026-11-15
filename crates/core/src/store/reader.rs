@@ -163,6 +163,8 @@ pub struct DiskIndex {
     roots: Vec<PathBuf>,
     generation: u64,
     ocr: bool,
+    /// La version de l'extraction des segments (jalon 19).
+    extraction: u32,
     parts: Vec<Arc<Part>>,
     /// Premier identifiant global de chaque segment.
     doc_bases: Vec<u32>,
@@ -268,6 +270,7 @@ impl DiskIndex {
                     .collect(),
             ),
             ocr: false,
+            extraction: crate::extract::VERSION,
             segments: Vec::new(),
             failures: Vec::new(),
         };
@@ -325,6 +328,7 @@ impl DiskIndex {
             roots,
             generation: manifest.generation,
             ocr: manifest.ocr,
+            extraction: manifest.extraction,
             parts,
             doc_bases,
             term_bases,
@@ -358,6 +362,12 @@ impl DiskIndex {
     /// L'OCR était-il activé pour construire cet index ?
     pub fn ocr(&self) -> bool {
         self.ocr
+    }
+
+    /// La version de l'extraction qui a produit cet index (0 : avant le
+    /// jalon 19), à comparer à [`crate::extract::VERSION`].
+    pub fn extraction(&self) -> u32 {
+        self.extraction
     }
 
     /// Les documents vivants, dans l'ordre de leurs identifiants.
@@ -408,6 +418,7 @@ impl DiskIndex {
             generation: self.generation,
             roots: Some(self.roots.clone()),
             ocr: self.ocr,
+            extraction: self.extraction,
             segments: self
                 .parts
                 .iter()

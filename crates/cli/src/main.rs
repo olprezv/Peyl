@@ -257,6 +257,10 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, Vec<PathBuf>), S
             "OCR {} depuis la dernière indexation : reconstruction complète",
             if source.ocr { "activé" } else { "désactivé" }
         ),
+        Some(Rebuild::ExtractionChanged { found }) => eprintln!(
+            "index construit par une lecture des fichiers plus ancienne (version {found}, actuelle {}) : reconstruction complète",
+            indexfiles_core::extract::VERSION
+        ),
         Some(Rebuild::Unreadable(why)) => {
             eprintln!("index existant illisible ({why}) : reconstruction complète")
         }

@@ -20,6 +20,14 @@ pub mod text;
 pub mod xml;
 pub mod zip;
 
+/// La version du code d'extraction, notée dans le `MANIFEST` (jalon 19). À
+/// augmenter dès qu'un fichier inchangé donnerait un autre texte : l'index est
+/// alors reconstruit (voir `store::Rebuild::ExtractionChanged`).
+///
+/// - 1 (jalon 19) : en-têtes et pieds de page des DOCX, texte des images des
+///   DOCX et PPTX (avec l'OCR), pages et images à l'envers retournées.
+pub const VERSION: u32 = 1;
+
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
