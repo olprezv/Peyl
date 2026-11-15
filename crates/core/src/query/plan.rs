@@ -13,7 +13,7 @@
 //!             Not(Leaf 1 (groupe : termes {laplac}, docs)) ]
 //! ```
 
-use super::fuzzy::{Matcher, max_distance};
+use super::fuzzy::{Matcher, max_distance, suffix_repairs};
 use super::parser::Query;
 use crate::analysis::{QueryToken, analyze_query_phrase, analyze_query_word};
 use crate::index::{DocId, IndexRead, TermId};
@@ -100,8 +100,12 @@ pub enum Approx {
 pub struct Correction {
     /// Le mot tapé (minuscules, sans accents).
     pub word: String,
-    /// Les termes proches retenus (des racines), du plus proche au plus loin.
+    /// Les termes proches retenus (des racines), du plus proche au plus loin
+    /// (les 5 premiers).
     pub suggestions: Vec<String>,
+    /// Le nombre de termes proches ajoutés à la recherche (jalon 19 : sert à
+    /// mesurer le bruit, `tests/fautes.rs`).
+    pub terms: usize,
     /// Vrai pour `mot~` (le mot peut exister), faux pour un mot absent de
     /// l'index.
     pub forced: bool,
@@ -223,10 +227,12 @@ fn group(
                 distance: near.distance,
             }));
         }
+        let count = suggestions.len();
         suggestions.truncate(5);
         corrections.push(Correction {
             word: token.word.clone(),
             suggestions,
+            terms: count,
             forced,
         });
     }
@@ -266,12 +272,26 @@ fn near_terms(index: &impl IndexRead, token: &QueryToken, forced: bool) -> Resul
         })
         .filter(|m| m.max() > 0)
         .collect();
-    if matchers.is_empty() {
+    // Jalon 19 : le mot, suffixe réparé (`convolutoin` → `convolution`), puis
+    // racinisé comme à l'indexation. Ses racines sont cherchées telles quelles,
+    // à distance 1 : la réparation est la faute.
+    let repaired: Vec<String> = suffix_repairs(&token.word)
+        .iter()
+        .flat_map(|word| analyze_query_word(word))
+        .flat_map(|t| t.stems.into_iter().chain(t.unaccented))
+        .filter(|form| !forms.contains(&form.as_str()))
+        .collect();
+    if matchers.is_empty() && repaired.is_empty() {
         return Ok(Vec::new());
     }
     let mut found: Vec<NearTerm> = Vec::new();
     index.for_each_term(&mut |term, ids| {
-        let best = matchers.iter_mut().filter_map(|m| m.distance(term)).min();
+        let fixed = repaired.iter().any(|r| r == term).then_some(1);
+        let best = matchers
+            .iter_mut()
+            .filter_map(|m| m.distance(term))
+            .chain(fixed)
+            .min();
         if let Some(distance) = best {
             found.push(NearTerm {
                 text: term.to_string(),

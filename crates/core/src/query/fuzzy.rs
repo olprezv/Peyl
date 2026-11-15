@@ -52,6 +52,65 @@
 //! Les comparaisons se font lettre par lettre (`char`), pas octet par octet :
 //! le vocabulaire contient aussi des termes non ASCII (grec, cyrillique…).
 
+/// Suffixes courants, français et anglais. Trois lettres au moins : à une
+/// faute près, un suffixe de deux lettres ressemblerait à n'importe quelle fin
+/// de mot. Les suffixes français gardent leurs accents (`ité`) : le mot tapé
+/// est comparé sans accents, mais c'est le suffixe accentué que le raciniseur
+/// français reconnaît (`continuité` → `continu`, `continuite` → `continuit`).
+const SUFFIXES: &[&str] = &[
+    // français
+    "tion", "tions", "sion", "sions", "ment", "ments", "ement", "ements", "ance", "ances", "ence", "ences",
+    "ité", "ités", "ique", "iques", "isme", "ismes", "iste", "istes", "able", "ables", "ible", "ibles",
+    "eur", "eurs", "euse", "euses", "ateur", "ateurs", "atrice", "age", "ages", "ure", "ures", "elle",
+    "elles", "ière", "ières", "ier", "iers", "ant", "ants", "ante", "antes", "ent", "ents", "ente", "entes",
+    "aire", "aires", "oire", "oires", "ive", "ives", "esse", "ées", "ation", "ations", "ère", "ères",
+    // anglais
+    "ing", "ings", "ness", "ity", "ities", "ize", "ise", "ized", "ised", "ful", "less", "ous", "ally", "ical",
+    "ics", "ism", "ist", "ers", "est", "ies", "ied",
+];
+
+/// Le mot tapé, sa fin remplacée par un suffixe courant **à une faute près**
+/// (jalon 19) : `convolutoin` → `convolution`, `traitemnet` → `traitement`,
+/// `convergance` → `convergence`.
+///
+/// Pourquoi : l'index ne garde que des racines, et la racinisation retire le
+/// suffixe (`convolution` → `convolu`). Une faute dans ce suffixe empêche le
+/// mot tapé d'être reconnu comme tel : `convolutoin` n'a aucun suffixe connu,
+/// garde ses 11 lettres et reste à distance 4 de `convolu`. Réparé, il est
+/// racinisé comme à l'indexation et retombe sur la bonne racine.
+///
+/// `word` est le mot tapé sans accents ; le suffixe réparé, lui, garde les
+/// siens.
+///
+/// Seulement pour un mot de 7 lettres au moins, dont la base (ce qui précède
+/// le suffixe) garde 4 lettres au moins. Une fin déjà égale à un suffixe
+/// n'est pas « réparée » (le stemmer l'a déjà retirée).
+pub fn suffix_repairs(word: &str) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    if chars.len() < 7 || !chars.iter().all(|c| c.is_alphabetic()) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for suffix in SUFFIXES {
+        let folded = crate::analysis::normalize::fold_accents(suffix);
+        let len = folded.chars().count();
+        for tail in len.saturating_sub(1)..=len + 1 {
+            if tail == 0 || chars.len() < tail + 4 {
+                continue;
+            }
+            let (base, end) = chars.split_at(chars.len() - tail);
+            let end: String = end.iter().collect();
+            if osa_distance(&end, &folded) == 1 {
+                let repaired: String = base.iter().collect::<String>() + suffix;
+                if repaired != word && !out.contains(&repaired) {
+                    out.push(repaired);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Distance OSA calculée naïvement, avec le tableau complet. Sert de
 /// référence aux tests de l'automate.
 pub fn osa_distance(a: &str, b: &str) -> usize {
@@ -202,6 +261,26 @@ mod tests {
         assert_eq!(max_distance("2024"), 0);
         assert_eq!(max_distance("laplase"), 1);
         assert_eq!(max_distance("fourrier"), 2);
+    }
+
+    #[test]
+    fn suffixes_repares() {
+        let has = |word: &str, repaired: &str| suffix_repairs(word).iter().any(|r| r == repaired);
+        assert!(has("convolutoin", "convolution"));
+        assert!(has("convolutoins", "convolutions"));
+        assert!(has("traitemnet", "traitement"));
+        assert!(has("convergance", "convergence"));
+        // Comparé sans accents, réparé avec : c'est `-ité` que le raciniseur connaît.
+        assert!(has("continuitee", "continuité"));
+        assert!(has("derivabilte", "derivabilité"));
+        assert!(has("computting", "computing"));
+        // Une fin déjà juste n'est pas « réparée » en elle-même.
+        assert!(!has("convolution", "convolution"));
+        // Mots trop courts, ou avec des chiffres : rien.
+        assert!(suffix_repairs("action").is_empty());
+        assert!(suffix_repairs("mp3tion4x").is_empty());
+        // La base garde au moins 4 lettres.
+        assert!(suffix_repairs("abcment").iter().all(|r| r.chars().count() >= 7));
     }
 
     #[test]

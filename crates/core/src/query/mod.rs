@@ -646,6 +646,58 @@ mod tests {
         assert!(search(&index, "ffx").unwrap().hits.is_empty());
     }
 
+    /// Jalon 19 : la faute tombe dans le suffixe, que la racinisation retire
+    /// du mot de l'index (`convolution` → `convolu`, `traitement` → `trait`) :
+    /// le mot tapé, lui, garde son suffixe abîmé et restait loin de la racine.
+    #[test]
+    fn faute_dans_le_suffixe() {
+        let index = index_of(&[
+            "le produit de convolution",
+            "traitement du signal",
+            "la convergence de la série",
+            "une suite convergente",
+            "rien à voir",
+        ]);
+        for (typo, doc) in [
+            ("convolutoin", 0),  // -tion → -toin (inversion)
+            ("convolutino", 0),  // -tion → -tino
+            ("convolutoins", 0), // au pluriel
+            ("traitemnet", 1),   // -ment → -mnet
+            ("traitemant", 1),   // -ment → -mant
+            ("convergance", 2),  // -ence → -ance
+        ] {
+            let out = search(&index, typo).unwrap();
+            let found: Vec<DocId> = out.hits.iter().map(|h| h.doc).collect();
+            assert!(found.contains(&doc), "« {typo} » : {found:?}");
+            assert_eq!(out.corrections.len(), 1, "« {typo} » annoncé");
+            assert!(!out.corrections[0].suggestions.is_empty(), "« {typo} »");
+        }
+        // Le mot juste n'est pas corrigé ; un mot sans rapport ne ramène rien.
+        assert!(search(&index, "convolution").unwrap().corrections.is_empty());
+        assert!(search(&index, "xylophonement").unwrap().hits.is_empty());
+        // Jamais dans une phrase.
+        assert!(
+            search(&index, "\"produit de convolutoin\"")
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        // Même résultat sur disque.
+        let disk = crate::store::DiskIndex::from_segment_bytes(crate::store::segment::encode(
+            &index,
+            std::path::Path::new(""),
+        ))
+        .unwrap();
+        for typo in ["convolutoin", "traitemnet", "convergance"] {
+            let ids = |o: SearchOutcome| o.hits.into_iter().map(|h| h.doc).collect::<Vec<_>>();
+            assert_eq!(
+                ids(search(&disk, typo).unwrap()),
+                ids(search(&index, typo).unwrap()),
+                "{typo}"
+            );
+        }
+    }
+
     #[test]
     fn mot_nie_jamais_elargi_d_office() {
         // « laplase » est absent ; sans précaution, la recherche approchée
