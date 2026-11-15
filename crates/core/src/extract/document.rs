@@ -615,8 +615,8 @@ fn column_of(reference: &str) -> Option<usize> {
 }
 
 /// XLSX : une section par feuille (au plus [`MAX_SHEETS`]), un tableau de ses
-/// cellules (valeurs brutes : un nombre reste un nombre, une date reste son
-/// numéro de série, faute de lire les formats).
+/// cellules. Jalon 19 : les nombres sont mis en forme selon le format de leur
+/// cellule (dates, pourcentages, monnaies : voir [`super::numfmt`]).
 fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError> {
     let workbook = parts
         .read("xl/workbook.xml")?
@@ -629,6 +629,16 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         .read("xl/sharedStrings.xml")?
         .map(|s| shared_strings(&s))
         .unwrap_or_default();
+    let mut styles = parts
+        .read("xl/styles.xml")?
+        .map(|s| cell_formats(&s))
+        .unwrap_or_default();
+    styles.date1904 = xml::Reader::new(&workbook).any(|e| match e {
+        Event::Start { name, attrs, .. } if local_name(name) == "workbookPr" => {
+            xml::attr(attrs, "date1904").is_some_and(|v| v == "1" || v == "true")
+        }
+        _ => false,
+    });
     let list: Vec<(String, String)> = xml::Reader::new(&workbook)
         .filter_map(|e| match e {
             Event::Start { name, attrs, .. } if local_name(name) == "sheet" => Some((
@@ -648,7 +658,7 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         let Some(xml_text) = parts.read(&resolve("xl", target))? else {
             continue;
         };
-        let (rows, cut) = sheet_rows(&xml_text, &shared);
+        let (rows, cut) = sheet_rows(&xml_text, &shared, &styles);
         doc.truncated |= cut;
         let mut section = Section {
             title: Some(title),
@@ -660,6 +670,82 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         doc.sections.push(section);
     }
     Ok(())
+}
+
+/// Les formats des cellules d'un classeur : pour chaque style de cellule
+/// (`<cellXfs><xf numFmtId>`, dans l'ordre), son code de format, intégré ou
+/// déclaré dans `<numFmts>`.
+#[derive(Debug, Default)]
+struct CellFormats {
+    codes: Vec<Option<String>>,
+    date1904: bool,
+}
+
+impl CellFormats {
+    /// Le code du style `index` (l'attribut `s` d'une cellule) ; le style 0,
+    /// ou un style inconnu, est « Standard ».
+    fn code(&self, index: Option<usize>) -> &str {
+        index
+            .and_then(|i| self.codes.get(i))
+            .and_then(|c| c.as_deref())
+            .unwrap_or("General")
+    }
+}
+
+fn cell_formats(xml_text: &str) -> CellFormats {
+    let mut custom: Vec<(u32, String)> = Vec::new();
+    let mut ids: Vec<Option<u32>> = Vec::new();
+    let mut in_xfs = false;
+    for event in xml::Reader::new(xml_text) {
+        match event {
+            Event::Start { name, attrs, empty } => match local_name(name) {
+                "numFmt" => {
+                    if let (Some(id), Some(code)) = (
+                        xml::attr(attrs, "numFmtId").and_then(|v| v.parse().ok()),
+                        xml::attr(attrs, "formatCode"),
+                    ) {
+                        custom.push((id, code.into_owned()));
+                    }
+                }
+                "cellXfs" if !empty => in_xfs = true,
+                "xf" if in_xfs => ids.push(xml::attr(attrs, "numFmtId").and_then(|v| v.parse().ok())),
+                _ => {}
+            },
+            Event::End { name } => {
+                if local_name(name) == "cellXfs" {
+                    in_xfs = false;
+                }
+            }
+            Event::Text(_) => {}
+        }
+        if ids.len() > 100_000 {
+            break;
+        }
+    }
+    let codes = ids
+        .into_iter()
+        .map(|id| {
+            let id = id?;
+            custom
+                .iter()
+                .find(|(c, _)| *c == id)
+                .map(|(_, code)| code.clone())
+                .or_else(|| super::numfmt::builtin(id).map(str::to_string))
+        })
+        .collect();
+    CellFormats {
+        codes,
+        date1904: false,
+    }
+}
+
+/// Une valeur numérique mise en forme ; brute si le format n'est pas compris.
+fn formatted(value: &str, code: &str, date1904: bool) -> String {
+    let trimmed = value.trim();
+    match trimmed.parse::<f64>() {
+        Ok(v) => super::numfmt::format(v, code, date1904).unwrap_or_else(|| trimmed.to_string()),
+        Err(_) => value.to_string(),
+    }
 }
 
 /// Les chaînes partagées d'un classeur (`<si>`, texte riche compris).
@@ -703,12 +789,13 @@ fn shared_strings(xml_text: &str) -> Vec<String> {
 
 /// Les lignes d'une feuille (au plus [`MAX_ROWS`] × [`MAX_COLS`]), et vrai si
 /// elle a été coupée.
-fn sheet_rows(xml_text: &str, shared: &[String]) -> (Vec<Vec<String>>, bool) {
+fn sheet_rows(xml_text: &str, shared: &[String], styles: &CellFormats) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut cut = false;
     let mut row: Vec<String> = Vec::new();
     let mut col = 0usize;
     let mut kind = String::new();
+    let mut style: Option<usize> = None;
     let mut value = String::new();
     let (mut in_v, mut in_is_t) = (false, false);
     for event in xml::Reader::new(xml_text) {
@@ -727,6 +814,7 @@ fn sheet_rows(xml_text: &str, shared: &[String]) -> (Vec<Vec<String>>, bool) {
                         .and_then(|r| column_of(&r))
                         .unwrap_or(row.len());
                     kind = xml::attr(attrs, "t").map(Cow::into_owned).unwrap_or_default();
+                    style = xml::attr(attrs, "s").and_then(|v| v.parse().ok());
                     value.clear();
                     if empty {
                         continue;
@@ -749,6 +837,9 @@ fn sheet_rows(xml_text: &str, shared: &[String]) -> (Vec<Vec<String>>, bool) {
                             .cloned()
                             .unwrap_or_default(),
                         "b" => (if value.trim() == "1" { "VRAI" } else { "FAUX" }).to_string(),
+                        "" | "n" if !value.trim().is_empty() => {
+                            formatted(&value, styles.code(style), styles.date1904)
+                        }
                         _ => value.clone(),
                     };
                     if col >= MAX_COLS {
@@ -920,8 +1011,51 @@ mod tests {
             panic!()
         };
         assert_eq!(rows[0], ["Nom", "", "Moyenne", ""]);
-        assert_eq!(rows[1], ["Ada", "", "15.5", "VRAI"]);
+        assert_eq!(rows[1], ["Ada", "", "15,5", "VRAI"], "nombre au format Standard");
         assert_eq!(rows.len(), 2, "ligne vide de la fin retirée");
+    }
+
+    /// Jalon 19 : les formats des cellules (styles intégrés et déclarés), et
+    /// les dates d'un classeur de 1904.
+    #[test]
+    fn xlsx_formats_des_cellules() {
+        let styles = r##"<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="[&gt;100]0;0.0"/></numFmts>
+            <cellStyleXfs><xf numFmtId="0"/></cellStyleXfs>
+            <cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="10"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="22"/></cellXfs></styleSheet>"##;
+        let sheet = r#"<worksheet><sheetData><row r="1">
+            <c r="A1" s="1"><v>45231</v></c><c r="B1" s="2"><v>0.1234</v></c><c r="C1" s="3"><v>1234.5</v></c>
+            <c r="D1" s="4"><v>150</v></c><c r="E1"><v>0.30000000000000004</v></c><c r="F1" s="5"><v>45231.75</v></c>
+            <c r="G1" s="1" t="str"><v>texte</v></c><c r="H1" s="9"><v>2</v></c></row></sheetData></worksheet>"#;
+        let book = |pr: &str| {
+            format!(r#"<workbook xmlns:r="r">{pr}<sheets><sheet name="F" r:id="rId1"/></sheets></workbook>"#)
+        };
+        let rels =
+            r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let row = |workbook: &str| {
+            let zip = testing::build(&[
+                ("xl/workbook.xml", workbook.as_bytes(), true),
+                ("xl/_rels/workbook.xml.rels", rels.as_bytes(), true),
+                ("xl/styles.xml", styles.as_bytes(), true),
+                ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true),
+            ]);
+            let doc = read(Kind::Sheets, &zip).unwrap();
+            let Block::Table { rows } = &doc.sections[0].blocks[0] else {
+                panic!()
+            };
+            rows[0].clone()
+        };
+        let r = row(&book(""));
+        assert_eq!(r[0], "01/11/2023", "date courte (format intégré 14)");
+        assert_eq!(r[1], "12,34%");
+        assert_eq!(r[2], "1\u{202f}234,50 €");
+        assert_eq!(r[3], "150", "condition non comprise : valeur brute");
+        assert_eq!(r[4], "0,3", "Standard");
+        assert_eq!(r[5], "01/11/2023 18:00");
+        assert_eq!(r[6], "texte", "une formule texte n'est pas un nombre");
+        assert_eq!(r[7], "2", "style inconnu : Standard");
+        // Classeur de 1904 : 45231 jours après le 1er janvier 1904.
+        let r = row(&book(r#"<workbookPr date1904="1"/>"#));
+        assert_eq!(r[0], "02/11/2027");
     }
 
     #[test]

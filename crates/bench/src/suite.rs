@@ -40,6 +40,11 @@ pub const RUST: &[Query] = &[
     q("ET (2 fréquents)", "vec push"),
     q("ET (3 mots)", "hash map insert"),
     q("OU", "struct OR enum"),
+    q("OU (3 mots fréquents)", "iterator OR string OR vector"),
+    q(
+        "OU (5 mots, très fréquents)",
+        "returns OR iterator OR value OR type OR function",
+    ),
     q("négation", "iterator -async"),
     q("négation seule", "-iterator"),
     q("phrase", "\"mutable reference\""),

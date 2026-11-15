@@ -13,6 +13,7 @@
 //! | images | `ocr` (Tesseract) | ligne |
 
 pub mod document;
+pub mod numfmt;
 pub mod ocr;
 pub mod office;
 pub mod pdf;
