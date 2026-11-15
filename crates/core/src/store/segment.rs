@@ -368,13 +368,62 @@ fn put_deltas(out: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
-/// Encode la section DOCS.
+/// Le dossier commun à tous les documents (jalon 18), écrit comme « racine »
+/// d'un segment : l'index a maintenant plusieurs racines, et un segment peut
+/// mêler des fichiers de plusieurs d'entre elles. Le préfixe commun garde
+/// l'économie des chemins relatifs (un segment écrit par le watcher, souvent
+/// d'un seul dossier, n'écrit le début du chemin qu'une fois) sans rien
+/// changer au format. Vide (chemins absolus) si les documents n'ont pas de
+/// début commun avec une racine de lecteur (`C:\…` et `D:\…`), ou s'il n'y a
+/// aucun document.
+fn common_base(docs: &[&DocMeta]) -> PathBuf {
+    let mut parents = docs.iter().map(|d| d.path.parent().unwrap_or(Path::new("")));
+    let Some(first) = parents.next() else {
+        return PathBuf::new();
+    };
+    let mut common: Vec<std::path::Component<'_>> = first.components().collect();
+    for parent in parents {
+        let same = common
+            .iter()
+            .zip(parent.components())
+            .take_while(|(a, b)| **a == *b)
+            .count();
+        common.truncate(same);
+        if common.is_empty() {
+            break;
+        }
+    }
+    // Sans racine (`C:` seul, ou un chemin relatif), `base.join(relatif)` ne
+    // redonnerait pas le chemin : on garde alors les chemins absolus.
+    if !common.iter().any(|c| matches!(c, std::path::Component::RootDir)) {
+        return PathBuf::new();
+    }
+    common.iter().collect()
+}
+
+/// Encode la section DOCS. `root` vide (écrivain du jalon 18) : la racine
+/// écrite est le dossier commun aux documents (voir [`common_base`]).
 pub(crate) fn encode_docs<'d>(docs: impl ExactSizeIterator<Item = &'d DocMeta>, root: &Path) -> Vec<u8> {
+    let docs: Vec<&DocMeta> = docs.collect();
+    let base;
+    let root = if root.as_os_str().is_empty() {
+        base = common_base(&docs);
+        base.as_path()
+    } else {
+        root
+    };
     let mut out = Vec::new();
     put_path(&mut out, root);
     varint::put(&mut out, docs.len() as u64);
     for doc in docs {
-        put_path(&mut out, doc.path.strip_prefix(root).unwrap_or(&doc.path));
+        // Le chemin relatif, seulement s'il redonne exactement le chemin
+        // (sinon, absolu : `racine.join(absolu)` le rend tel quel).
+        let relative = doc
+            .path
+            .strip_prefix(root)
+            .ok()
+            .filter(|rel| root.join(rel).as_os_str() == doc.path.as_os_str());
+        put_path(&mut out, relative.unwrap_or(&doc.path));
         out.push(match doc.language {
             Language::French => 0,
             Language::English => 1,

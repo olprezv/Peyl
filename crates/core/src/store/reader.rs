@@ -159,7 +159,8 @@ pub struct SegmentInfo {
 #[derive(Debug)]
 pub struct DiskIndex {
     dir: PathBuf,
-    root: PathBuf,
+    /// Les dossiers indexés (jalon 18 : plusieurs).
+    roots: Vec<PathBuf>,
     generation: u64,
     ocr: bool,
     parts: Vec<Arc<Part>>,
@@ -260,7 +261,12 @@ impl DiskIndex {
         let segment = Arc::new(Segment::from_bytes(bytes)?);
         let manifest = Manifest {
             generation: 0,
-            root: Some(segment.root().to_path_buf()),
+            roots: Some(
+                Some(segment.root().to_path_buf())
+                    .filter(|r| !r.as_os_str().is_empty())
+                    .into_iter()
+                    .collect(),
+            ),
             ocr: false,
             segments: Vec::new(),
             failures: Vec::new(),
@@ -276,14 +282,17 @@ impl DiskIndex {
         manifest: &Manifest,
         parts: Vec<Arc<Part>>,
     ) -> Result<DiskIndex, StoreError> {
-        let root = match (&manifest.root, parts.first()) {
-            (Some(root), _) => root.clone(),
-            (None, Some(first)) => first.segment.root().to_path_buf(),
-            (None, None) => PathBuf::new(),
+        // Jalon 18 : la « racine » d'un segment n'est plus que le début commun
+        // de ses chemins, et un index mêle des segments de racines différentes
+        // (anciens : la racine indexée ; nouveaux : le dossier commun à leurs
+        // documents). Seul un manifeste version 1 prend sa racine du segment.
+        let roots = match (&manifest.roots, parts.first()) {
+            (Some(roots), _) => roots.clone(),
+            (None, Some(first)) if !first.segment.root().as_os_str().is_empty() => {
+                vec![first.segment.root().to_path_buf()]
+            }
+            (None, _) => Vec::new(),
         };
-        if parts.iter().any(|p| p.segment.root() != root) {
-            return Err(corrupt("segments d'un autre dossier indexé"));
-        }
         let mut doc_bases = Vec::with_capacity(parts.len());
         let mut term_bases = Vec::with_capacity(parts.len());
         let (mut docs, mut terms) = (0u32, 0u32);
@@ -313,7 +322,7 @@ impl DiskIndex {
         };
         Ok(DiskIndex {
             dir: dir.to_path_buf(),
-            root,
+            roots,
             generation: manifest.generation,
             ocr: manifest.ocr,
             parts,
@@ -327,9 +336,14 @@ impl DiskIndex {
         })
     }
 
-    /// Le dossier qui a été indexé.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Les dossiers indexés (jalon 18 : plusieurs, dans l'ordre des réglages).
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Le dossier indexé qui contient `path` (casse ignorée sous Windows).
+    pub fn root_of(&self, path: &Path) -> Option<&Path> {
+        super::root_of(&self.roots, path)
     }
 
     /// Le dossier de l'index.
@@ -392,7 +406,7 @@ impl DiskIndex {
     pub(crate) fn manifest(&self) -> Manifest {
         Manifest {
             generation: self.generation,
-            root: Some(self.root.clone()),
+            roots: Some(self.roots.clone()),
             ocr: self.ocr,
             segments: self
                 .parts

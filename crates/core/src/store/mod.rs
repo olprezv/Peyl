@@ -126,6 +126,42 @@ pub(crate) fn corrupt(why: &str) -> StoreError {
     StoreError::Corrupt(why.to_string())
 }
 
+/// Vérifie une liste de dossiers indexés (jalon 18) : aucune racine ne doit
+/// être dans une autre (ni la même deux fois). Deux racines imbriquées
+/// donneraient deux propriétaires au même fichier : laquelle parcourir,
+/// laquelle appliquer aux exclusions, quoi retirer quand l'une disparaît ?
+/// La comparaison ignore la casse sous Windows, comme le système de fichiers.
+pub fn check_roots(roots: &[PathBuf]) -> Result<(), String> {
+    for (i, a) in roots.iter().enumerate() {
+        if a.as_os_str().is_empty() {
+            return Err("dossier indexé vide".into());
+        }
+        for b in &roots[i + 1..] {
+            if crate::walk::starts_with_fs(a, b) && crate::walk::starts_with_fs(b, a) {
+                return Err(format!("« {} » est indexé deux fois", a.display()));
+            }
+            for (inner, outer) in [(a, b), (b, a)] {
+                if crate::walk::starts_with_fs(inner, outer) {
+                    return Err(format!(
+                        "« {} » est déjà dans « {} », qui est indexé : un dossier indexé ne peut pas en contenir un autre",
+                        inner.display(),
+                        outer.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// La racine de `roots` qui contient `path` (casse ignorée sous Windows).
+pub fn root_of<'r>(roots: &'r [PathBuf], path: &Path) -> Option<&'r Path> {
+    roots
+        .iter()
+        .find(|root| crate::walk::starts_with_fs(path, root))
+        .map(PathBuf::as_path)
+}
+
 /// Le dossier d'index par défaut : `%LOCALAPPDATA%\IndexFiles\index` sous
 /// Windows (dans le profil de l'utilisateur, jamais dans les dossiers indexés).
 pub fn default_index_dir() -> PathBuf {
@@ -242,6 +278,22 @@ fn cleanup(dir: &Path, keep: &HashSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn racines_imbriquees_refusees() {
+        let p = |s: &str| PathBuf::from(s);
+        assert!(check_roots(&[]).is_ok());
+        assert!(check_roots(&[p(r"C:\Cours"), p(r"D:\Projets"), p(r"C:\Cours2")]).is_ok());
+        let inner = check_roots(&[p(r"C:\Cours"), p(r"C:\Cours\Maths")]).unwrap_err();
+        assert!(inner.contains("déjà dans"), "{inner}");
+        // Dans l'autre sens aussi.
+        assert!(check_roots(&[p(r"C:\Cours\Maths"), p(r"C:\Cours")]).is_err());
+        assert!(check_roots(&[p(r"C:\Cours"), p(r"C:\Cours")]).unwrap_err().contains("deux fois"));
+        if cfg!(windows) {
+            assert!(check_roots(&[p(r"C:\Cours"), p(r"c:\cours\maths")]).is_err());
+        }
+        assert!(check_roots(&[p("")]).is_err());
+    }
 
     #[test]
     fn noms_de_segments() {

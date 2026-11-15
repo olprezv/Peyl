@@ -63,7 +63,9 @@ struct State {
     next_number: u64,
     /// Segments écrits mais pas encore validés : le ménage les épargne.
     reserved: HashSet<String>,
-    root: PathBuf,
+    /// Les dossiers indexés (jalon 18) : ceux donnés à l'ouverture, écrits
+    /// dans le manifeste à la validation suivante.
+    roots: Vec<PathBuf>,
     ocr: bool,
     /// La prochaine validation remplace tout l'index.
     rebuild: bool,
@@ -74,8 +76,6 @@ struct State {
 pub enum Rebuild {
     /// Demandé (`index --full`).
     Requested,
-    /// L'index existant porte sur un autre dossier.
-    OtherRoot(PathBuf),
     /// L'OCR a été activé ou désactivé depuis.
     OcrChanged,
     /// L'index existant n'a pas pu être lu (erreur d'entrée-sortie, peut-être
@@ -159,13 +159,28 @@ pub struct Index {
 }
 
 impl Index {
-    /// Ouvre (ou crée) l'index de `root` dans `dir`.
-    ///
-    /// Si l'index existant porte sur un autre dossier, a été construit avec
-    /// une autre option d'OCR, ou est illisible, il sera **remplacé en
-    /// entier** à la première validation (voir [`Index::rebuild_reason`]).
-    /// D'ici là, il reste lisible tel quel.
+    /// Ouvre (ou crée) l'index du seul dossier `root` dans `dir` : comme
+    /// [`Index::open_roots`] avec une racine. Les autres racines d'un index
+    /// existant seront retirées, avec leurs documents, par la prochaine passe
+    /// sur `root`.
     pub fn open(dir: &Path, root: &Path, ocr: bool) -> Result<Index, StoreError> {
+        Index::open_roots(dir, &[root.to_path_buf()], ocr)
+    }
+
+    /// Ouvre (ou crée) l'index des dossiers `roots` dans `dir` (jalon 18).
+    ///
+    /// Les racines remplacent celles de l'index existant : une racine
+    /// nouvelle est parcourue par la prochaine passe, et les documents d'une
+    /// racine qui n'y est plus sont retirés par la prochaine passe complète
+    /// (voir [`crate::sync::sync_all`]). Rien n'est reconstruit pour autant.
+    /// Aucune racine ne doit être dans une autre ([`super::check_roots`]).
+    ///
+    /// Si l'index existant a été construit avec une autre option d'OCR, ou
+    /// est illisible, il sera **remplacé en entier** à la première validation
+    /// (voir [`Index::rebuild_reason`]). D'ici là, il reste lisible tel quel.
+    pub fn open_roots(dir: &Path, roots: &[PathBuf], ocr: bool) -> Result<Index, StoreError> {
+        super::check_roots(roots)
+            .map_err(|why| StoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, why)))?;
         fs::create_dir_all(dir)?;
         let lock = OpenOptions::new()
             .create(true)
