@@ -83,6 +83,12 @@ est écrit de zéro.
     aperçu Office maison (`extract/document.rs`), vidéos et sons, lien avec Norl (`web.rs` ;
     côté Norl : branche locale `indexfiles` de `D:\Code\Norl`, ni poussée ni fusionnée).
     **✔ terminé** (explication et mesures : `docs/jalon16.md`)
+17. Recherche par nom partout (catalogue en mémoire de tous les fichiers et dossiers,
+    tenu à jour par le watcher ; fenêtre de recherche comprise), Corbeille de Windows
+    depuis l'accueil, vitesse d'ouverture d'un gros dossier. **En pause** : les deux
+    premiers faits, la vitesse à reprendre (explication et état : `docs/jalon17.md`).
+   - Mesures : fermer d'abord l'application installée (`D:\App\IndexFiles`), sinon son
+     instance unique reçoit les arguments de l'essai.
    - La suite (pistes de `docs/jalon16.md` section 9, `docs/jalon11.md` section 11 et
      `docs/jalon12.md`) ne démarre que sur demande explicite.
    - Norl (`D:\Code\Norl`) est le **navigateur** de l'auteur, un autre dépôt avec ses

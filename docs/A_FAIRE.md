@@ -1,4 +1,4 @@
-# À faire à la reprise (état au 2026-11-14)
+# À faire à la reprise (état au 2026-11-14, jalon 17 en pause)
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -27,20 +27,22 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **À corriger en premier (demande de l'auteur, 2026-11-14)** : la recherche ne trouve un
-  fichier que par son **contenu** ; chercher un fichier **par son nom** ne le trouve pas,
-  même s'il est indexé. Faire trouver aussi les noms de fichiers (fenêtre de recherche et
-  recherche de l'explorateur), en tête des résultats. Point de départ :
-  `query::names::by_name` (jalon 10, recherche par nom dans le dossier affiché).
-- Attendre l'avis de l'auteur sur la vraie fenêtre (fluidité dans Téléchargements, vue
-  compacte, aperçu Office maison). **Pas encore validés** : l'accueil en cartes par matière
-  et l'ambiance « atelier ».
+- **Jalon 17 en cours, mis en pause par l'auteur (2026-11-14)** : `docs/jalon17.md`.
+  Faits et commités : recherche par nom partout (catalogue en mémoire de tous les fichiers
+  et dossiers, fenêtre de recherche comprise ; clavier rendu à la barre après un clic) ;
+  bouton Corbeille sur l'accueil (ouvre celle de Windows). Installeur reconstruit.
+- **À reprendre** : vitesse à l'ouverture de Téléchargements en vignettes (choix de
+  l'auteur) ; état et plan dans `docs/jalon17.md`, section 4. **Faire fermer l'application
+  installée avant de mesurer** (sinon l'instance unique reçoit les arguments de l'essai).
+- Avis de l'auteur sur le jalon 16 : « bien plus rapide » ; Norl marche (un bogue de
+  clavier de la fenêtre de recherche, corrigé au jalon 17). **Pas encore validés** :
+  l'accueil en cartes par matière et l'ambiance « atelier ».
 - Suite possible (sur demande seulement) : `docs/jalon16.md`, section 9.
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 16 (`docs/jalon12.md`,
-  section 5 ; choisir `D:\Programs\IndexFiles`), puis suivre `docs/jalon16.md`, section 8.
-  L'installeur n'a pas été lancé pendant le jalon.
+- **Réinstaller l'application** avec l'installeur du jalon 17
+  (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, dans `D:\App\IndexFiles`,
+  là où elle est installée), puis suivre `docs/jalon17.md`, section 6.
 - **Norl** : essayer la branche `indexfiles` avec `npm run dev` dans `D:\Code\Norl`, puis
   décider de la PR (la fusionner la publie).
 - **Essayer l'explorateur** (rien de visuel n'a pu être vu) : `docs/jalon11.md`,

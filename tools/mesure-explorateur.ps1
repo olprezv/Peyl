@@ -36,9 +36,25 @@ Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object {
     $avant = if ($hotes.ContainsKey($_.Id)) { $hotes[$_.Id] } else { 0 }
     $cpuHotes += $_.TotalProcessorTime.TotalSeconds - $avant
 }
+# Jalon 17 : les processus WebView2 de l'application (descendants de son
+# processus : navigateur, rendu de la page, GPU, utilitaires), qui décodent les
+# images et dessinent ; jusque-là non comptés.
+$tous = Get-CimInstance Win32_Process
+$famille = @{ [uint32]$p.Id = $true }
+do {
+    $avant = $famille.Count
+    foreach ($x in $tous) { if ($famille.ContainsKey([uint32]$x.ParentProcessId)) { $famille[[uint32]$x.ProcessId] = $true } }
+} while ($famille.Count -gt $avant)
+$cpuWeb = 0; $memWeb = 0
+foreach ($id in $famille.Keys) {
+    if ($id -eq $p.Id) { continue }
+    $w = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if ($w) { $cpuWeb += $w.TotalProcessorTime.TotalSeconds; $memWeb += $w.PrivateMemorySize64 }
+}
+$memWeb = [int]($memWeb / 1MB)
 Stop-Process -Id $p.Id -Force
 $lignes = Get-Content $trace -Encoding UTF8
 $images = 0
 foreach ($l in $lignes) { if ($l -match 'explorer_thumbnails .* (\d+) image\(s\)') { $images += [int]$matches[1] } }
-"CPU application : {0:N1} s ; CPU dllhost : {1:N1} s ; mémoire application : pointe {2} Mo, à la fin {5} Mo (privée {6} Mo) ; vignettes : {3} en {4} s" -f $cpuApp, $cpuHotes, $memApp, $images, $Secondes, $memFin, $prive
+"CPU application : {0:N1} s ; CPU WebView2 : {7:N1} s ; CPU dllhost : {1:N1} s ; mémoire application : pointe {2} Mo, à la fin {5} Mo (privée {6} Mo) ; WebView2 privée {8} Mo ; vignettes : {3} en {4} s" -f $cpuApp, $cpuHotes, $memApp, $images, $Secondes, $memFin, $prive, $cpuWeb, $memWeb
 $lignes | Where-Object { $_ -match 'ui :' }
