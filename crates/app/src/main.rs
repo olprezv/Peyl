@@ -570,18 +570,56 @@ fn media_url(state: State<'_, AppState>, path: String) -> Option<String> {
 }
 
 /// Jalon 16 : les mesures de l'interface sont-elles demandées ? (`INDEXFILES_TRACE`,
-/// et `INDEXFILES_PERF=defile` pour un défilement automatique.)
-#[derive(Serialize)]
+/// et `INDEXFILES_PERF=defile` pour un défilement automatique.) Jalon 17 :
+/// `INDEXFILES_PERF` est une liste séparée par des virgules ; `vue=large` (ou
+/// `small`, `compact`, `list`) impose la vue de l'explorateur pendant l'essai,
+/// sans l'enregistrer : le profil WebView2 (et son `localStorage`) est celui de
+/// l'application installée, quel que soit `INDEXFILES_DATA_DIR`.
+#[derive(Serialize, Debug, PartialEq)]
 struct PerfMode {
     trace: bool,
     scroll: bool,
+    view: Option<String>,
+}
+
+fn parse_perf(trace: bool, perf: &str) -> PerfMode {
+    let mut mode = PerfMode {
+        trace,
+        scroll: false,
+        view: None,
+    };
+    for token in perf.split(',').map(str::trim) {
+        if token == "defile" {
+            mode.scroll = true;
+        } else if let Some(view) = token.strip_prefix("vue=")
+            && ["large", "small", "compact", "list"].contains(&view)
+        {
+            mode.view = Some(view.to_string());
+        }
+    }
+    mode
 }
 
 #[tauri::command]
 fn perf_mode() -> PerfMode {
-    PerfMode {
-        trace: std::env::var_os("INDEXFILES_TRACE").is_some(),
-        scroll: std::env::var("INDEXFILES_PERF").is_ok_and(|v| v == "defile"),
+    parse_perf(
+        std::env::var_os("INDEXFILES_TRACE").is_some(),
+        &std::env::var("INDEXFILES_PERF").unwrap_or_default(),
+    )
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::parse_perf;
+
+    #[test]
+    fn liste_de_mesures() {
+        let m = parse_perf(true, "defile,vue=large");
+        assert!(m.trace && m.scroll);
+        assert_eq!(m.view.as_deref(), Some("large"));
+        let m = parse_perf(false, "vue=grille");
+        assert!(!m.scroll && m.view.is_none());
+        assert!(!parse_perf(false, "").scroll);
     }
 }
 

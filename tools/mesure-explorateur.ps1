@@ -3,7 +3,7 @@
 # l'application et des processus de vignettes de Windows (dllhost) pendant
 # l'essai, et le nombre de vignettes faites. Rien n'est capturé à l'écran.
 #
-#   powershell -File tools\mesure-explorateur.ps1 -Exe target\release\indexfiles-app.exe -Dossier D:\Basics -Donnees <dossier temporaire> [-Secondes 25] [-Defile]
+#   powershell -File tools\mesure-explorateur.ps1 -Exe target\release\indexfiles-app.exe -Dossier D:\Basics -Donnees <dossier temporaire> [-Secondes 25] [-Defile] [-Vue large|small|compact|list]
 #
 # Le dossier de données doit être temporaire (INDEXFILES_DATA_DIR) ; il est vidé
 # avant l'essai (vignettes froides), sauf avec -GarderCache. Attendre une minute
@@ -14,13 +14,16 @@ param(
     [Parameter(Mandatory = $true)][string]$Donnees,
     [int]$Secondes = 25,
     [switch]$Defile,
+    # Jalon 17 : la vue imposée (sinon celle enregistrée par l'application
+    # installée, dont le profil WebView2 est partagé : souvent la liste).
+    [ValidateSet("large", "small", "compact", "list")][string]$Vue = "large",
     [switch]$GarderCache
 )
 if (-not $GarderCache) { Remove-Item -Recurse -Force $Donnees -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force $Donnees | Out-Null
 $env:INDEXFILES_DATA_DIR = $Donnees
 $env:INDEXFILES_TRACE = "1"
-if ($Defile) { $env:INDEXFILES_PERF = "defile" } else { Remove-Item Env:INDEXFILES_PERF -ErrorAction SilentlyContinue }
+$env:INDEXFILES_PERF = if ($Defile) { "defile,vue=$Vue" } else { "vue=$Vue" }
 $trace = Join-Path $Donnees "trace.txt"
 $hotes = @{}
 Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $hotes[$_.Id] = $_.TotalProcessorTime.TotalSeconds }

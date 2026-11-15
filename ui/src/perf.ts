@@ -3,22 +3,27 @@
 // - les tâches longues du JavaScript (plus de 50 ms : l'interface ne répond plus) ;
 // - le temps d'affichage d'un dossier ;
 // - avec `INDEXFILES_PERF=defile`, un défilement automatique de la vue, et les
-//   à-coups mesurés pendant ce défilement.
+//   à-coups mesurés pendant ce défilement ;
+// - avec `INDEXFILES_PERF=vue=large` (jalon 17, liste séparée par des virgules),
+//   la vue imposée pendant l'essai.
 // Sans la variable, rien n'est mesuré ni envoyé.
 import { invoke } from "@tauri-apps/api/core";
 
 interface PerfMode {
   trace: boolean;
   scroll: boolean;
+  // Jalon 17 : `INDEXFILES_PERF=vue=large` impose la vue de l'explorateur (sans
+  // l'enregistrer : le localStorage est celui de l'application installée).
+  view: "large" | "small" | "compact" | "list" | null;
 }
 
-let mode: PerfMode = { trace: false, scroll: false };
+let mode: PerfMode = { trace: false, scroll: false, view: null };
 
 export async function startPerf(): Promise<PerfMode> {
   try {
     mode = await invoke<PerfMode>("perf_mode");
   } catch {
-    mode = { trace: false, scroll: false };
+    mode = { trace: false, scroll: false, view: null };
   }
   if (mode.trace && typeof PerformanceObserver !== "undefined") {
     try {

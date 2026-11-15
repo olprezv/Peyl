@@ -66,7 +66,12 @@ function loadPrefs(): { options: ListOptions; view: ViewMode } {
 const prefs = loadPrefs();
 const options = reactive<ListOptions>({ ...prefs.options });
 const viewMode = ref<ViewMode>(prefs.view);
+// Jalon 17 : vrai pendant une mesure qui impose la vue (`INDEXFILES_PERF=vue=…`) :
+// ni la vue ni les onglets ne sont alors lus ou enregistrés (le localStorage est
+// celui de l'application installée).
+let measuring = false;
 watch([options, viewMode], () => {
+  if (measuring) return;
   try {
     localStorage.setItem(STORE, JSON.stringify({ options, view: viewMode.value }));
   } catch {
@@ -168,7 +173,7 @@ async function load(path: string, how: LoadOptions = {}) {
       void nextTick(() =>
         setTimeout(() =>
           perf(
-            `dossier ${next.dir} (page ouverte depuis ${Math.round(performance.now())} ms) : ${next.entries.length} entrées, liste ${Math.round(t1 - t0)} ms, affichage ${Math.round(performance.now() - t1)} ms`,
+            `dossier ${next.dir} (page ouverte depuis ${Math.round(performance.now())} ms) : ${next.entries.length} entrées, vue ${viewMode.value}, liste ${Math.round(t1 - t0)} ms, affichage ${Math.round(performance.now() - t1)} ms`,
           ),
         ),
       );
@@ -347,6 +352,7 @@ const TABS = "indexfiles.explorer.tabs";
 watch(
   () => [tabs.value.map((t) => t.dir), active.value] as const,
   ([dirs, index]) => {
+    if (measuring) return;
     try {
       localStorage.setItem(TABS, JSON.stringify({ dirs, active: index }));
     } catch {
@@ -887,7 +893,11 @@ let lastRefresh = 0;
 const onFocus = () => void readPreviews();
 
 onMounted(async () => {
-  void startPerf().then((m) => {
+  const perfReady = startPerf().then((m) => {
+    if (m.view) {
+      measuring = true;
+      viewMode.value = m.view;
+    }
     if (!m.scroll) return;
     // Mesure (INDEXFILES_PERF=defile) : défiler la vue, une fois chargée.
     setTimeout(() => {
@@ -922,12 +932,12 @@ onMounted(async () => {
       );
     }),
   );
-  const [target, s] = await Promise.all([explorer.target(), api.status(), readPreviews()]);
+  const [target, s] = await Promise.all([explorer.target(), api.status(), readPreviews(), perfReady]);
   status.value = s;
   await loadHome();
   // Les onglets de la dernière fois, plus celui demandé (Ctrl+E, --explorer).
   // Sans onglet enregistré : l'accueil.
-  const saved = savedTabs();
+  const saved = measuring ? null : savedTabs();
   tabs.value = (saved?.dirs.length ? saved.dirs : [null]).map(makeTab);
   active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
   if (target) {

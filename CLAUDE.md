@@ -156,14 +156,17 @@ Application (depuis `ui/`, après `npm install`) :
 ```
 npm run build                        # vue-tsc + vite build → ui/dist
 npm run app                          # build puis `tauri dev` (aucun serveur local)
-npm run tauri -- build --no-bundle   # target/release/indexfiles-app.exe
+npm run tauri -- build --no-bundle   # target/release/indexfiles-app.exe (ne refait pas ui/dist : npm run build avant)
 npm run bundle                       # installeur NSIS → target/release/bundle/nsis/ (jalon 12)
 ```
 
 L'index est enregistré par défaut dans `%LOCALAPPDATA%\IndexFiles\index`. Pour les
 essais, toujours passer `--index-dir` vers un dossier temporaire, afin de ne pas
 écraser l'index réel de l'utilisateur. Pour l'application, définir
-`INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer ;
+`INDEXFILES_DATA_DIR` (réglages et index) vers un dossier temporaire avant de la lancer
+(il n'isole **pas** le profil WebView2 : `localStorage`, donc la vue et les onglets de
+l'explorateur, restent ceux de l'application installée, dans `%LOCALAPPDATA%\fr.indexfiles` ;
+`INDEXFILES_PERF=vue=large` impose la vue sans rien enregistrer, jalon 17) ;
 `INDEXFILES_TRACE=1` journalise les commandes sur stderr (jalon 16 : avec aussi les
 tâches longues et temps d'affichage de l'interface ; `INDEXFILES_PERF=defile` ajoute un
 défilement automatique ; `tools/mesure-explorateur.ps1` mesure CPU, mémoire et vignettes
