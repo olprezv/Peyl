@@ -352,6 +352,12 @@ fn explorer_new_folder(dir: String) -> Result<String, String> {
 
 /// Envoie à la Corbeille, après confirmation dans l'interface. Jamais de
 /// suppression définitive : voir `indexfiles_core::browse::recycle`.
+/// Jalon 17 : ouvre la Corbeille de Windows (IndexFiles ne la montre pas).
+#[tauri::command(async)]
+fn explorer_recycle_bin() -> Result<(), String> {
+    shell::recycle_bin().map_err(|e| format!("Corbeille introuvable : {e}"))
+}
+
 #[tauri::command(async)]
 fn explorer_recycle(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -1055,6 +1061,7 @@ fn main() {
             explorer_rename,
             explorer_new_folder,
             explorer_recycle,
+            explorer_recycle_bin,
             explorer_target,
             open_path,
             open_explorer,

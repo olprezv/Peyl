@@ -5,7 +5,7 @@
 // renommer l'étiquette, choisir la couleur. Retirer un dossier de l'accueil
 // ne touche jamais au disque ; renommer l'étiquette ne renomme pas le dossier.
 import { computed, reactive, ref, watch } from "vue";
-import { api, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
+import { api, explorer, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
 import * as dnd from "./dnd";
 import { date, size } from "./format";
 import { thumbOf, want as wantThumbs } from "./thumbs";
@@ -19,6 +19,15 @@ const emit = defineEmits<{
   changed: [view: HomeView];
   say: [text: string, error: boolean];
 }>();
+
+/** Jalon 17 : la Corbeille de Windows (IndexFiles n'en montre pas le contenu). */
+async function openRecycleBin() {
+  try {
+    await explorer.recycleBin();
+  } catch (e) {
+    emit("say", String(e), true);
+  }
+}
 
 const THUMB = 96;
 const ICON = 64;
@@ -263,6 +272,15 @@ function used(free: number | null, total: number | null): number | null {
               <span :style="{ width: `${used(d.free, d.total)! * 100}%` }"></span>
             </span>
             <span v-if="d.free != null" class="drive-free">{{ size(d.free) }} libres sur {{ size(d.total ?? 0) }}</span>
+          </span>
+        </button>
+        <button class="drive bin" title="Ouvrir la Corbeille de Windows, pour restaurer un élément" @click="openRecycleBin">
+          <svg class="disk" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10.5 10v6.5M13.5 10v6.5" />
+          </svg>
+          <span class="drive-body">
+            <span class="drive-name">Corbeille</span>
+            <span class="drive-free">s'ouvre dans Windows</span>
           </span>
         </button>
       </div>

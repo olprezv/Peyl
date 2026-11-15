@@ -212,6 +212,8 @@ export const explorer = {
   rename: (path: string, name: string) => invoke<string>("explorer_rename", { path, name }),
   newFolder: (dir: string) => invoke<string>("explorer_new_folder", { dir }),
   recycle: (paths: string[]) => invoke<void>("explorer_recycle", { paths }),
+  /** Jalon 17 : ouvre la Corbeille de Windows. */
+  recycleBin: () => invoke<void>("explorer_recycle_bin"),
   target: () => invoke<string | null>("explorer_target"),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_path", { path, reveal, at }),
   icons: (keys: string[]) => invoke<IconView[]>("explorer_icons", { keys }),

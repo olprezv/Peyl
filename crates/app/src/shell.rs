@@ -48,6 +48,25 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     explorer(path, true)
 }
 
+/// Ouvre la Corbeille de Windows dans l'Explorateur (jalon 17) : IndexFiles y
+/// envoie des fichiers, mais ne la montre pas lui-même. `shell:RecycleBinFolder`
+/// est le nom que Windows donne à ce dossier virtuel.
+#[cfg(windows)]
+pub fn recycle_bin() -> io::Result<()> {
+    Command::new("explorer.exe")
+        .arg("shell:RecycleBinFolder")
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(not(windows))]
+pub fn recycle_bin() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Corbeille de Windows seulement",
+    ))
+}
+
 #[cfg(windows)]
 fn explorer(path: &Path, select: bool) -> io::Result<()> {
     use std::os::windows::process::CommandExt;

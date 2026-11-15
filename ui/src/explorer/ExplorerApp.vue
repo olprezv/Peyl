@@ -1316,7 +1316,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           </li>
           <li v-if="confirming.length > 6" class="doomed-note">et {{ confirming.length - 6 }} autre(s)</li>
         </ul>
-        <p class="hint">Rien n'est supprimé définitivement : la Corbeille permet de tout restaurer.</p>
+        <p class="hint">Rien n'est supprimé définitivement : la Corbeille permet de tout restaurer (accueil → Corbeille).</p>
         <div class="buttons">
           <button class="secondary" @click="confirming = null">Annuler</button>
           <button ref="confirmButton" class="primary" @click="recycle">Envoyer à la Corbeille</button>
