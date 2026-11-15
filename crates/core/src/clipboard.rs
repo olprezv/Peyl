@@ -126,7 +126,9 @@ pub fn decode_dropfiles(bytes: &[u8]) -> Option<Vec<PathBuf>> {
     let mut paths = Vec::new();
     if wide {
         let units: Vec<u16> = list
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let mut rest = &units[..];

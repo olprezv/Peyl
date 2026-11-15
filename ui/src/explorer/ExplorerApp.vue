@@ -381,7 +381,7 @@ function savedTabs(): { dirs: Array<string | null>; active: number } | null {
 }
 
 // --- Presse-papiers de l'explorateur (jalon 11), relié à celui de Windows au
-// jalon 18 (docs/jalon18-presse-papiers.md). Copier/Couper écrivent les deux :
+// jalon 18 (docs/jalon18.md, section 6). Copier/Couper écrivent les deux :
 // l'interne et celui de Windows (CF_HDROP), qu'on colle dans l'Explorateur.
 // Coller prend les fichiers du presse-papiers de Windows s'ils y ont été mis
 // depuis (numéro de version `seq` différent : copiés ou coupés dans un autre
