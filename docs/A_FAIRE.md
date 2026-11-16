@@ -158,3 +158,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   Suite : seulement sur demande.
 - **Attention** : un index v4 n'est pas lisible par l'application du jalon 18 ; au premier
   démarrage de la nouvelle, l'index est reconstruit en entier.
+
+## Jalon 20 en cours (branche `jalon20`, 2026-11-15)
+- Fait et commité : pages de PDF non décodables (CCITT, JBIG2…) rendues par Windows pour
+  l'OCR (`1cd24f7`, `extract::VERSION` 2, fixture `ocr_rendu/scan_ccitt.pdf`) ; couleurs,
+  fonds et formes simples des diapositives (`64440a1`, `extract/color.rs`).
+- En cours : graphiques (DOCX, PPTX, XLSX) dans l'aperçu.
+- Reste : mesure sur Documents (pages rendues), `docs/jalon20.md`, CLAUDE.md, fusion,
+  installeur. `origin/main` reste au jalon 19 (rien poussé du jalon 20).
