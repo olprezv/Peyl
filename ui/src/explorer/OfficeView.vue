@@ -9,8 +9,11 @@
 // dessinée à l'échelle, chaque cadre à sa place. `--pt` vaut un point de la
 // diapo en largeur du conteneur (`cqw`) : les tailles suivent la largeur de
 // l'aperçu. Sinon, la lecture linéaire du jalon 16.
+//
+// Jalon 20 : couleurs, fonds et formes simples sans texte, reçus en nombres
+// `0xRRGGBB` (jamais en texte du document), quand la diapo en a (`background`).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { DocumentView, FrameView, LayoutView, SectionView } from "../api";
+import { rgbCss, type DocumentView, type FrameView, type LayoutView, type SectionView } from "../api";
 import OfficeBlocks from "./OfficeBlocks.vue";
 
 const props = defineProps<{ doc: DocumentView }>();
@@ -34,7 +37,10 @@ function canvasStyle(l: LayoutView) {
   return { aspectRatio: `${l.width} / ${l.height}`, "--pt": `${(100 / l.width).toFixed(5)}cqw` };
 }
 
-function frameStyle(f: FrameView) {
+function frameStyle(l: LayoutView, f: FrameView) {
+  // Jalon 20 : un point de la diapo, en `--pt`, pour l'épaisseur et les coins.
+  const pt = (n: number) => `calc(var(--pt) * ${n.toFixed(3)})`;
+  const shortSide = Math.min((f.w / 10_000) * l.width, (f.h / 10_000) * l.height);
   return {
     left: `${f.x / 100}%`,
     top: `${f.y / 100}%`,
@@ -42,8 +48,16 @@ function frameStyle(f: FrameView) {
     height: `${f.h / 100}%`,
     // `safe` : un texte trop long déborde vers le bas, jamais au-dessus du cadre.
     justifyContent: f.anchor === "middle" ? "safe center" : f.anchor === "bottom" ? "safe flex-end" : "flex-start",
+    backgroundColor: f.fill != null ? rgbCss(f.fill) : undefined,
+    border: f.line ? `${pt(Math.max(f.line.width / 100, 0.25))} solid ${rgbCss(f.line.color)}` : undefined,
+    // Le rectangle arrondi de PowerPoint : un sixième du petit côté.
+    borderRadius: f.geometry === "ellipse" ? "50%" : f.geometry === "roundRect" ? pt(shortSide / 6) : undefined,
+    color: f.textColor != null ? rgbCss(f.textColor) : undefined,
   };
 }
+
+/** Le fond de la diapo (jalon 20) ; sans couleurs, le blanc de la feuille. */
+const slideStyle = (l: LayoutView) => (l.background != null ? { backgroundColor: rgbCss(l.background) } : undefined);
 
 const scaleOf = (f: FrameView) => f.fontScale / 100_000;
 
@@ -105,9 +119,9 @@ watch(
     <template v-for="(s, si) in shownSections" :key="si">
       <section v-if="placed(s)" class="section placed" :aria-label="`Diapositive ${si + 1}`">
         <span class="n">{{ si + 1 }}</span>
-        <div class="slide">
+        <div class="slide" :style="slideStyle(placed(s)!)">
           <div class="canvas" :style="canvasStyle(placed(s)!)">
-            <div v-for="(f, fi) in placed(s)!.frames" :key="fi" class="frame" :style="frameStyle(f)">
+            <div v-for="(f, fi) in placed(s)!.frames" :key="fi" class="frame" :style="frameStyle(placed(s)!, f)">
               <h3 v-if="f.title && s.title" class="frame-title" :style="titleStyle(placed(s)!, f)">{{ s.title }}</h3>
               <OfficeBlocks :blocks="s.blocks.slice(f.start, f.end)" :kind="doc.kind" :scale="scaleOf(f)" />
             </div>

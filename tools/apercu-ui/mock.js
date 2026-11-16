@@ -241,6 +241,28 @@
           p("schéma du cycle (diagramme P-V)", null, 1800, "center"),
         ],
       });
+      // Jalon 20 : une diapositive en couleurs, en deuxième (fond sombre, titre
+      // blanc, rectangle arrondi plein avec texte blanc et un passage jaune,
+      // ellipse et rectangle encadré sans texte).
+      const frame = (o) => ({ title: false, fontScale: 100000, anchor: "top", fill: null, line: null, geometry: "rect", textColor: null, ...o });
+      d.sections.splice(1, 0, {
+        title: "Bilan énergétique",
+        layout: {
+          width: 960, height: 540, titleSize: 4400, background: 0x1f2a44,
+          frames: [
+            frame({ x: 687, y: 532, w: 8625, h: 1932, start: 0, end: 0, title: true, anchor: "middle", textColor: 0xffffff }),
+            frame({ x: 687, y: 2900, w: 4600, h: 4200, start: 0, end: 3, geometry: "roundRect", fill: 0x4472c4, line: { color: 0x2f5597, width: 100 }, textColor: 0xffffff, anchor: "middle" }),
+            frame({ x: 6300, y: 2900, w: 2600, h: 4622, start: 3, end: 3, geometry: "ellipse", fill: 0xed7d31 }),
+            frame({ x: 6900, y: 4500, w: 1400, h: 1400, start: 3, end: 4, geometry: "rect", line: { color: 0xffffff, width: 200 }, textColor: 0xffffff, anchor: "middle" }),
+          ],
+        },
+        blocks: [
+          p("", null, 2400, "center", [r("Chaleur reçue : "), r("Q", { bold: true, color: 0xffd966 }), r("c")]),
+          p("Travail fourni : W", null, 2400, "center"),
+          p("Pertes : Q_f", null, 2000, "center"),
+          p("η", null, 3200, "center"),
+        ],
+      });
       // long=N : N puces de plus dans le corps placé, qui déborde de son cadre.
       const extra = Number(q.get("long") ?? 0);
       if (extra > 0) {

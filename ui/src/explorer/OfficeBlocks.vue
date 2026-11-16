@@ -7,7 +7,7 @@
 // (1 = aucune) ; les tailles sont alors en points de la diapo, via `--pt`
 // (un point, en largeur de conteneur : voir OfficeView). `null` : la lecture
 // linéaire, aux tailles de la page.
-import type { BlockView, RunView } from "../api";
+import { rgbCss, type BlockView, type RunView } from "../api";
 
 const props = defineProps<{ blocks: BlockView[]; kind: "word" | "slides" | "sheets"; scale: number | null }>();
 
@@ -25,7 +25,11 @@ function pt(size: number | null | undefined): string | undefined {
 }
 
 const runClass = (r: RunView) => ({ b: r.bold, i: r.italic, u: r.underline });
-const runStyle = (r: RunView) => (r.size ? { fontSize: pt(r.size) } : undefined);
+// Jalon 20 : la couleur d'un passage, seulement dans une diapositive placée.
+const runStyle = (r: RunView) => ({
+  fontSize: r.size ? pt(r.size) : undefined,
+  color: props.scale !== null && r.color != null ? rgbCss(r.color) : undefined,
+});
 const headingTag = (b: Extract<BlockView, { type: "heading" }>) => `h${Math.min(6, b.level + 2)}`;
 function paraStyle(b: Extract<BlockView, { type: "paragraph" }>) {
   return {

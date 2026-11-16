@@ -402,6 +402,8 @@ export interface RunView {
   underline: boolean;
   /** Centièmes de point (diapositives, jalon 19). */
   size: number | null;
+  /** `0xRRGGBB` (diapositives en couleurs, jalon 20). */
+  color: number | null;
 }
 
 export type BlockView =
@@ -435,6 +437,11 @@ export interface FrameView {
   /** Réduction du texte, en cent-millièmes. */
   fontScale: number;
   anchor: "top" | "middle" | "bottom";
+  /** Jalon 20 : `0xRRGGBB` ; épaisseur du contour en centièmes de point. */
+  fill: number | null;
+  line: { color: number; width: number } | null;
+  geometry: "rect" | "roundRect" | "ellipse" | "other";
+  textColor: number | null;
 }
 
 export interface LayoutView {
@@ -444,6 +451,8 @@ export interface LayoutView {
   /** Centièmes de point. */
   titleSize: number;
   frames: FrameView[];
+  /** `null` : diapo dessinée sans couleurs (jalon 20). */
+  background: number | null;
 }
 
 export interface DocumentView {
@@ -523,3 +532,7 @@ export const bin = {
   /** Ouvre la Corbeille de Windows. */
   openInWindows: () => invoke<void>("explorer_recycle_bin"),
 };
+/** Une couleur `0xRRGGBB` en `#rrggbb` (jalon 20) : seuls des chiffres passent. */
+export function rgbCss(c: number): string {
+  return `#${(Math.trunc(c) & 0xffffff).toString(16).padStart(6, "0")}`;
+}
