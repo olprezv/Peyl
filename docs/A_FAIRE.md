@@ -1,4 +1,4 @@
-# À faire à la reprise (état au 2026-11-15, jalon 18 terminé)
+# À faire à la reprise (état au 2026-11-15, jalon 19 terminé)
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -50,11 +50,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
-- **Réinstaller l'application** avec l'installeur du jalon 18 (obligatoire avant de
-  toucher l'index réel avec le nouveau CLI : index v3)
-  (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, dans `D:\App\IndexFiles`,
-  là où elle est installée), puis suivre `docs/jalon17.md`, section 6, et
-  `docs/jalon18.md`, section 8 (fenêtre retenue).
+- **Réinstaller l'application avec l'installeur du jalon 19** (index v4, reconstruit au
+  premier démarrage), puis suivre `docs/jalon19.md`, section 8 (aperçu PowerPoint et Excel,
+  fautes, texte des images avec l'OCR), puis `docs/jalon17.md`, section 6, et `docs/jalon18.md`,
+  section 8 (fenêtre retenue). Installeur : `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, à
+  installer dans `D:\App\IndexFiles`.
 - **Deux onglets ajoutés par mes essais** (`D:\Basics`, `target\bench\gros`) dans
   l'explorateur installé : les fermer s'ils reviennent (`docs/jalon17.md`, section 4.1).
 - **Dire si Téléchargements s'ouvre encore lentement à l'écran** : tout a été mesuré
@@ -135,10 +135,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
     derrière l'explorateur ;
   - taille de la fenêtre de l'explorateur : retenue au jalon 18 (icônes de Windows :
     faites au jalon 11).
-- Jalon 3 : fautes dans le suffixe (`convolutoin`) ; WAND.
-- Jalon 4 : 70 pages scannées sur 337 dans un encodage non géré (CCITT/JBIG2 ?) ; OCR des
-  images incluses dans les DOCX/PPTX ; en-têtes et pieds de page DOCX ; images à
-  l'envers (180°).
+- Jalon 4 : pages scannées en CCITT/JBIG2 toujours non décodées (ICCBased fait au
+  jalon 19 : à revérifier sur les 70 pages de 337 du jalon 4).
 - Jalon 5 :
   - clés sans accents « périmées » après suppression (voir `jalon5.md`, section 14) ;
   - `fusion_pendant_les_modifications` n'est qu'un test de fumée ;
@@ -149,3 +147,13 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   - plusieurs dossiers indexés (changement du manifeste) ;
   - installeur NSIS jamais construit ;
   - redimensionnement d'une fenêtre sans bordure non vérifié.
+
+## Jalon 19 terminé (branche `jalon19` fusionnée dans `main`, 2026-11-15)
+- `docs/jalon19.md`. MANIFEST v4 (version de l'extraction : index reconstruit quand elle
+  change), en-têtes DOCX, OCR des images DOCX/PPTX, pages à l'envers (osd + GDI+), images
+  PDF ICCBased, purge du cache OCR corrigée, fautes dans le suffixe (27/30 au lieu de
+  17/30), WAND mesuré et écarté (OR de 5 mots très fréquents : 36 ms dont 17 de score),
+  formats Excel dans l'aperçu, diapositives à leur place (vu hors écran seulement).
+  362 tests verts.
+- **Attention** : un index v4 n'est pas lisible par l'application du jalon 18 ; au premier
+  démarrage de la nouvelle, l'index est reconstruit en entier.

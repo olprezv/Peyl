@@ -165,6 +165,33 @@ fn ocr_images_et_pdf_scanne_puis_cache() {
     assert_eq!(find(&again, "intervalle"), find(&r, "intervalle"));
 }
 
+/// Jalon 19 : une image à l'envers (la même que `tableau_rolle.png`, retournée)
+/// est détectée par le modèle `osd`, retournée et relue.
+#[test]
+fn ocr_image_a_l_envers_retournee() {
+    let Some(exe) = tesseract() else { return };
+    let engine = Ocr::new(exe, None).unwrap();
+    let path = fixtures("ocr_envers").join("tableau_rolle_envers.png");
+    let options = ExtractOptions {
+        ocr: Some(&engine),
+        ..ExtractOptions::default()
+    };
+    let text = extract::extract_file(&path, &options).unwrap().text;
+    assert!(text.contains("théorème de Rolle"), "{text}");
+    assert_eq!(engine.stats().rotated, 1);
+    // Le même tableau dans un PDF « scanné » à l'envers : image décodée et
+    // retournée par IndexFiles (PNM), sans GDI+.
+    let pdf = fixtures("ocr_envers").join("scan_rolle_envers.pdf");
+    let text = extract::extract_file(&pdf, &options).unwrap().text;
+    assert!(text.contains("théorème de Rolle"), "{text}");
+    assert_eq!(engine.stats().rotated, 2);
+    assert_eq!(engine.stats().unsupported_pages, 0, "[/ICCBased] lu");
+    // Une image à l'endroit n'est jamais retournée.
+    let upright = fixtures("ocr").join("tableau_rolle.png");
+    extract::extract_file(&upright, &options).unwrap();
+    assert_eq!(engine.stats().rotated, 2);
+}
+
 #[test]
 fn ocr_image_illisible_notee_sans_plantage() {
     let Some(exe) = tesseract() else { return };

@@ -364,6 +364,9 @@ impl Engine {
         };
         let message = match index.rebuild_reason() {
             Some(Rebuild::OcrChanged) => Some("option OCR changée : reconstruction".into()),
+            Some(Rebuild::ExtractionChanged { .. }) => {
+                Some("lecture des fichiers améliorée : reconstruction de l'index".into())
+            }
             Some(Rebuild::Unreadable(why)) => Some(format!("index illisible ({why}) : reconstruction")),
             Some(Rebuild::Obsolete(why)) => {
                 Some(format!("index d'une version précédente ({why}) : reconstruction"))

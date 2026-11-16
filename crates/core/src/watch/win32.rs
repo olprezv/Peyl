@@ -40,6 +40,7 @@
 //! | `RoActivateInstance`, `RoGetActivationFactory`, `WindowsCreateString` | `runtimeobject` : WinRT, pour `Windows.Data.Pdf` (jalon 14) |
 //! | `CreateRandomAccessStreamOnFile`, `CreateStreamOverRandomAccessStream` | `shcore` : flux pour le moteur PDF de Windows (jalon 14) |
 //! | `RegOpenKeyExW`, `RegEnumKeyExW`, `RegGetValueW`, `RegCloseKey` | `advapi32` : programmes installés, en lecture seule (Norl, jalon 16) |
+//! | `GdiplusStartup`, `GdipCreateBitmapFromFile`, `GdipImageRotateFlip`, `GdipSaveImageToFile` | `gdiplus` : retourner une image à l'envers avant l'OCR (jalon 19) |
 //!
 //! Le handle est rangé dans un `OwnedHandle` de la bibliothèque standard,
 //! qui le ferme tout seul (`CloseHandle`) : pas de fuite, même en cas
@@ -2224,4 +2225,107 @@ pub fn clipboard_clear_if(seq: u32) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Jalon 19 : retourner une image à l'envers avant l'OCR (GDI+).
+// ---------------------------------------------------------------------------
+
+/// `GdiplusStartupInput` : version 1, pas de fonction de débogage.
+#[repr(C)]
+struct GdiplusStartupInput {
+    version: u32,
+    debug_callback: *const c_void,
+    suppress_background_thread: i32,
+    suppress_external_codecs: i32,
+}
+
+/// `RotateFlipType::Rotate180FlipNone`.
+const ROTATE_180: i32 = 2;
+
+/// L'encodeur PNG de GDI+ : `{557CF406-1A04-11D3-9A73-0000F81EF32E}`.
+const PNG_ENCODER: Guid = guid(
+    0x557C_F406,
+    0x1A04,
+    0x11D3,
+    [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+);
+
+#[link(name = "gdiplus")]
+unsafe extern "system" {
+    fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
+
+    fn GdiplusShutdown(token: usize);
+
+    fn GdipCreateBitmapFromFile(file: *const u16, bitmap: *mut *mut c_void) -> i32;
+
+    fn GdipImageRotateFlip(image: *mut c_void, kind: i32) -> i32;
+
+    fn GdipSaveImageToFile(
+        image: *mut c_void,
+        file: *const u16,
+        encoder: *const Guid,
+        params: *const c_void,
+    ) -> i32;
+
+    fn GdipDisposeImage(image: *mut c_void) -> i32;
+}
+
+/// GDI+ démarré pour la durée d'un appel, arrêté à la fin.
+struct GdiPlus(usize);
+
+impl GdiPlus {
+    fn start() -> Option<GdiPlus> {
+        let input = GdiplusStartupInput {
+            version: 1,
+            debug_callback: std::ptr::null(),
+            suppress_background_thread: 0,
+            suppress_external_codecs: 0,
+        };
+        let mut token = 0usize;
+        // SAFETY: `input` est une structure `GdiplusStartupInput` valide (version
+        // 1, sans fonction de rappel) ; `output` peut être nul puisque
+        // `SuppressBackgroundThread` vaut FALSE (documentation de
+        // `GdiplusStartup`) ; `token` est un emplacement valide.
+        let status = unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
+        (status == 0).then_some(GdiPlus(token))
+    }
+}
+
+impl Drop for GdiPlus {
+    fn drop(&mut self) {
+        // SAFETY: le jeton vient d'un `GdiplusStartup` réussi, et toutes les
+        // images créées depuis ont été libérées (elles ne survivent pas à
+        // `rotate_image_180`).
+        unsafe { GdiplusShutdown(self.0) }
+    }
+}
+
+/// Retourne l'image `input` (PNG, JPEG, TIFF, BMP, GIF) de 180° et l'écrit en
+/// PNG dans `output`. `false` si GDI+ ne sait pas la lire.
+///
+/// Le décodage se fait **dans le processus**, contrairement à l'OCR (voir
+/// `extract/ocr.rs`) : il n'est donc demandé que pour une image déjà passée à
+/// Tesseract, mal lue, et que Tesseract lui-même juge à l'envers.
+pub fn rotate_image_180(input: &Path, output: &Path) -> bool {
+    let Some(_gdi) = GdiPlus::start() else {
+        return false;
+    };
+    let source = wide_nul(input.as_os_str());
+    let target = wide_nul(output.as_os_str());
+    let mut image: *mut c_void = null_mut();
+    // SAFETY: `source` est un chemin UTF-16 terminé par un zéro, `image` un
+    // emplacement valide ; GDI+ est démarré (`_gdi`).
+    if unsafe { GdipCreateBitmapFromFile(source.as_ptr(), &mut image) } != 0 || image.is_null() {
+        return false;
+    }
+    // SAFETY: `image` est une image GDI+ valide, libérée une seule fois à la
+    // fin ; `target` est terminé par un zéro et `PNG_ENCODER` est l'identifiant
+    // de l'encodeur PNG intégré ; pas de paramètres d'encodage (nul permis).
+    unsafe {
+        let ok = GdipImageRotateFlip(image, ROTATE_180) == 0
+            && GdipSaveImageToFile(image, target.as_ptr(), &PNG_ENCODER, std::ptr::null()) == 0;
+        GdipDisposeImage(image);
+        ok
+    }
 }

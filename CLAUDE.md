@@ -103,6 +103,12 @@ est écrit de zéro.
     `docs/jalon18.md`)
    - Un index v3 n'est pas lisible par l'application du jalon 17 : réinstaller avant de
      lancer le nouveau CLI sur l'index réel.
+19. Extraction plus complète (en-têtes DOCX, texte des images DOCX/PPTX par l'OCR, pages
+    à l'envers, images PDF `ICCBased`), `MANIFEST` v4 (version de l'extraction : index
+    reconstruit quand elle change), fautes dans le suffixe, WAND mesuré et écarté, formats
+    d'Excel et diapositives à leur place dans l'aperçu. **✔ terminé** (explication :
+    `docs/jalon19.md`)
+   - Un index v4 n'est pas lisible par l'application du jalon 18 : réinstaller avant.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -200,10 +206,10 @@ Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
 (`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32,
-shlwapi, runtimeobject, shcore et advapi32 : watcher, priorités, mémoire ; lecteurs,
+shlwapi, runtimeobject, shcore, advapi32 et gdiplus : watcher, priorités, mémoire ; lecteurs,
 dossiers connus, Corbeille au jalon 10 ; copie, déplacement, dates locales, icônes,
 programme associé au jalon 11 ; vignettes et pages de PDF (WinRT `Windows.Data.Pdf`) au
-jalon 14 ; programmes installés, registre en lecture seule, au jalon 16),
+jalon 14 ; programmes installés, registre en lecture seule, au jalon 16 ; image retournée avant l'OCR (GDI+) au jalon 19),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de

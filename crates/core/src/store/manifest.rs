@@ -4,13 +4,14 @@
 //! change (nouveaux segments, documents supprimés, fusion) ne devient visible
 //! qu'au moment où un nouveau `MANIFEST` remplace l'ancien, d'un seul coup.
 //!
-//! # Version 3 (jalon 18 : plusieurs dossiers indexés)
+//! # Version 4 (jalon 19 : version de l'extraction)
 //!
 //! ```text
-//! "IXFMAN\r\n" · version u32 = 3 · génération u64
+//! "IXFMAN\r\n" · version u32 = 4 · génération u64
 //! varint nombre de racines
 //!   pour chacune : chemin (même codage que dans les segments)
 //! u8 options : bit 0 = OCR activé
+//! varint version de l'extraction (`crate::extract::VERSION`)
 //! varint nombre de segments
 //!   pour chaque segment : varint longueur + nom
 //!                         varint nombre de documents supprimés
@@ -20,6 +21,19 @@
 //!                 varint longueur + raison (UTF-8)
 //! CRC-32 u32 de tout ce qui précède
 //! ```
+//!
+//! **La version de l'extraction** dit avec quel code le texte des fichiers a
+//! été tiré. Quand ce code change (jalon 19 : en-têtes des DOCX, texte des
+//! images des DOCX et PPTX, pages à l'envers), un fichier inchangé sur le
+//! disque donnerait un autre texte : son segment est périmé, et les extraits,
+//! qui relisent le fichier, seraient décalés. L'écrivain compare donc ce numéro
+//! au sien et reconstruit l'index d'un seul coup s'ils diffèrent
+//! ([`super::Rebuild::ExtractionChanged`]), comme quand l'OCR change.
+//!
+//! # Version 3 (jalon 18 : plusieurs dossiers indexés)
+//!
+//! Comme la version 4, sans la version de l'extraction. Elle est encore lue,
+//! avec une extraction notée 0 : périmée, donc reconstruite.
 //!
 //! Par rapport à la version 2, deux changements seulement : une **liste** de
 //! racines au lieu d'une seule, et des chemins d'échecs **absolus** (un échec
@@ -58,8 +72,10 @@ use super::{StoreError, corrupt};
 use crate::index::FileStamp;
 
 pub const MAGIC: &[u8; 8] = b"IXFMAN\r\n";
+/// Version 4 (jalon 19) : version de l'extraction.
+pub const VERSION: u32 = 4;
 /// Version 3 (jalon 18) : plusieurs racines, échecs en chemins absolus.
-pub const VERSION: u32 = 3;
+const VERSION_ROOTS: u32 = 3;
 /// La version précédente, encore lue (jalon 5 : une racine).
 const VERSION_ONE_ROOT: u32 = 2;
 
@@ -89,6 +105,9 @@ pub struct Manifest {
     /// est alors celle du segment.
     pub roots: Option<Vec<PathBuf>>,
     pub ocr: bool,
+    /// La version de l'extraction qui a produit les segments (0 : avant le
+    /// jalon 19).
+    pub extraction: u32,
     pub segments: Vec<SegmentRef>,
     pub failures: Vec<Failure>,
 }
@@ -105,6 +124,7 @@ impl Manifest {
             put_path(&mut out, root);
         }
         out.push(if self.ocr { OPTION_OCR } else { 0 });
+        varint::put(&mut out, u64::from(self.extraction));
         varint::put(&mut out, self.segments.len() as u64);
         for segment in &self.segments {
             varint::put(&mut out, segment.name.len() as u64);
@@ -148,13 +168,14 @@ impl Manifest {
                 generation,
                 roots: None,
                 ocr: false,
+                extraction: 0,
                 segments: vec![SegmentRef {
                     name: read_name(&mut cursor)?,
                     deleted: Vec::new(),
                 }],
                 failures: Vec::new(),
             },
-            VERSION_ONE_ROOT | VERSION => {
+            VERSION_ONE_ROOT | VERSION_ROOTS | VERSION => {
                 // Version 2 : une racine, échecs relatifs à elle. Version 3 :
                 // une liste de racines, échecs absolus (base vide).
                 let (roots, base) = if version == VERSION_ONE_ROOT {
@@ -172,6 +193,11 @@ impl Manifest {
                 if options & !OPTION_OCR != 0 {
                     return Err(corrupt("option de manifeste inconnue"));
                 }
+                let extraction = if version == VERSION {
+                    cursor.varint_u32()?
+                } else {
+                    0
+                };
                 let count = cursor.varint_usize()?;
                 let mut segments = Vec::with_capacity(count.min(cursor.rest().len()));
                 for _ in 0..count {
@@ -214,6 +240,7 @@ impl Manifest {
                     generation,
                     roots: Some(roots),
                     ocr: options & OPTION_OCR != 0,
+                    extraction,
                     segments,
                     failures,
                 }
@@ -255,6 +282,7 @@ mod tests {
             generation: 42,
             roots: Some(vec![PathBuf::from(r"C:\Cours"), PathBuf::from(r"D:\Projets")]),
             ocr: true,
+            extraction: 7,
             segments: vec![
                 SegmentRef {
                     name: "seg_00000040.ixf".into(),
@@ -295,6 +323,7 @@ mod tests {
             generation: 1,
             roots: Some(vec![]),
             ocr: false,
+            extraction: 0,
             segments: vec![],
             failures: vec![],
         };
@@ -347,9 +376,33 @@ mod tests {
         // L'échec, relatif dans le fichier, devient absolu.
         assert_eq!(m.failures[0].path, PathBuf::from(r"C:\Cours").join("abime.pdf"));
         assert_eq!(m.failures[0].reason, "PDF illisible");
-        // Réécrit, il passe en version 3, et se relit à l'identique.
-        let v3 = m.encode();
-        assert_eq!(u32::from_le_bytes(v3[8..12].try_into().unwrap()), VERSION);
+        assert_eq!(m.extraction, 0, "avant le jalon 19");
+        // Réécrit, il passe à la version courante, et se relit à l'identique.
+        let current = m.encode();
+        assert_eq!(u32::from_le_bytes(current[8..12].try_into().unwrap()), VERSION);
+        assert_eq!(Manifest::decode(&current).unwrap(), m);
+    }
+
+    /// Un manifeste version 3, **tel que l'écrivait le jalon 18** : celui de
+    /// la version 4 sans l'octet de la version de l'extraction. Il se lit, avec
+    /// une extraction 0.
+    #[test]
+    fn lit_la_version_3() {
+        let mut m = sample();
+        m.extraction = 0;
+        let mut v3 = m.encode();
+        v3.truncate(v3.len() - 4);
+        v3[8..12].copy_from_slice(&VERSION_ROOTS.to_le_bytes());
+        let mut head = Vec::new();
+        varint::put(&mut head, 2);
+        for r in m.roots.as_deref().unwrap() {
+            put_path(&mut head, r);
+        }
+        let options = 8 + 4 + 8 + head.len();
+        assert_eq!(v3[options], OPTION_OCR);
+        assert_eq!(v3.remove(options + 1), 0, "l'octet de l'extraction, retiré");
+        let crc = crc32(&v3);
+        v3.extend_from_slice(&crc.to_le_bytes());
         assert_eq!(Manifest::decode(&v3).unwrap(), m);
     }
 

@@ -78,6 +78,9 @@ pub enum Rebuild {
     Requested,
     /// L'OCR a été activé ou désactivé depuis.
     OcrChanged,
+    /// Le code d'extraction a changé depuis (jalon 19) : un fichier inchangé
+    /// donnerait un autre texte. Comme `OcrChanged`, remplacé d'un seul coup.
+    ExtractionChanged { found: u32 },
     /// L'index existant n'a pas pu être lu (erreur d'entrée-sortie, peut-être
     /// passagère) : il est remplacé d'un seul coup, à la fin, et rien n'est
     /// supprimé d'ici là.
@@ -203,6 +206,7 @@ impl Index {
                 generation: 0,
                 roots: Some(roots.to_vec()),
                 ocr,
+                extraction: crate::extract::VERSION,
                 segments: Vec::new(),
                 failures: Vec::new(),
             };
@@ -210,6 +214,10 @@ impl Index {
         };
         let (snapshot, reason) = match DiskIndex::open(dir) {
             Ok(snap) if snap.ocr() != ocr => (snap, Some(Rebuild::OcrChanged)),
+            Ok(snap) if snap.extraction() != crate::extract::VERSION => {
+                let found = snap.extraction();
+                (snap, Some(Rebuild::ExtractionChanged { found }))
+            }
             Ok(snap) => (snap, None),
             Err(StoreError::NotFound(_)) => (empty(), None),
             // Écrit par une version plus récente du programme : on n'y touche pas.
@@ -551,6 +559,7 @@ impl Index {
             generation,
             roots: Some(state.roots.clone()),
             ocr: state.ocr,
+            extraction: crate::extract::VERSION,
             segments: parts
                 .iter()
                 .map(|p| SegmentRef {

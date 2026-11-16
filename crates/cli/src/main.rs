@@ -257,6 +257,10 @@ fn prepare(source: &SourceArgs) -> Result<(Index, BuildOptions, Vec<PathBuf>), S
             "OCR {} depuis la dernière indexation : reconstruction complète",
             if source.ocr { "activé" } else { "désactivé" }
         ),
+        Some(Rebuild::ExtractionChanged { found }) => eprintln!(
+            "index construit par une lecture des fichiers plus ancienne (version {found}, actuelle {}) : reconstruction complète",
+            indexfiles_core::extract::VERSION
+        ),
         Some(Rebuild::Unreadable(why)) => {
             eprintln!("index existant illisible ({why}) : reconstruction complète")
         }
@@ -320,8 +324,8 @@ fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
 fn print_sync_details(report: &SyncReport, roots: &[PathBuf], verbose: bool) {
     if let Some(stats) = &report.ocr {
         println!(
-            "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge",
-            stats.recognized, stats.cached, stats.failures, stats.unsupported_pages
+            "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge, {} retournée(s)",
+            stats.recognized, stats.cached, stats.failures, stats.unsupported_pages, stats.rotated
         );
     }
     if report.images_skipped > 0 {

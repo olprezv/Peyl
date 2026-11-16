@@ -7,7 +7,8 @@
 #   ex. : tools/apercu-ui/rendre.sh liste "win=explorer&scene=list&tabs=1" 1120 720 1 dark
 #
 # Scènes (scene=) : list, multi, menu, rename, recycle, folder, failed, search,
-# transfer, cut, empty, nopreview, settings (win=main). phase= : watching,
+# transfer, cut, empty, nopreview, settings (win=main). viewer (row=N ; long=N :
+# diapo placée qui déborde ; doc=file:///…json : un vrai DocumentView). phase= : watching,
 # indexing, noFolder, readOnly, error. Images dans target/apercu-ui/.
 # Après `npm run build` (depuis ui/). Jamais de vraies données ici.
 set -e
