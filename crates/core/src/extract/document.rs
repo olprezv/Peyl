@@ -1308,8 +1308,25 @@ fn text_color(s: &Shape, inherited: &Inherited, palette: &Palette) -> Option<u32
 /// son fond. Sinon, ou sans fond connu, retire toutes les couleurs et les
 /// formes sans texte : la diapo est dessinée comme au jalon 19. Rend le fond.
 fn settle_colors(blocks: &mut [Block], frames: &mut Vec<Frame>, background: Option<u32>) -> Option<u32> {
+    // Une image dessinée avant, qui recouvre au moins la moitié du cadre : le
+    // fond réel du texte est cette image (un titre blanc sur une photo), qu'on
+    // ne sait pas juger. On garde alors le choix de l'auteur.
+    let over_image = |k: usize| {
+        let f = &frames[k];
+        frames[..k].iter().any(|g| {
+            let image = blocks
+                .get(g.blocks.0..g.blocks.1)
+                .is_some_and(|b| b.iter().any(|b| matches!(b, Block::Image { .. })));
+            let w = (f.x + f.w).min(g.x + g.w) - f.x.max(g.x);
+            let h = (f.y + f.h).min(g.y + g.h) - f.y.max(g.y);
+            image && w > 0 && h > 0 && i64::from(w) * i64::from(h) * 2 >= i64::from(f.w) * i64::from(f.h)
+        })
+    };
     let readable = background.is_some_and(|bg| {
-        frames.iter().all(|f| {
+        frames.iter().enumerate().all(|(k, f)| {
+            if f.fill.is_none() && over_image(k) {
+                return true;
+            }
             let under = f.fill.unwrap_or(bg);
             let default = f.text_color.unwrap_or(0);
             let ok = |c: u32| color::contrast(c, under) >= MIN_CONTRAST;
@@ -2411,7 +2428,7 @@ mod tests {
             .map(|i| format!(r#"<Relationship Id="rId{i}" Target="slides/slide{i}.xml"/>"#))
             .collect();
         let prels = format!("<Relationships>{targets}</Relationships>");
-        let slide_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>"#;
+        let slide_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId9" Target="../media/image1.png"/></Relationships>"#;
         let layout_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>"#;
         let master_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/theme" Target="../theme/theme1.xml"/></Relationships>"#;
         let names: Vec<String> = (1..=slides.len())
@@ -2436,6 +2453,7 @@ mod tests {
                 true,
             ),
             ("ppt/theme/theme1.xml", theme.as_bytes(), true),
+            ("ppt/media/image1.png", PNG, false),
         ];
         for (name, xml) in names.iter().zip(slides) {
             files.push((name, xml.as_bytes(), true));
@@ -2618,5 +2636,26 @@ mod tests {
         assert_eq!(layout.frames.len(), 1);
         assert_eq!((layout.frames[0].x, layout.frames[0].w), (1000, 8000));
         assert!(matches!(doc.sections[0].blocks[..], [Block::Chart { index: 0 }]));
+    }
+    /// Jalon 20 : un titre blanc sur une photo pleine page, la diapo étant
+    /// blanche dessous : le fond réel du texte est l'image, le contraste n'est
+    /// pas jugé, les couleurs restent.
+    #[test]
+    fn texte_blanc_sur_une_photo() {
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld>
+            <p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree>
+            <p:pic><p:blipFill><a:blip r:embed="rId9"/></p:blipFill>
+              <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="10000" cy="5000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic>
+            <p:sp><p:spPr><a:xfrm><a:off x="500" y="2000"/><a:ext cx="9000" cy="1000"/></a:xfrm></p:spPr>
+              <p:txBody><a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Sur la photo</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:spTree></p:cSld></p:sld>"#;
+        let doc = read(Kind::Slides, &colored_pptx(&[slide])).unwrap();
+        let l = doc.sections[0].layout.as_ref().unwrap();
+        assert_eq!(l.background, Some(0xffffff));
+        assert_eq!(l.frames.len(), 2);
+        let Block::Paragraph { runs, .. } = &doc.sections[0].blocks[l.frames[1].blocks.0] else {
+            panic!()
+        };
+        assert_eq!(runs[0].color, Some(0xffffff));
     }
 }
