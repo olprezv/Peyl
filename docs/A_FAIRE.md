@@ -1,4 +1,4 @@
-# À faire à la reprise (état au 2026-11-15, jalon 19 terminé)
+# À faire à la reprise (état au 2026-11-15, jalon 20 terminé)
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -50,8 +50,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
-- **Réinstaller l'application avec l'installeur du jalon 19** (index v4, reconstruit au
-  premier démarrage), puis suivre `docs/jalon19.md`, section 8 (aperçu PowerPoint et Excel,
+- **Réinstaller l'application avec l'installeur du jalon 20** (index reconstruit au
+  premier démarrage), puis suivre `docs/jalon20.md`, section 5, `docs/jalon19.md`, section 8 (aperçu PowerPoint et Excel,
   fautes, texte des images avec l'OCR), puis `docs/jalon17.md`, section 6, et `docs/jalon18.md`,
   section 8 (fenêtre retenue). Installeur : `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, à
   installer dans `D:\App\IndexFiles`.
@@ -159,10 +159,12 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - **Attention** : un index v4 n'est pas lisible par l'application du jalon 18 ; au premier
   démarrage de la nouvelle, l'index est reconstruit en entier.
 
-## Jalon 20 en cours (branche `jalon20`, 2026-11-15)
-- Fait et commité : pages de PDF non décodables (CCITT, JBIG2…) rendues par Windows pour
-  l'OCR (`1cd24f7`, `extract::VERSION` 2, fixture `ocr_rendu/scan_ccitt.pdf`) ; couleurs,
-  fonds et formes simples des diapositives (`64440a1`, `extract/color.rs`).
-- En cours : graphiques (DOCX, PPTX, XLSX) dans l'aperçu.
-- Reste : mesure sur Documents (pages rendues), `docs/jalon20.md`, CLAUDE.md, fusion,
-  installeur. `origin/main` reste au jalon 19 (rien poussé du jalon 20).
+## Jalon 20 terminé (branche `jalon20` fusionnée dans `main`, 2026-11-15)
+- `docs/jalon20.md`. Pages de PDF non décodables (CCITT, JBIG2…) rendues par Windows pour
+  l'OCR (Documents : 70 pages non prises en charge → 0) ; diapositives en couleurs
+  (`extract/color.rs` ; 336 diapos en couleurs sur 386 placées, sur les fichiers de
+  l'auteur) ; graphiques d'Office dans l'aperçu (`extract/chart.rs`, `ChartView.vue`).
+- `extract::VERSION` 2 : index reconstruit au premier démarrage (MANIFEST toujours v4).
+- **GitHub** : `origin` = https://github.com/olprezv/IndexFiles (privé). `main` poussé au
+  jalon 19 ; **le jalon 20 n'est pas poussé** (attendre la demande de l'auteur).
+- Vu hors écran seulement (Chrome headless, faux pont), jamais dans la vraie fenêtre.
