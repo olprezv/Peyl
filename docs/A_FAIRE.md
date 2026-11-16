@@ -27,6 +27,9 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
+- **À faire en premier (demandé par l'auteur le 2026-11-16)** : « faudra ajouter les
+  dossiers ». Commencer la session par là ; si le sens n'a pas été précisé entre-temps
+  (dossiers à indexer dans l'application réinstallée, ou fonction nouvelle), le demander.
 - **Jalon 18 terminé (2026-11-15)** (`docs/jalon18.md`) : plusieurs dossiers indexés
   (MANIFEST v3) et emplacement de l'index ; Corbeille dans l'explorateur ; presse-papiers
   de Windows ; filtres `taille:` et `dans:` ; fenêtre de l'explorateur retenue
