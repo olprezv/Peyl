@@ -6,7 +6,7 @@ l'envers, images de PDF en couleurs étalonnées), les fautes de frappe dans la 
 mot, et la question de WAND. Il améliore aussi l'aperçu Office du jalon 16 : formats de
 nombres et de dates d'Excel, diapositives dessinées avec chaque forme à sa place.
 
-Branche `jalon19`, six commits. Rien dans l'interface hors de l'aperçu Office.
+Branche `jalon19`, fusionnée dans `main`. Rien dans l'interface hors de l'aperçu Office.
 
 | Partie | Fichiers | Section |
 |---|---|---|
@@ -108,8 +108,7 @@ rien), alors qu'une page tournée de 90° était bien lue. Désormais :
 3. s'il répond `Rotate: 180`, l'image est **retournée** puis relue, et on garde la
    lecture **la plus confiante** des deux : jamais pire qu'avant.
 
-Mesure sur `tableau_rolle.png` : confiance 91,8 à l'endroit, 32,5 à l'envers ; la page
-retournée est relue à 91,8.
+Mesure sur `tableau_rolle.png` : confiance 91,8 à l'endroit, 32,5 à l'envers.
 
 **Retourner l'image** : les pages de PDF sont décodées par IndexFiles en PNM (jalon 4) ;
 un PNM se retourne en inversant l'ordre de ses pixels, en Rust, sans bibliothèque (un
@@ -250,7 +249,7 @@ Chaque forme (zone de texte, image, tableau) a une place : son `<a:xfrm>` (`a:of
 `a:ext`, en EMU, 12 700 par point). Mais le plus souvent, un **espace réservé** (titre,
 corps) n'en a pas dans la diapo : il hérite de sa **disposition**
 (`slideLayoutN.xml`, cherché par numéro `idx`, puis par type), et sinon du **masque**
-(par type). Les formes **groupées** sont ramenées du repère du groupe (`chOff`,
+(par type). L'**ancrage** vertical du texte (`<a:bodyPr anchor>`) s'hérite de la même façon, mais à part : la disposition donne souvent la place sans l'ancrage, que le masque donne (le titre du masque de PowerPoint est centré). Les formes **groupées** sont ramenées du repère du groupe (`chOff`,
 `chExt`) à celui de la diapo, groupe par groupe.
 
 Le résultat, `Section::layout` (une `SlideLayout`) :
@@ -275,7 +274,7 @@ manque. Ni couleurs ni fonds : le texte reste sombre sur une diapo claire (lire 
 couleurs du texte sans celles du fond donnerait du blanc sur blanc).
 
 Tests : `diapos_de_powerpoint_a_leur_place` (la fixture enregistrée par PowerPoint, dont
-les places viennent toutes du masque), `diapos_groupes_et_repli` (place propre, groupe,
+les places et l'ancrage du titre viennent du masque), `diapos_groupes_et_repli` (place propre, groupe,
 réduction, ancrage, alignement, taille, forme vide sans cadre, repli linéaire).
 
 ### 6.2 Côté application et interface
@@ -296,13 +295,25 @@ dessinée ainsi :
 - chaque cadre en `position: absolute`, placé en pourcentages, en colonne flexible
   ancrée en haut, au milieu ou en bas ; son texte réduit par `font_scale` ;
 - une image placée remplit son cadre (`object-fit: contain`).
+- **une diapo qui déborde s'allonge** au lieu d'être coupée (règle du jalon 16) : après le
+  dessin, et à chaque changement de largeur (`ResizeObserver`), le bas du cadre le plus
+  long est mesuré ; s'il dépasse la diapo, l'enveloppe blanche reçoit un `padding-bottom`
+  d'autant. La diapo elle-même garde son rapport exact : allonger directement une boîte en
+  `aspect-ratio` (hauteur minimale) l'élargissait aussi, la hauteur minimale étant reportée
+  sur la largeur. Les cadres ancrés au milieu ou en bas utilisent `safe center` et
+  `safe flex-end` : un texte trop long déborde vers le bas, jamais au-dessus du cadre.
 
 Le texte passe toujours par l'interpolation de Vue (jamais `v-html`). Le faux pont de
 `tools/apercu-ui` contient une diapo placée (titre, corps à puces réduit à 90 %, indices
-plus petits, légende centrée), en premier dans la scène `viewer` :
+plus petits, image, légende), en premier dans la scène `viewer`. `long=N` ajoute N puces
+qui font déborder le corps ; `doc=file:///…json` montre un vrai `DocumentView` (la
+sortie de `document::view`, sérialisée) à la place du document inventé. Rendus faits :
+diapo placée (sombre, 1120 px ; clair, 760 px), diapo qui déborde, classeur, document
+Word, et la vraie sortie de `td_series.pptx`.
 
 ```
 tools/apercu-ui/rendre.sh diapo "win=explorer&scene=viewer&row=9" 1120 720 1 dark
+tools/apercu-ui/rendre.sh longue "win=explorer&scene=viewer&row=9&long=14" 1120 1000 1 dark
 ```
 
 Vérifié hors écran seulement (Chrome headless), comme les jalons précédents : **jamais

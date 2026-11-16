@@ -217,7 +217,7 @@
   commands.explorer_document = (a) => {
     const d = baseDocument(a);
     if (d.kind === "slides") for (let i = 1; i <= 20; i++) d.sections[0].blocks.push({ type: "paragraph", bullet: i % 3 === 0 ? 1 : 0, runs: [{ text: `Point ${i} : rendement du cycle et pertes`, bold: false, italic: false, underline: false }] });
-    // Jalon 19 : une diapositive placée, en premier (titre au milieu, corps réduit à 90 %, légende centrée).
+    // Jalon 19 : une diapositive placée, en premier (titre au milieu, corps réduit à 90 %, image, légende centrée dessous).
     if (d.kind === "slides") {
       const r = (text, extra = {}) => ({ text, bold: false, italic: false, underline: false, size: null, ...extra });
       const p = (text, bullet, size, align = null, runs = null) => ({ type: "paragraph", bullet, align, size, runs: runs ?? [r(text)] });
@@ -229,6 +229,7 @@
             { x: 687, y: 532, w: 8625, h: 1932, start: 0, end: 0, title: true, fontScale: 100000, anchor: "middle" },
             { x: 687, y: 2662, w: 5200, h: 6344, start: 0, end: 4, title: false, fontScale: 90000, anchor: "top" },
             { x: 6100, y: 2662, w: 3212, h: 3000, start: 4, end: 5, title: false, fontScale: 100000, anchor: "middle" },
+            { x: 6100, y: 5800, w: 3212, h: 800, start: 5, end: 6, title: false, fontScale: 100000, anchor: "top" },
           ],
         },
         blocks: [
@@ -236,12 +237,37 @@
           p("rendement maximal entre deux sources", 0, 2800),
           p("η = 1 − T_f / T_c", 1, 2400, null, [r("η = 1 − T", { italic: true }), r("f", { size: 1600 }), r(" / T"), r("c", { size: 1600 })]),
           p("réversible : aucune création d'entropie", 1, 2400),
+          { type: "image", url: slideSvg },
           p("schéma du cycle (diagramme P-V)", null, 1800, "center"),
         ],
       });
+      // long=N : N puces de plus dans le corps placé, qui déborde de son cadre.
+      const extra = Number(q.get("long") ?? 0);
+      if (extra > 0) {
+        const placedSlide = d.sections[0];
+        const more = Array.from({ length: extra }, (_, i) => p(`Point ${i + 1} : rendement du cycle et pertes`, i % 3 === 2 ? 1 : 0, 2400));
+        placedSlide.blocks.splice(4, 0, ...more);
+        placedSlide.layout.frames[1].end += extra;
+        placedSlide.layout.frames[2].start += extra;
+        placedSlide.layout.frames[2].end += extra;
+        placedSlide.layout.frames[3].start += extra;
+        placedSlide.layout.frames[3].end += extra;
+      }
     }
     return d;
   };
+
+  // doc=<url file:///…json> : un vrai `DocumentView` (sortie de `document::view`),
+  // lu tel quel à la place du document inventé.
+  const realDoc = q.get("doc");
+  if (realDoc) {
+    commands.explorer_document = () => {
+      const x = new XMLHttpRequest();
+      x.open("GET", realDoc, false);
+      x.send();
+      return JSON.parse(x.responseText);
+    };
+  }
 
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: win }, currentWebview: { windowLabel: win, label: win } },

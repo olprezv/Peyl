@@ -9,7 +9,7 @@
 // dessinée à l'échelle, chaque cadre à sa place. `--pt` vaut un point de la
 // diapo en largeur du conteneur (`cqw`) : les tailles suivent la largeur de
 // l'aperçu. Sinon, la lecture linéaire du jalon 16.
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { DocumentView, FrameView, LayoutView, SectionView } from "../api";
 import OfficeBlocks from "./OfficeBlocks.vue";
 
@@ -40,7 +40,8 @@ function frameStyle(f: FrameView) {
     top: `${f.y / 100}%`,
     width: `${f.w / 100}%`,
     height: `${f.h / 100}%`,
-    justifyContent: f.anchor === "middle" ? "center" : f.anchor === "bottom" ? "flex-end" : "flex-start",
+    // `safe` : un texte trop long déborde vers le bas, jamais au-dessus du cadre.
+    justifyContent: f.anchor === "middle" ? "safe center" : f.anchor === "bottom" ? "safe flex-end" : "flex-start",
   };
 }
 
@@ -49,10 +50,44 @@ const scaleOf = (f: FrameView) => f.fontScale / 100_000;
 function titleStyle(l: LayoutView, f: FrameView) {
   return { fontSize: `calc(var(--pt) * ${((l.titleSize / 100) * scaleOf(f)).toFixed(3)})` };
 }
+
+// Une diapositive placée dont un cadre déborde (texte plus long que prévu,
+// polices différentes de celles de PowerPoint) s'allonge au lieu d'être
+// coupée, comme la lecture linéaire du jalon 16. Mesuré après le dessin, et
+// de nouveau quand la largeur change (les tailles suivent la largeur).
+const root = ref<HTMLElement | null>(null);
+
+function fit() {
+  for (const slide of root.value?.querySelectorAll<HTMLElement>(".slide") ?? []) {
+    const canvas = slide.firstElementChild as HTMLElement | null;
+    if (!canvas) continue;
+    slide.style.paddingBottom = "";
+    let bottom = canvas.clientHeight;
+    for (const frame of canvas.querySelectorAll<HTMLElement>(":scope > .frame")) {
+      bottom = Math.max(bottom, frame.offsetTop + frame.scrollHeight);
+    }
+    // La diapo garde son rapport exact ; son enveloppe s'allonge d'autant.
+    const extra = Math.ceil(bottom - canvas.clientHeight);
+    if (extra > 1) slide.style.paddingBottom = `${extra}px`;
+  }
+}
+
+let observer: ResizeObserver | null = null;
+onMounted(() => {
+  observer = new ResizeObserver(() => fit());
+  if (root.value) observer.observe(root.value);
+  void document.fonts?.ready.then(fit);
+  fit();
+});
+onBeforeUnmount(() => observer?.disconnect());
+watch(
+  () => [props.doc, sheet.value],
+  () => void nextTick(fit),
+);
 </script>
 
 <template>
-  <div class="office" :class="doc.kind">
+  <div ref="root" class="office" :class="doc.kind">
     <nav v-if="doc.kind === 'sheets' && doc.sections.length > 1" class="sheets" aria-label="Feuilles">
       <button
         v-for="(s, i) in doc.sections"
@@ -70,10 +105,12 @@ function titleStyle(l: LayoutView, f: FrameView) {
     <template v-for="(s, si) in shownSections" :key="si">
       <section v-if="placed(s)" class="section placed" :aria-label="`Diapositive ${si + 1}`">
         <span class="n">{{ si + 1 }}</span>
-        <div class="canvas" :style="canvasStyle(placed(s)!)">
-          <div v-for="(f, fi) in placed(s)!.frames" :key="fi" class="frame" :style="frameStyle(f)">
-            <h3 v-if="f.title && s.title" class="frame-title" :style="titleStyle(placed(s)!, f)">{{ s.title }}</h3>
-            <OfficeBlocks :blocks="s.blocks.slice(f.start, f.end)" :kind="doc.kind" :scale="scaleOf(f)" />
+        <div class="slide">
+          <div class="canvas" :style="canvasStyle(placed(s)!)">
+            <div v-for="(f, fi) in placed(s)!.frames" :key="fi" class="frame" :style="frameStyle(f)">
+              <h3 v-if="f.title && s.title" class="frame-title" :style="titleStyle(placed(s)!, f)">{{ s.title }}</h3>
+              <OfficeBlocks :blocks="s.blocks.slice(f.start, f.end)" :kind="doc.kind" :scale="scaleOf(f)" />
+            </div>
           </div>
         </div>
       </section>
@@ -196,15 +233,18 @@ function titleStyle(l: LayoutView, f: FrameView) {
   color: var(--text-2);
 }
 
-.canvas {
-  position: relative;
-  container-type: inline-size;
+.slide {
   overflow: hidden;
   background: #ffffff;
   color: #1f2328;
   border-radius: 4px;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
   line-height: 1.2;
+}
+
+.canvas {
+  position: relative;
+  container-type: inline-size;
 }
 
 .frame {

@@ -529,22 +529,52 @@ impl Placeholder {
     }
 }
 
-/// Les espaces réservés d'une disposition ou d'un masque, avec leur place.
-fn placeholder_rects(xml_text: &str) -> Vec<(Placeholder, Emu)> {
+/// Un espace réservé d'une disposition ou d'un masque : sa place et l'ancrage
+/// de son texte, chacun s'il est donné (hérités séparément).
+struct PlaceholderShape {
+    ph: Placeholder,
+    rect: Option<Emu>,
+    anchor: Option<Anchor>,
+}
+
+/// L'ancrage d'un `<a:bodyPr>`, s'il est donné.
+fn anchor_of(attrs: &str) -> Option<Anchor> {
+    match xml::attr(attrs, "anchor").as_deref() {
+        Some("ctr") => Some(Anchor::Middle),
+        Some("b") => Some(Anchor::Bottom),
+        Some(_) => Some(Anchor::Top),
+        None => None,
+    }
+}
+
+/// Les espaces réservés d'une disposition ou d'un masque, avec leur place et
+/// leur ancrage.
+fn placeholder_rects(xml_text: &str) -> Vec<PlaceholderShape> {
     let mut out = Vec::new();
-    let mut current: Option<(Placeholder, Option<Emu>)> = None;
+    let mut current: Option<PlaceholderShape> = None;
     let mut in_xfrm = false;
     let mut rect = Emu::default();
     for event in xml::Reader::new(xml_text) {
         match event {
             Event::Start { name, attrs, empty } => match local_name(name) {
-                "sp" if !empty => current = Some((Placeholder::default(), None)),
+                "sp" if !empty => {
+                    current = Some(PlaceholderShape {
+                        ph: Placeholder::default(),
+                        rect: None,
+                        anchor: None,
+                    })
+                }
                 "ph" => {
-                    if let Some((ph, _)) = current.as_mut() {
-                        ph.kind = xml::attr(attrs, "type").map(Cow::into_owned);
-                        ph.idx = xml::attr(attrs, "idx").map(Cow::into_owned);
+                    if let Some(s) = current.as_mut() {
+                        s.ph.kind = xml::attr(attrs, "type").map(Cow::into_owned);
+                        s.ph.idx = xml::attr(attrs, "idx").map(Cow::into_owned);
                         // Repère : un `ph` a été vu.
-                        ph.kind.get_or_insert_with(String::new);
+                        s.ph.kind.get_or_insert_with(String::new);
+                    }
+                }
+                "bodyPr" => {
+                    if let Some(s) = current.as_mut() {
+                        s.anchor = anchor_of(attrs);
                     }
                 }
                 "xfrm" if !empty => {
@@ -564,22 +594,24 @@ fn placeholder_rects(xml_text: &str) -> Vec<(Placeholder, Emu)> {
             Event::End { name } => match local_name(name) {
                 "xfrm" => {
                     in_xfrm = false;
-                    if let Some((_, r)) = current.as_mut()
-                        && r.is_none()
+                    if let Some(s) = current.as_mut()
+                        && s.rect.is_none()
                     {
-                        *r = Some(rect);
+                        s.rect = Some(rect);
                     }
                 }
                 "sp" => {
-                    if let Some((mut ph, Some(r))) = current.take()
-                        && ph.kind.is_some()
-                        && r.w > 0
-                        && r.h > 0
+                    if let Some(mut s) = current.take()
+                        && s.ph.kind.is_some()
                     {
-                        if ph.kind.as_deref() == Some("") {
-                            ph.kind = None;
+                        s.rect = s.rect.filter(|r| r.w > 0 && r.h > 0);
+                        if s.rect.is_none() && s.anchor.is_none() {
+                            continue;
                         }
-                        out.push((ph, r));
+                        if s.ph.kind.as_deref() == Some("") {
+                            s.ph.kind = None;
+                        }
+                        out.push(s);
                     }
                 }
                 _ => {}
@@ -673,8 +705,8 @@ fn num(attrs: &str, key: &str) -> i64 {
 /// La disposition et le masque d'une diapo : leurs espaces réservés, et les
 /// tailles de texte du masque.
 struct Inherited {
-    layout: Vec<(Placeholder, Emu)>,
-    master: Vec<(Placeholder, Emu)>,
+    layout: Vec<PlaceholderShape>,
+    master: Vec<PlaceholderShape>,
     sizes: TextSizes,
 }
 
@@ -712,17 +744,39 @@ impl Inherited {
         Ok(out)
     }
 
-    /// La place d'un espace réservé de la diapo : dans la disposition, par
-    /// numéro puis par type ; sinon dans le masque, par type.
-    fn place(&self, ph: &Placeholder) -> Option<Emu> {
-        let by_idx = ph
-            .idx
-            .as_ref()
-            .and_then(|idx| self.layout.iter().find(|(p, _)| p.idx.as_ref() == Some(idx)));
+    /// Le premier espace réservé qui correspond et qui a `what` : dans la
+    /// disposition, par numéro puis par type ; sinon dans le masque, par type.
+    fn find<T>(&self, ph: &Placeholder, what: impl Fn(&PlaceholderShape) -> Option<T>) -> Option<T> {
+        let by_idx = ph.idx.as_ref().and_then(|idx| {
+            self.layout
+                .iter()
+                .filter(|s| s.ph.idx.as_ref() == Some(idx))
+                .find_map(&what)
+        });
         by_idx
-            .or_else(|| self.layout.iter().find(|(p, _)| p.family() == ph.family()))
-            .or_else(|| self.master.iter().find(|(p, _)| p.family() == ph.family()))
-            .map(|(_, r)| *r)
+            .or_else(|| {
+                self.layout
+                    .iter()
+                    .filter(|s| s.ph.family() == ph.family())
+                    .find_map(&what)
+            })
+            .or_else(|| {
+                self.master
+                    .iter()
+                    .filter(|s| s.ph.family() == ph.family())
+                    .find_map(&what)
+            })
+    }
+
+    /// La place d'un espace réservé de la diapo.
+    fn place(&self, ph: &Placeholder) -> Option<Emu> {
+        self.find(ph, |s| s.rect)
+    }
+
+    /// L'ancrage du texte d'un espace réservé (le titre du masque est
+    /// souvent centré verticalement), hérité à part de la place.
+    fn anchor(&self, ph: &Placeholder) -> Option<Anchor> {
+        self.find(ph, |s| s.anchor)
     }
 }
 
@@ -734,7 +788,8 @@ struct Shape {
     rect: Option<Emu>,
     ph: Option<Placeholder>,
     font_scale: u32,
-    anchor: Anchor,
+    /// Ancrage donné par la diapo ; sinon hérité (voir [`Inherited::anchor`]).
+    anchor: Option<Anchor>,
     /// La forme a apporté du texte au titre de la diapo.
     titled: bool,
 }
@@ -867,11 +922,7 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                         }
                         "bodyPr" => {
                             if let Some(Open::Shape(s)) = open.last_mut() {
-                                s.anchor = match xml::attr(attrs, "anchor").as_deref() {
-                                    Some("ctr") => Anchor::Middle,
-                                    Some("b") => Anchor::Bottom,
-                                    _ => Anchor::Top,
-                                };
+                                s.anchor = anchor_of(attrs);
                             }
                         }
                         "tbl" if !empty => table = Some(Vec::new()),
@@ -1013,7 +1064,10 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                 blocks: (shape.start, section.blocks.len()),
                                 title: shape.titled,
                                 font_scale: shape.font_scale,
-                                anchor: shape.anchor,
+                                anchor: shape
+                                    .anchor
+                                    .or_else(|| shape.ph.as_ref().and_then(|ph| inherited.anchor(ph)))
+                                    .unwrap_or_default(),
                             });
                         }
                         "t" => in_text = in_text.saturating_sub(1),
@@ -1608,8 +1662,11 @@ mod tests {
             let title = layout.frames.iter().find(|f| f.title).expect("cadre du titre");
             assert_eq!((title.x, title.y, title.w, title.h), (687, 532, 8625, 1932));
             assert_eq!(layout.title_size, 4400);
+            // L'ancrage aussi vient du masque (`anchor="ctr"` pour le titre).
+            assert_eq!(title.anchor, Anchor::Middle);
             let body = layout.frames.iter().find(|f| !f.title).expect("cadre du corps");
             assert_eq!((body.x, body.y, body.w, body.h), (687, 2662, 8625, 6344));
+            assert_eq!(body.anchor, Anchor::Top);
             // Les paragraphes du corps ont la taille du masque (niveau 1 : 28 pt).
             let Block::Paragraph { size, .. } = &s.blocks[body.blocks.0] else {
                 panic!()
