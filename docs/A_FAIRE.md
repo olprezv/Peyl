@@ -169,5 +169,4 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   jalon 19 ; **le jalon 20 n'est pas poussé** (attendre la demande de l'auteur).
 - Vu hors écran seulement (Chrome headless, faux pont), jamais dans la vraie fenêtre.
 - **En pause (2026-11-15)** : tout est commité et fusionné dans `main` (447d6f2), 373 tests
-  verts. **Reste : reconstruire l'installeur** (`npm run bundle` dans `ui/`, après
-  `npm run build`) ; l'installeur actuel est encore celui du jalon 19.
+  verts. Installeur du jalon 20 **reconstruit le 2026-11-16** depuis `main`, jamais lancé.
