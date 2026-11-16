@@ -111,6 +111,12 @@ un crash : la réconciliation suivante rattrape tout.
 > version 3. Un programme du jalon 17 refuse un manifeste version 3 sans y toucher
 > (« manifeste en version 3 »). Détails : [`jalon18.md`](jalon18.md).
 
+> **Jalon 19 : version 4.** Un `varint` de plus après l'octet des options : la version du
+> code d'extraction (`extract::VERSION`, 1 au jalon 19). Si elle diffère de celle du
+> programme, l'écrivain reconstruit tout (`Rebuild::ExtractionChanged`), comme quand
+> l'option OCR change. La version 3 est encore lue, avec une extraction 0 (donc
+> reconstruite). Détails : [`jalon19.md`](jalon19.md), section 1.
+
 ```text
 "IXFMAN\r\n" · version u32 = 2 · génération u64
 racine indexée (chemin, même codage que dans les segments)
@@ -687,7 +693,7 @@ raison qu'« absent ». Les entrées d'un autre dossier indexé sont laissées.
 - **Segments : inchangés**, version 2. Un segment ne sait rien des suppressions : il
   reste immuable, ce qui permet de le partager entre instantanés.
 - **`MANIFEST` : version 2** (section 3), version 1 encore lue (version 3 depuis le
-  jalon 18 : plusieurs racines). Le message d'erreur de
+  jalon 18 : plusieurs racines ; version 4 depuis le jalon 19 : version de l'extraction). Le message d'erreur de
   version dit maintenant de quel fichier il s'agit (« segment au format 1 » ou
   « manifeste en version 3 »).
 - **Nouveau fichier `LOCK`** (vide), gardé d'une exécution à l'autre.

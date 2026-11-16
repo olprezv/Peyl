@@ -25,6 +25,12 @@ moment. Le code correspondant est dans `crates/core/src/store/`.
 > et des chemins d'échecs absolus ; la version 2 est encore lue et convertie
 > ([`jalon5.md`](jalon5.md), section 3, et [`jalon18.md`](jalon18.md)).
 
+> **Mise à jour du jalon 19.** Segments inchangés. Le **`MANIFEST`** passe en
+> **version 4** : un `varint` de plus, juste après l'octet des options, la **version de
+> l'extraction** (`extract::VERSION`). Un index produit par un autre code d'extraction
+> (ou un manifeste v3, lu avec une extraction 0) est reconstruit d'un seul coup
+> ([`jalon19.md`](jalon19.md), section 1).
+
 ---
 
 ## 1. En bref
