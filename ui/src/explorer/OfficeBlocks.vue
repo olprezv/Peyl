@@ -8,6 +8,7 @@
 // (un point, en largeur de conteneur : voir OfficeView). `null` : la lecture
 // linéaire, aux tailles de la page.
 import { rgbCss, type BlockView, type RunView } from "../api";
+import ChartView from "./ChartView.vue";
 
 const props = defineProps<{ blocks: BlockView[]; kind: "word" | "slides" | "sheets"; scale: number | null }>();
 
@@ -68,6 +69,9 @@ function paraStyle(b: Extract<BlockView, { type: "paragraph" }>) {
     <figure v-else-if="b.type === 'image'" class="figure" :class="{ placed: scale !== null }">
       <img v-if="b.url" :src="b.url" alt="" decoding="async" loading="lazy" />
       <span v-else class="lost">image non affichable</span>
+    </figure>
+    <figure v-else-if="b.type === 'chart'" class="chart" :class="{ placed: scale !== null }">
+      <ChartView :chart="b.chart" />
     </figure>
   </template>
 </template>
@@ -192,6 +196,21 @@ th {
   width: 100%;
   height: 100%;
   max-height: none;
+}
+
+/* Jalon 20 : un graphique ; dans une diapositive, il remplit son cadre. */
+.chart {
+  margin: 0.6em 0 1em;
+  max-width: 640px;
+  aspect-ratio: 16 / 9;
+}
+
+.chart.placed {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  aspect-ratio: auto;
+  margin: 0;
 }
 
 .lost {

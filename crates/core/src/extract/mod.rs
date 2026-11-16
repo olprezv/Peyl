@@ -12,6 +12,7 @@
 //! | PPTX | `office` (`zip` + `xml`) | diapositive |
 //! | images | `ocr` (Tesseract) | ligne |
 
+pub mod chart;
 pub mod color;
 pub mod document;
 pub mod numfmt;

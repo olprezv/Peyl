@@ -141,11 +141,15 @@ watch(
       </section>
     </template>
 
-    <p v-if="doc.truncated || doc.skippedImages" class="note">
+    <p v-if="doc.truncated || doc.skippedImages || doc.skippedCharts" class="note">
       <template v-if="doc.truncated">Document coupé pour l'aperçu (trop long). </template>
       <template v-if="doc.skippedImages">
         {{ doc.skippedImages }} image{{ doc.skippedImages > 1 ? "s" : "" }} non affichable{{ doc.skippedImages > 1 ? "s" : "" }}
         (dessins de Windows, ou trop grandes).
+      </template>
+      <template v-if="doc.skippedCharts">
+        {{ doc.skippedCharts }} graphique{{ doc.skippedCharts > 1 ? "s" : "" }} non montré{{ doc.skippedCharts > 1 ? "s" : "" }}
+        (combinés, nuages de points, ou graphiques récents d'Office).
       </template>
       Entrée ouvre le fichier dans son programme.
     </p>

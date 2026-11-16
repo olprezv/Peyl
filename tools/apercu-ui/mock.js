@@ -276,6 +276,46 @@
         placedSlide.layout.frames[3].end += extra;
       }
     }
+    // Jalon 20 : des graphiques (Word : histogramme ; classeur : courbe et
+    // secteurs ; diapositive : barres empilées dans un cadre).
+    const tps = ["TP1", "TP2", "TP3", "TP4", "TP5"];
+    const chart = (o) => ({ type: "chart", chart: { grouping: "clustered", title: null, ...o } });
+    const serie = (name, values, color = null, pointColors = []) => ({ name, values, color, pointColors });
+    if (d.kind === "word") {
+      d.sections[0].blocks.push(chart({
+        kind: "column", title: "Rendement mesuré et théorique",
+        categories: tps,
+        series: [serie("Mesuré", [0.31, 0.34, null, 0.38, 0.36]), serie("Carnot", [0.42, 0.42, 0.45, 0.47, 0.47])],
+      }));
+    }
+    if (d.kind === "sheets") {
+      d.sections[0].blocks.push(chart({
+        kind: "line", title: "Température en sortie (°C)",
+        categories: ["0 s", "10 s", "20 s", "30 s", "40 s", "50 s", "60 s"],
+        series: [serie("Essai 1", [20, 34, 47, 55, 61, 64, 65]), serie("Essai 2", [20, 30, 41, 50, 57, 62, 64], 0xc00000)],
+      }));
+      d.sections[0].blocks.push(chart({
+        kind: "doughnut", title: "Répartition du travail",
+        categories: ["Cours", "TD", "TP", "Projet"],
+        series: [serie("Heures", [24, 18, 12, 30], null, [null, null, 0x70ad47, null])],
+      }));
+    }
+    if (d.kind === "slides") {
+      d.sections.splice(2, 0, {
+        title: "Résultats par séance",
+        layout: {
+          width: 960, height: 540, titleSize: 4000, background: 0xffffff,
+          frames: [
+            { x: 687, y: 400, w: 8625, h: 1400, start: 0, end: 0, title: true, fontScale: 100000, anchor: "middle", fill: null, line: null, geometry: "rect", textColor: 0x1f2a44 },
+            { x: 687, y: 2000, w: 8625, h: 7400, start: 0, end: 1, title: false, fontScale: 100000, anchor: "top", fill: null, line: null, geometry: "rect", textColor: 0x404040 },
+          ],
+        },
+        blocks: [chart({
+          kind: "bar", grouping: "stacked", categories: tps,
+          series: [serie("Préparation", [20, 25, 15, 30, 20]), serie("Mesures", [60, 50, 70, 45, 55]), serie("Rédaction", [40, 35, 30, 50, 45])],
+        })],
+      });
+    }
     return d;
   };
 

@@ -416,7 +416,17 @@ export type BlockView =
       size: number | null;
     }
   | { type: "table"; rows: string[][] }
-  | { type: "image"; url: string | null };
+  | { type: "image"; url: string | null }
+  | { type: "chart"; chart: ChartView };
+
+/** Un graphique d'Office (jalon 20), dessiné en SVG par ChartView. */
+export interface ChartView {
+  kind: "bar" | "column" | "line" | "area" | "pie" | "doughnut";
+  grouping: "clustered" | "stacked" | "percent";
+  title: string | null;
+  categories: string[];
+  series: { name: string; values: (number | null)[]; color: number | null; pointColors: (number | null)[] }[];
+}
 
 export interface SectionView {
   title: string | null;
@@ -460,6 +470,8 @@ export interface DocumentView {
   kind: "word" | "slides" | "sheets";
   sections: SectionView[];
   skippedImages: number;
+  /** Graphiques non montrés (jalon 20). */
+  skippedCharts: number;
   truncated: boolean;
 }
 

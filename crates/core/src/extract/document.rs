@@ -38,6 +38,7 @@
 use std::borrow::Cow;
 
 use super::ExtractError;
+use super::chart::{self as charts, Chart};
 use super::color::{self, ColorMap, ColorReader, ColorSpec, Palette, Theme};
 use super::office::{Parts, relations, resolve, slide_order};
 use super::xml::{self, Event, local_name};
@@ -46,6 +47,8 @@ pub const MAX_BLOCKS: usize = 3_000;
 pub const MAX_CHARS: usize = 300_000;
 pub const MAX_IMAGES: usize = 40;
 pub const MAX_IMAGE: u64 = 8 << 20;
+/// Au plus autant de graphiques par document (jalon 20).
+pub const MAX_CHARTS: usize = 20;
 pub const MAX_SHEETS: usize = 8;
 pub const MAX_ROWS: usize = 300;
 pub const MAX_COLS: usize = 30;
@@ -154,6 +157,8 @@ pub enum Block {
     Table { rows: Vec<Vec<String>> },
     /// Une image de [`Document::images`].
     Image { index: usize },
+    /// Un graphique de [`Document::charts`] (jalon 20).
+    Chart { index: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,11 +183,15 @@ pub enum Kind {
     Sheets,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub kind: Kind,
     pub sections: Vec<Section>,
     pub images: Vec<Image>,
+    /// Jalon 20 : les graphiques montrés, et ceux qui ne le sont pas (type non
+    /// dessiné, graphiques d'Office 2016, au-delà de [`MAX_CHARTS`]).
+    pub charts: Vec<Chart>,
+    pub skipped_charts: usize,
     /// Images non affichables (EMF, WMF…) ou au-delà des limites.
     pub skipped_images: usize,
     /// Le document continue au-delà des limites.
@@ -206,6 +215,8 @@ pub fn read(kind: Kind, bytes: &[u8]) -> Result<Document, ExtractError> {
         kind,
         sections: Vec::new(),
         images: Vec::new(),
+        charts: Vec::new(),
+        skipped_charts: 0,
         skipped_images: 0,
         truncated: false,
     };
@@ -242,7 +253,7 @@ impl Budget {
                 runs.iter().map(|r| r.text.len()).sum()
             }
             Block::Table { rows } => rows.iter().flatten().map(String::len).sum(),
-            Block::Image { .. } => 0,
+            Block::Image { .. } | Block::Chart { .. } => 0,
         };
         true
     }
@@ -282,6 +293,65 @@ fn add_image(parts: &mut Parts<'_>, doc: &mut Document, part: &str) -> Result<Op
             Ok(None)
         }
     }
+}
+
+/// Le graphique de la partie `part` (jalon 20), ajouté au document ; `None`
+/// s'il n'est pas montré (compté dans `skipped_charts`).
+fn add_chart(
+    parts: &mut Parts<'_>,
+    doc: &mut Document,
+    part: &str,
+    palette: Option<&Palette>,
+) -> Result<Option<usize>, ExtractError> {
+    if doc.charts.len() >= MAX_CHARTS {
+        doc.skipped_charts += 1;
+        doc.truncated = true;
+        return Ok(None);
+    }
+    match parts
+        .read(part)?
+        .and_then(|xml_text| charts::parse(&xml_text, palette))
+    {
+        Some(chart) => {
+            doc.charts.push(chart);
+            Ok(Some(doc.charts.len() - 1))
+        }
+        None => {
+            doc.skipped_charts += 1;
+            Ok(None)
+        }
+    }
+}
+
+/// Un graphique rencontré (`<c:chart r:id>` ou `<cx:chart r:id>`) : la
+/// relation désigne la partie du graphique. Ceux d'Office 2016 (`chartEx`)
+/// sont comptés, pas lus.
+fn chart_reference(
+    parts: &mut Parts<'_>,
+    doc: &mut Document,
+    attrs: &str,
+    rels: &[(String, String, String)],
+    dir: &str,
+    palette: Option<&Palette>,
+) -> Result<Option<usize>, ExtractError> {
+    let id = xml::attr(attrs, "r:id").map(Cow::into_owned).unwrap_or_default();
+    let Some((_, kind, target)) = rels.iter().find(|(rid, _, _)| *rid == id) else {
+        return Ok(None);
+    };
+    if !kind.ends_with("/chart") {
+        doc.skipped_charts += 1;
+        return Ok(None);
+    }
+    add_chart(parts, doc, &resolve(dir, target), palette)
+}
+
+/// Le thème d'un document Word ou Excel (`word/theme/theme1.xml`…), pour
+/// les couleurs des graphiques (jalon 20).
+fn document_palette(parts: &mut Parts<'_>, part: &str) -> Result<Option<Palette>, ExtractError> {
+    Ok(parts.read(part)?.map(|xml_text| Palette {
+        theme: Theme::parse(&xml_text),
+        map: ColorMap::default(),
+    }))
 }
 
 /// Vrai pour `<w:b/>`, `<w:b w:val="1"/>` ; faux pour `w:val="0"`, `"false"`,
@@ -352,6 +422,7 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
         .read("word/_rels/document.xml.rels")?
         .map(|r| relations(&r))
         .unwrap_or_default();
+    let palette = document_palette(parts, "word/theme/theme1.xml")?;
     let mut section = Section::default();
     // Une pile : un paragraphe d'une zone de texte (`<w:txbxContent>`) s'ouvre
     // à l'intérieur de celui qui la contient, sans l'écraser.
@@ -438,6 +509,14 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                                 Some(p) if table_depth == 0 => p.images.push(index),
                                 _ => push(&mut section, Block::Image { index }, budget),
                             }
+                        }
+                    }
+                    // Jalon 20 : un graphique, à sa place dans le texte.
+                    "chart" => {
+                        if let Some(index) =
+                            chart_reference(parts, doc, attrs, &rels, "word", palette.as_ref())?
+                        {
+                            push(&mut section, Block::Chart { index }, budget);
                         }
                     }
                     _ => {}
@@ -1243,7 +1322,7 @@ fn settle_colors(blocks: &mut [Block], frames: &mut Vec<Frame>, background: Opti
                         .iter()
                         .all(|r| r.text.trim().is_empty() || ok(r.color.unwrap_or(default))),
                     Block::Table { .. } | Block::Heading { .. } => ok(default),
-                    Block::Image { .. } => true,
+                    Block::Image { .. } | Block::Chart { .. } => true,
                 });
             runs_ok && (!f.title || ok(default))
         })
@@ -1467,6 +1546,17 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                 && let Some(index) = add_image(parts, doc, &resolve(dir, target))?
                             {
                                 let block = Block::Image { index };
+                                if budget.take(&block) {
+                                    section.blocks.push(block);
+                                }
+                            }
+                        }
+                        // Jalon 20 : un graphique, dans le cadre de sa forme.
+                        "chart" => {
+                            if let Some(index) =
+                                chart_reference(parts, doc, attrs, &rels, dir, Some(&palette))?
+                            {
+                                let block = Block::Chart { index };
                                 if budget.take(&block) {
                                     section.blocks.push(block);
                                 }
@@ -1705,6 +1795,7 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         .read("xl/_rels/workbook.xml.rels")?
         .map(|r| relations(&r))
         .unwrap_or_default();
+    let palette = document_palette(parts, "xl/theme/theme1.xml")?;
     let shared = parts
         .read("xl/sharedStrings.xml")?
         .map(|s| shared_strings(&s))
@@ -1747,6 +1838,37 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         };
         if !rows.is_empty() {
             section.blocks.push(Block::Table { rows });
+        }
+        // Jalon 20 : les graphiques de la feuille, sous ses cellules (feuille →
+        // dessin → graphique, chacun par ses relations).
+        let sheet_part = resolve("xl", target);
+        let (sdir, sfile) = sheet_part.rsplit_once('/').unwrap_or(("", sheet_part.as_str()));
+        let sheet_rels = parts
+            .read(&format!("{sdir}/_rels/{sfile}.rels"))?
+            .map(|r| relations(&r))
+            .unwrap_or_default();
+        for (_, _, target) in sheet_rels
+            .iter()
+            .filter(|(_, kind, _)| kind.ends_with("/drawing"))
+        {
+            let drawing = resolve(sdir, target);
+            let Some(drawing_xml) = parts.read(&drawing)? else {
+                continue;
+            };
+            let (ddir, dfile) = drawing.rsplit_once('/').unwrap_or(("", drawing.as_str()));
+            let drawing_rels = parts
+                .read(&format!("{ddir}/_rels/{dfile}.rels"))?
+                .map(|r| relations(&r))
+                .unwrap_or_default();
+            for event in xml::Reader::new(&drawing_xml) {
+                if let Event::Start { name, attrs, .. } = event
+                    && local_name(name) == "chart"
+                    && let Some(index) =
+                        chart_reference(parts, doc, attrs, &drawing_rels, ddir, palette.as_ref())?
+                {
+                    section.blocks.push(Block::Chart { index });
+                }
+            }
         }
         doc.sections.push(section);
     }
@@ -2401,5 +2523,100 @@ mod tests {
             panic!()
         };
         assert_eq!(runs[0].color, None);
+    }
+    /// Jalon 20 : un graphique en barres, tel que l'écrit Office (données en
+    /// cache, couleur de série écrite).
+    const CHART: &str = r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea>
+        <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+          <c:ser><c:tx><c:v>Notes</c:v></c:tx>
+            <c:spPr><a:solidFill><a:srgbClr val="70AD47"/></a:solidFill></c:spPr>
+            <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Maths</c:v></c:pt><c:pt idx="1"><c:v>Physique</c:v></c:pt></c:strCache></c:strRef></c:cat>
+            <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>14</c:v></c:pt><c:pt idx="1"><c:v>12.5</c:v></c:pt></c:numCache></c:numRef></c:val>
+          </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+
+    /// Jalon 20 : les graphiques d'un DOCX (à leur place dans le texte), d'un
+    /// XLSX (sous les cellules) et d'un PPTX (dans le cadre de leur forme) ;
+    /// un graphique d'Office 2016 (`chartEx`) est compté, pas montré.
+    #[test]
+    fn graphiques_des_trois_formats() {
+        // DOCX.
+        let document = r#"<w:document xmlns:w="w" xmlns:c="c" xmlns:cx="cx" xmlns:r="r"><w:body>
+            <w:p><w:r><w:t>Avant</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing><c:chart r:id="rId5"/></w:drawing></w:r></w:p>
+            <w:p><w:r><w:drawing><cx:chart r:id="rId6"/></w:drawing></w:r></w:p>
+            <w:p><w:r><w:t>Après</w:t></w:r></w:p></w:body></w:document>"#;
+        let rels = r#"<Relationships>
+            <Relationship Id="rId5" Type="http://x/relationships/chart" Target="charts/chart1.xml"/>
+            <Relationship Id="rId6" Type="http://x/relationships/chartEx" Target="charts/chartEx1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("word/document.xml", document.as_bytes(), true),
+            ("word/_rels/document.xml.rels", rels.as_bytes(), true),
+            ("word/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Word, &zip).unwrap();
+        assert_eq!(doc.charts.len(), 1);
+        assert_eq!(doc.skipped_charts, 1, "chartEx");
+        let kinds: Vec<&str> = doc.sections[0]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Chart { .. } => "graphique",
+                Block::Paragraph { .. } => "paragraphe",
+                _ => "autre",
+            })
+            .collect();
+        assert_eq!(kinds, ["paragraphe", "graphique", "paragraphe"]);
+        let chart = &doc.charts[0];
+        assert_eq!(chart.categories, ["Maths", "Physique"]);
+        assert_eq!(chart.series[0].name, "Notes");
+        assert_eq!(chart.series[0].values, [Some(14.0), Some(12.5)]);
+        assert_eq!(chart.series[0].color, Some(0x70ad47));
+
+        // XLSX : feuille → dessin → graphique.
+        let workbook =
+            r#"<workbook xmlns:r="r"><sheets><sheet name="Notes" r:id="rId1"/></sheets></workbook>"#;
+        let wrels =
+            r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#;
+        let srels = r#"<Relationships><Relationship Id="rId1" Type="http://x/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+        let drawing = r#"<xdr:wsDr xmlns:xdr="x" xmlns:c="c" xmlns:r="r"><xdr:twoCellAnchor><xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>"#;
+        let drels = r#"<Relationships><Relationship Id="rId1" Type="http://x/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("xl/workbook.xml", workbook.as_bytes(), true),
+            ("xl/_rels/workbook.xml.rels", wrels.as_bytes(), true),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true),
+            ("xl/worksheets/_rels/sheet1.xml.rels", srels.as_bytes(), true),
+            ("xl/drawings/drawing1.xml", drawing.as_bytes(), true),
+            ("xl/drawings/_rels/drawing1.xml.rels", drels.as_bytes(), true),
+            ("xl/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Sheets, &zip).unwrap();
+        assert!(matches!(
+            doc.sections[0].blocks[..],
+            [Block::Table { .. }, Block::Chart { index: 0 }]
+        ));
+        assert_eq!(doc.charts[0].series[0].values, [Some(14.0), Some(12.5)]);
+
+        // PPTX : dans le cadre de sa forme (graphicFrame).
+        let presentation = r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldSz cx="10000" cy="5000"/><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst></p:presentation>"#;
+        let prels = r#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#;
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:c="c" xmlns:r="r"><p:cSld><p:spTree>
+            <p:graphicFrame><p:xfrm><a:off x="1000" y="1000"/><a:ext cx="8000" cy="3000"/></p:xfrm>
+              <a:graphic><a:graphicData><c:chart r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>
+            </p:spTree></p:cSld></p:sld>"#;
+        let slrels = r#"<Relationships><Relationship Id="rId2" Type="http://x/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("ppt/presentation.xml", presentation.as_bytes(), true),
+            ("ppt/_rels/presentation.xml.rels", prels.as_bytes(), true),
+            ("ppt/slides/slide1.xml", slide.as_bytes(), true),
+            ("ppt/slides/_rels/slide1.xml.rels", slrels.as_bytes(), true),
+            ("ppt/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Slides, &zip).unwrap();
+        assert_eq!(doc.charts.len(), 1);
+        let layout = doc.sections[0].layout.as_ref().expect("placée");
+        assert_eq!(layout.frames.len(), 1);
+        assert_eq!((layout.frames[0].x, layout.frames[0].w), (1000, 8000));
+        assert!(matches!(doc.sections[0].blocks[..], [Block::Chart { index: 0 }]));
     }
 }

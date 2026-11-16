@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use indexfiles_core::extract::chart::{Chart, ChartKind, Grouping};
 use indexfiles_core::extract::document::{self, Align, Anchor, Block, Geometry, Kind, SlideLayout};
 use serde::Serialize;
 
@@ -48,6 +49,10 @@ pub enum BlockView {
     Image {
         url: Option<String>,
     },
+    /// Jalon 20.
+    Chart {
+        chart: ChartView,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +62,58 @@ pub struct SectionView {
     pub blocks: Vec<BlockView>,
     /// Diapositives : la place de chaque forme (jalon 19), sinon lecture linéaire.
     pub layout: Option<LayoutView>,
+}
+
+/// Un graphique (jalon 20), dessiné par l'interface en SVG.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartView {
+    /// `bar`, `column`, `line`, `area`, `pie`, `doughnut`.
+    pub kind: &'static str,
+    /// `clustered`, `stacked`, `percent`.
+    pub grouping: &'static str,
+    pub title: Option<String>,
+    pub categories: Vec<String>,
+    pub series: Vec<SeriesView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesView {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    pub color: Option<u32>,
+    pub point_colors: Vec<Option<u32>>,
+}
+
+fn chart_view(c: &Chart) -> ChartView {
+    ChartView {
+        kind: match c.kind {
+            ChartKind::Bar => "bar",
+            ChartKind::Column => "column",
+            ChartKind::Line => "line",
+            ChartKind::Area => "area",
+            ChartKind::Pie => "pie",
+            ChartKind::Doughnut => "doughnut",
+        },
+        grouping: match c.grouping {
+            Grouping::Clustered => "clustered",
+            Grouping::Stacked => "stacked",
+            Grouping::Percent => "percent",
+        },
+        title: c.title.clone(),
+        categories: c.categories.clone(),
+        series: c
+            .series
+            .iter()
+            .map(|s| SeriesView {
+                name: s.name.clone(),
+                values: s.values.clone(),
+                color: s.color,
+                point_colors: s.point_colors.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// Une forme d'une diapo (jalon 19) : place en dix-millièmes de la diapo,
@@ -162,6 +219,8 @@ pub struct DocumentView {
     pub kind: &'static str,
     pub sections: Vec<SectionView>,
     pub skipped_images: usize,
+    /// Graphiques non montrés (jalon 20).
+    pub skipped_charts: usize,
     pub truncated: bool,
 }
 
@@ -222,6 +281,10 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
                     Block::Image { index } => BlockView::Image {
                         url: urls.get(index).cloned().flatten(),
                     },
+                    Block::Chart { index } => match doc.charts.get(index) {
+                        Some(c) => BlockView::Chart { chart: chart_view(c) },
+                        None => BlockView::Image { url: None },
+                    },
                 })
                 .collect(),
         })
@@ -235,6 +298,7 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
         },
         sections,
         skipped_images: doc.skipped_images,
+        skipped_charts: doc.skipped_charts,
         truncated: doc.truncated,
     })
 }
