@@ -30,6 +30,20 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - **À faire en premier (demandé par l'auteur le 2026-11-16)** : « faudra ajouter les
   dossiers ». Commencer la session par là ; si le sens n'a pas été précisé entre-temps
   (dossiers à indexer dans l'application réinstallée, ou fonction nouvelle), le demander.
+- **Puis : améliorer nettement la recherche** (auteur, 2026-11-16 : « dans la recherche ça
+  ne trouve quasiment rien de ce qui existe »). Constat du même jour, en lecture seule sur
+  l'index réel :
+  - un seul dossier indexé, `D:\Cours` (`settings.json`), 105 documents,
+    5 687 termes, OCR désactivé, 2 fichiers illisibles ;
+  - ces 105 documents sont cohérents avec le dossier : hors `node_modules`, `.git`, etc.
+    (exclusions par défaut), il ne contient qu'une centaine de fichiers lisibles ;
+  - donc tout ce qui est ailleurs (Documents, Téléchargements, autres lecteurs) est
+    introuvable, par le contenu **et par le nom** (le catalogue des noms ne couvre que les
+    dossiers indexés).
+  - Pistes à proposer : ajouter les dossiers (lien avec la note ci-dessus) ; recherche par
+    nom sur tous les lecteurs, indépendante de l'index du contenu ; OCR proposé quand des
+    scans sont présents ; demander à l'auteur 3 ou 4 recherches qui ont échoué, pour
+    vérifier qu'il ne s'agit pas aussi d'un défaut du classement ou de l'analyse.
 - **Jalon 18 terminé (2026-11-15)** (`docs/jalon18.md`) : plusieurs dossiers indexés
   (MANIFEST v3) et emplacement de l'index ; Corbeille dans l'explorateur ; presse-papiers
   de Windows ; filtres `taille:` et `dans:` ; fenêtre de l'explorateur retenue
