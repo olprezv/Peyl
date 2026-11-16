@@ -217,6 +217,29 @@
   commands.explorer_document = (a) => {
     const d = baseDocument(a);
     if (d.kind === "slides") for (let i = 1; i <= 20; i++) d.sections[0].blocks.push({ type: "paragraph", bullet: i % 3 === 0 ? 1 : 0, runs: [{ text: `Point ${i} : rendement du cycle et pertes`, bold: false, italic: false, underline: false }] });
+    // Jalon 19 : une diapositive placée, en premier (titre au milieu, corps réduit à 90 %, légende centrée).
+    if (d.kind === "slides") {
+      const r = (text, extra = {}) => ({ text, bold: false, italic: false, underline: false, size: null, ...extra });
+      const p = (text, bullet, size, align = null, runs = null) => ({ type: "paragraph", bullet, align, size, runs: runs ?? [r(text)] });
+      d.sections.unshift({
+        title: "Cycle de Carnot",
+        layout: {
+          width: 960, height: 540, titleSize: 4400,
+          frames: [
+            { x: 687, y: 532, w: 8625, h: 1932, start: 0, end: 0, title: true, fontScale: 100000, anchor: "middle" },
+            { x: 687, y: 2662, w: 5200, h: 6344, start: 0, end: 4, title: false, fontScale: 90000, anchor: "top" },
+            { x: 6100, y: 2662, w: 3212, h: 3000, start: 4, end: 5, title: false, fontScale: 100000, anchor: "middle" },
+          ],
+        },
+        blocks: [
+          p("", 0, 2800, null, [r("Deux "), r("isothermes", { bold: true }), r(" et deux adiabatiques")]),
+          p("rendement maximal entre deux sources", 0, 2800),
+          p("η = 1 − T_f / T_c", 1, 2400, null, [r("η = 1 − T", { italic: true }), r("f", { size: 1600 }), r(" / T"), r("c", { size: 1600 })]),
+          p("réversible : aucune création d'entropie", 1, 2400),
+          p("schéma du cycle (diagramme P-V)", null, 1800, "center"),
+        ],
+      });
+    }
     return d;
   };
 

@@ -400,17 +400,50 @@ export interface RunView {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** Centièmes de point (diapositives, jalon 19). */
+  size: number | null;
 }
 
 export type BlockView =
   | { type: "heading"; level: number; runs: RunView[] }
-  | { type: "paragraph"; runs: RunView[]; bullet: number | null }
+  | {
+      type: "paragraph";
+      runs: RunView[];
+      bullet: number | null;
+      align: "left" | "center" | "right" | "justify" | null;
+      size: number | null;
+    }
   | { type: "table"; rows: string[][] }
   | { type: "image"; url: string | null };
 
 export interface SectionView {
   title: string | null;
   blocks: BlockView[];
+  /** Diapositives : la place de chaque forme (jalon 19), sinon lecture linéaire. */
+  layout: LayoutView | null;
+}
+
+/** Une forme d'une diapo : place en dix-millièmes, blocs `blocks[start..end]`. */
+export interface FrameView {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  start: number;
+  end: number;
+  title: boolean;
+  /** Réduction du texte, en cent-millièmes. */
+  fontScale: number;
+  anchor: "top" | "middle" | "bottom";
+}
+
+export interface LayoutView {
+  /** Taille de la diapo, en points. */
+  width: number;
+  height: number;
+  /** Centièmes de point. */
+  titleSize: number;
+  frames: FrameView[];
 }
 
 export interface DocumentView {
