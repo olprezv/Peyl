@@ -20,7 +20,7 @@
 //! | `DCTDecode` | c'est un JPEG : passé tel quel |
 //! | `JPXDecode` | c'est un JPEG 2000 : passé tel quel |
 //! | `FlateDecode` ou aucun, 8 bits gris/RVB ou 1 bit gris | décompressé, puis écrit en PNM |
-//! | `CCITTFaxDecode`, `JBIG2Decode`, prédicteurs… | page comptée « non prise en charge » |
+//! | `CCITTFaxDecode`, `JBIG2Decode`, prédicteurs… | jalon 20 : page rendue par Windows, puis lue |
 //!
 //! Le PNM (PGM, PPM, PBM) est le format d'image le plus simple qui soit : un
 //! en-tête texte (`P5 largeur hauteur 255`) suivi des pixels bruts.
@@ -44,6 +44,9 @@ const MAX_PAGE_DECOMPRESSED: usize = 64 * 1024 * 1024;
 const SCANNED_THRESHOLD: usize = 16;
 /// Dimensions maximales d'une image passée à l'OCR (pixels).
 const MAX_IMAGE_PIXELS: i64 = 100_000_000;
+/// Grand côté d'une page rendue par Windows pour l'OCR (jalon 20) : environ
+/// 280 points par pouce pour une page A4.
+const OCR_RENDER_SIZE: u32 = 3_300;
 
 /// L'OCR d'un fichier PDF : Tesseract, et l'identité du fichier pour le cache.
 pub struct PdfOcr<'a> {
@@ -98,23 +101,45 @@ fn has_images(doc: &Document, page: lopdf::ObjectId) -> bool {
 }
 
 /// L'OCR d'une page scannée, ou `None` si elle n'a pas d'image exploitable.
+///
+/// Jalon 20 : si la page a une image qu'IndexFiles ne sait pas décoder
+/// (CCITT, JBIG2, prédicteurs, espaces de couleur indexés…, ou trop grande),
+/// la page entière est rendue par le moteur PDF de Windows, puis lue. Le
+/// rendu n'est fait que si le cache OCR ne connaît pas déjà la page.
 fn ocr_page(doc: &Document, page: lopdf::ObjectId, number: u32, ctx: &PdfOcr<'_>) -> Option<String> {
+    // `None` : aucune image ; `Some(None)` : une image, pas décodable ici.
     let image = catch_unwind(AssertUnwindSafe(|| {
         let images = doc.get_page_images(page).ok()?;
+        if images.is_empty() {
+            return None;
+        }
         let largest = images
             .iter()
             .filter(|i| i.width > 0 && i.height > 0 && i.width.saturating_mul(i.height) <= MAX_IMAGE_PIXELS)
-            .max_by_key(|i| i.width * i.height)?;
-        Some(encode_for_ocr(doc, largest))
+            .max_by_key(|i| i.width * i.height);
+        Some(largest.and_then(|i| encode_for_ocr(doc, i)))
     }))
     .ok()
     .flatten()?;
-    let Some((bytes, extension)) = image else {
-        ctx.ocr.note_unsupported_page();
-        return None;
-    };
     let key = CacheKey::new(ctx.path, ctx.stamp, Some(number));
-    ctx.ocr.recognize(&bytes, extension, &key).ok()
+    match image {
+        Some((bytes, extension)) => ctx.ocr.recognize(&bytes, extension, &key).ok(),
+        None => {
+            // Les pages de lopdf sont numérotées à partir de 1, celles de Windows de 0.
+            let rendered = ctx.ocr.recognize_lazy(&key, || {
+                let png = crate::icons::pdf_page_for_ocr(ctx.path, number.checked_sub(1)?, OCR_RENDER_SIZE)?;
+                ctx.ocr.note_rendered_page();
+                Some((png, "png"))
+            });
+            match rendered {
+                Some(result) => result.ok(),
+                None => {
+                    ctx.ocr.note_unsupported_page();
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// L'image dans un format que Tesseract lit, ou `None` si son encodage n'est

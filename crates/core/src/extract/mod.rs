@@ -27,7 +27,9 @@ pub mod zip;
 ///
 /// - 1 (jalon 19) : en-têtes et pieds de page des DOCX, texte des images des
 ///   DOCX et PPTX (avec l'OCR), pages et images à l'envers retournées.
-pub const VERSION: u32 = 1;
+/// - 2 (jalon 20) : avec l'OCR, pages de PDF dont l'image n'est pas décodable
+///   ici (CCITT, JBIG2…) rendues par Windows, puis lues.
+pub const VERSION: u32 = 2;
 
 use std::fmt;
 use std::io::Read;

@@ -236,6 +236,23 @@ pub fn pdf_page(_path: &Path, _page: u32, _size: u32) -> Option<PdfPage> {
     None
 }
 
+/// Une page de PDF rendue en PNG pour l'OCR (jalon 20), grand côté `size`
+/// pixels (borné par `win32::MAX_OCR_RENDER`). Jamais pour un fichier resté
+/// dans le nuage (il serait téléchargé).
+#[cfg(windows)]
+pub fn pdf_page_for_ocr(path: &Path, page: u32, size: u32) -> Option<Vec<u8>> {
+    let path = shell_path(path)?;
+    if crate::watch::win32::cloud_placeholder(&path) {
+        return None;
+    }
+    Some(crate::watch::win32::pdf_page_for_ocr(&path, page, size)?.png)
+}
+
+#[cfg(not(windows))]
+pub fn pdf_page_for_ocr(_path: &Path, _page: u32, _size: u32) -> Option<Vec<u8>> {
+    None
+}
+
 /// Largeur et hauteur lues dans l'en-tête `IHDR` d'un PNG.
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[12..16] != b"IHDR" {

@@ -230,3 +230,33 @@ fn office_abime_ne_panique_jamais() {
         }
     }
 }
+
+/// Jalon 20 : une page dont l'image est en CCITT G4 (fax, scanners noir et
+/// blanc) n'est pas décodable par IndexFiles :
+/// elle est rendue par le moteur PDF de Windows, puis lue. Le rendu n'est
+/// fait qu'une fois : la seconde lecture vient du cache.
+#[test]
+#[cfg(windows)]
+fn ocr_pages_rendues_par_windows() {
+    let Some(exe) = tesseract() else { return };
+    let dir = scratch("rendu");
+    let engine = Ocr::new(exe, Some(dir.join("cache"))).unwrap();
+    let options = ExtractOptions {
+        ocr: Some(&engine),
+        ..ExtractOptions::default()
+    };
+    let name = "scan_ccitt.pdf";
+    let pdf = fixtures("ocr_rendu").join(name);
+    // Sans OCR : aucun texte (la couche de texte de Tesseract a été retirée).
+    let plain = extract::extract_file(&pdf, &ExtractOptions::default()).unwrap();
+    assert!(plain.text.trim().is_empty(), "{name} : {}", plain.text);
+    let text = extract::extract_file(&pdf, &options).unwrap().text;
+    assert!(text.contains("Rolle"), "{name} : {text}");
+    assert_eq!(engine.stats().rendered_pages, 1);
+    assert_eq!(engine.stats().unsupported_pages, 0);
+    // Relu : depuis le cache, sans nouveau rendu.
+    let again = extract::extract_file(&pdf, &options).unwrap().text;
+    assert!(again.contains("Rolle"));
+    assert_eq!(engine.stats().rendered_pages, 1);
+    assert_eq!(engine.stats().cached, 1);
+}
