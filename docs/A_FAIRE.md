@@ -154,6 +154,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   PDF ICCBased, purge du cache OCR corrigée, fautes dans le suffixe (27/30 au lieu de
   17/30), WAND mesuré et écarté (OR de 5 mots très fréquents : 36 ms dont 17 de score),
   formats Excel dans l'aperçu, diapositives à leur place (vu hors écran seulement).
-  362 tests verts.
+  362 tests verts. Installeur reconstruit depuis la fusion (`bc0eb8e`), jamais lancé.
+  Suite : seulement sur demande.
 - **Attention** : un index v4 n'est pas lisible par l'application du jalon 18 ; au premier
   démarrage de la nouvelle, l'index est reconstruit en entier.
