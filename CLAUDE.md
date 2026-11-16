@@ -109,6 +109,10 @@ est écrit de zéro.
     d'Excel et diapositives à leur place dans l'aperçu. **✔ terminé** (explication :
     `docs/jalon19.md`)
    - Un index v4 n'est pas lisible par l'application du jalon 18 : réinstaller avant.
+20. Pages scannées non décodables (CCITT, JBIG2…) rendues par Windows pour l'OCR
+    (`extract::VERSION` 2), diapositives en couleurs (thème, fonds, formes simples,
+    garde-fou de contraste ; `extract/color.rs`), graphiques d'Office dans l'aperçu
+    (`extract/chart.rs`, `ChartView.vue`). **✔ terminé** (explication : `docs/jalon20.md`)
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -209,7 +213,7 @@ Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
 shlwapi, runtimeobject, shcore, advapi32 et gdiplus : watcher, priorités, mémoire ; lecteurs,
 dossiers connus, Corbeille au jalon 10 ; copie, déplacement, dates locales, icônes,
 programme associé au jalon 11 ; vignettes et pages de PDF (WinRT `Windows.Data.Pdf`) au
-jalon 14 ; programmes installés, registre en lecture seule, au jalon 16 ; image retournée avant l'OCR (GDI+) au jalon 19),
+jalon 14 ; programmes installés, registre en lecture seule, au jalon 16 ; image retournée avant l'OCR (GDI+) au jalon 19 ; page de PDF rendue pour l'OCR au jalon 20),
 où chaque bloc porte un commentaire `SAFETY`.
 
 Réseau : l'interface n'a ni `devUrl`, ni plugin `http`/`updater`, ni police web ; la CSP de

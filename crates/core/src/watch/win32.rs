@@ -1617,7 +1617,22 @@ pub struct PdfRender {
 /// `size` pixels au plus. `None` : pas un PDF lisible (abîmé, protégé par un
 /// mot de passe, page absente), ou trop long.
 pub fn pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfRender> {
-    let size = size.clamp(16, MAX_THUMBNAIL * 2);
+    render_pdf_page(path, page, size.clamp(16, MAX_THUMBNAIL * 2))
+}
+
+/// Grand côté maximal d'une page rendue pour l'OCR : environ 300 points par
+/// pouce pour une page A4 (2 480 × 3 508 pixels).
+pub const MAX_OCR_RENDER: u32 = 3_500;
+
+/// Rend une page pour l'OCR (jalon 20), quand son image est dans un encodage
+/// qu'IndexFiles ne décode pas (CCITT, JBIG2…) : c'est le moteur PDF de
+/// Windows qui la décode, **dans le processus**. Grand côté : `size` pixels,
+/// au plus [`MAX_OCR_RENDER`].
+pub fn pdf_page_for_ocr(path: &Path, page: u32, size: u32) -> Option<PdfRender> {
+    render_pdf_page(path, page, size.clamp(16, MAX_OCR_RENDER))
+}
+
+fn render_pdf_page(path: &Path, page: u32, size: u32) -> Option<PdfRender> {
     let _com = MtaScope::new();
     let wide = wide_nul(path.as_os_str());
 

@@ -7,7 +7,8 @@
 // (1 = aucune) ; les tailles sont alors en points de la diapo, via `--pt`
 // (un point, en largeur de conteneur : voir OfficeView). `null` : la lecture
 // linéaire, aux tailles de la page.
-import type { BlockView, RunView } from "../api";
+import { rgbCss, type BlockView, type RunView } from "../api";
+import ChartView from "./ChartView.vue";
 
 const props = defineProps<{ blocks: BlockView[]; kind: "word" | "slides" | "sheets"; scale: number | null }>();
 
@@ -25,7 +26,11 @@ function pt(size: number | null | undefined): string | undefined {
 }
 
 const runClass = (r: RunView) => ({ b: r.bold, i: r.italic, u: r.underline });
-const runStyle = (r: RunView) => (r.size ? { fontSize: pt(r.size) } : undefined);
+// Jalon 20 : la couleur d'un passage, seulement dans une diapositive placée.
+const runStyle = (r: RunView) => ({
+  fontSize: r.size ? pt(r.size) : undefined,
+  color: props.scale !== null && r.color != null ? rgbCss(r.color) : undefined,
+});
 const headingTag = (b: Extract<BlockView, { type: "heading" }>) => `h${Math.min(6, b.level + 2)}`;
 function paraStyle(b: Extract<BlockView, { type: "paragraph" }>) {
   return {
@@ -64,6 +69,9 @@ function paraStyle(b: Extract<BlockView, { type: "paragraph" }>) {
     <figure v-else-if="b.type === 'image'" class="figure" :class="{ placed: scale !== null }">
       <img v-if="b.url" :src="b.url" alt="" decoding="async" loading="lazy" />
       <span v-else class="lost">image non affichable</span>
+    </figure>
+    <figure v-else-if="b.type === 'chart'" class="chart" :class="{ placed: scale !== null }">
+      <ChartView :chart="b.chart" />
     </figure>
   </template>
 </template>
@@ -188,6 +196,21 @@ th {
   width: 100%;
   height: 100%;
   max-height: none;
+}
+
+/* Jalon 20 : un graphique ; dans une diapositive, il remplit son cadre. */
+.chart {
+  margin: 0.6em 0 1em;
+  max-width: 640px;
+  aspect-ratio: 16 / 9;
+}
+
+.chart.placed {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  aspect-ratio: auto;
+  margin: 0;
 }
 
 .lost {

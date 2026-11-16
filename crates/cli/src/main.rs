@@ -324,8 +324,13 @@ fn run_index(source: &SourceArgs, full: bool) -> Result<(), String> {
 fn print_sync_details(report: &SyncReport, roots: &[PathBuf], verbose: bool) {
     if let Some(stats) = &report.ocr {
         println!(
-            "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) scannée(s) non prise(s) en charge, {} retournée(s)",
-            stats.recognized, stats.cached, stats.failures, stats.unsupported_pages, stats.rotated
+            "OCR                 : {} reconnue(s), {} depuis le cache, {} échec(s), {} page(s) rendue(s) par Windows, {} page(s) scannée(s) non prise(s) en charge, {} retournée(s)",
+            stats.recognized,
+            stats.cached,
+            stats.failures,
+            stats.rendered_pages,
+            stats.unsupported_pages,
+            stats.rotated
         );
     }
     if report.images_skipped > 0 {

@@ -241,6 +241,28 @@
           p("schéma du cycle (diagramme P-V)", null, 1800, "center"),
         ],
       });
+      // Jalon 20 : une diapositive en couleurs, en deuxième (fond sombre, titre
+      // blanc, rectangle arrondi plein avec texte blanc et un passage jaune,
+      // ellipse et rectangle encadré sans texte).
+      const frame = (o) => ({ title: false, fontScale: 100000, anchor: "top", fill: null, line: null, geometry: "rect", textColor: null, ...o });
+      d.sections.splice(1, 0, {
+        title: "Bilan énergétique",
+        layout: {
+          width: 960, height: 540, titleSize: 4400, background: 0x1f2a44,
+          frames: [
+            frame({ x: 687, y: 532, w: 8625, h: 1932, start: 0, end: 0, title: true, anchor: "middle", textColor: 0xffffff }),
+            frame({ x: 687, y: 2900, w: 4600, h: 4200, start: 0, end: 3, geometry: "roundRect", fill: 0x4472c4, line: { color: 0x2f5597, width: 100 }, textColor: 0xffffff, anchor: "middle" }),
+            frame({ x: 6300, y: 2900, w: 2600, h: 4622, start: 3, end: 3, geometry: "ellipse", fill: 0xed7d31 }),
+            frame({ x: 6900, y: 4500, w: 1400, h: 1400, start: 3, end: 4, geometry: "rect", line: { color: 0xffffff, width: 200 }, textColor: 0xffffff, anchor: "middle" }),
+          ],
+        },
+        blocks: [
+          p("", null, 2400, "center", [r("Chaleur reçue : "), r("Q", { bold: true, color: 0xffd966 }), r("c")]),
+          p("Travail fourni : W", null, 2400, "center"),
+          p("Pertes : Q_f", null, 2000, "center"),
+          p("η", null, 3200, "center"),
+        ],
+      });
       // long=N : N puces de plus dans le corps placé, qui déborde de son cadre.
       const extra = Number(q.get("long") ?? 0);
       if (extra > 0) {
@@ -253,6 +275,46 @@
         placedSlide.layout.frames[3].start += extra;
         placedSlide.layout.frames[3].end += extra;
       }
+    }
+    // Jalon 20 : des graphiques (Word : histogramme ; classeur : courbe et
+    // secteurs ; diapositive : barres empilées dans un cadre).
+    const tps = ["TP1", "TP2", "TP3", "TP4", "TP5"];
+    const chart = (o) => ({ type: "chart", chart: { grouping: "clustered", title: null, ...o } });
+    const serie = (name, values, color = null, pointColors = []) => ({ name, values, color, pointColors });
+    if (d.kind === "word") {
+      d.sections[0].blocks.push(chart({
+        kind: "column", title: "Rendement mesuré et théorique",
+        categories: tps,
+        series: [serie("Mesuré", [0.31, 0.34, null, 0.38, 0.36]), serie("Carnot", [0.42, 0.42, 0.45, 0.47, 0.47])],
+      }));
+    }
+    if (d.kind === "sheets") {
+      d.sections[0].blocks.push(chart({
+        kind: "line", title: "Température en sortie (°C)",
+        categories: ["0 s", "10 s", "20 s", "30 s", "40 s", "50 s", "60 s"],
+        series: [serie("Essai 1", [20, 34, 47, 55, 61, 64, 65]), serie("Essai 2", [20, 30, 41, 50, 57, 62, 64], 0xc00000)],
+      }));
+      d.sections[0].blocks.push(chart({
+        kind: "doughnut", title: "Répartition du travail",
+        categories: ["Cours", "TD", "TP", "Projet"],
+        series: [serie("Heures", [24, 18, 12, 30], null, [null, null, 0x70ad47, null])],
+      }));
+    }
+    if (d.kind === "slides") {
+      d.sections.splice(2, 0, {
+        title: "Résultats par séance",
+        layout: {
+          width: 960, height: 540, titleSize: 4000, background: 0xffffff,
+          frames: [
+            { x: 687, y: 400, w: 8625, h: 1400, start: 0, end: 0, title: true, fontScale: 100000, anchor: "middle", fill: null, line: null, geometry: "rect", textColor: 0x1f2a44 },
+            { x: 687, y: 2000, w: 8625, h: 7400, start: 0, end: 1, title: false, fontScale: 100000, anchor: "top", fill: null, line: null, geometry: "rect", textColor: 0x404040 },
+          ],
+        },
+        blocks: [chart({
+          kind: "bar", grouping: "stacked", categories: tps,
+          series: [serie("Préparation", [20, 25, 15, 30, 20]), serie("Mesures", [60, 50, 70, 45, 55]), serie("Rédaction", [40, 35, 30, 50, 45])],
+        })],
+      });
     }
     return d;
   };

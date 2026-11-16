@@ -118,12 +118,16 @@ pub struct OcrStats {
     pub recognized: usize,
     /// Images ou pages dont le texte venait du cache.
     pub cached: usize,
-    /// Pages scannées dont l'image n'est pas dans un format exploitable.
+    /// Pages scannées dont l'image n'est pas dans un format exploitable, et
+    /// que Windows n'a pas su rendre non plus (jalon 20).
     pub unsupported_pages: usize,
     /// Échecs de Tesseract (plantage, délai dépassé).
     pub failures: usize,
     /// Images ou pages lues après avoir été retournées (jalon 19).
     pub rotated: usize,
+    /// Pages rendues par le moteur PDF de Windows, leur image n'étant pas
+    /// décodable par IndexFiles (jalon 20).
+    pub rendered_pages: usize,
 }
 
 /// Cherche `tesseract.exe` : chemin explicite, puis `INDEXFILES_TESSERACT`,
@@ -239,22 +243,52 @@ impl Ocr {
         self.update(|s| s.unsupported_pages += 1);
     }
 
+    pub(crate) fn note_rendered_page(&self) {
+        self.update(|s| s.rendered_pages += 1);
+    }
+
     /// Le texte d'une image donnée par ses octets. `extension` (`png`, `jpg`…)
     /// indique son format à Tesseract ; `key` identifie l'image pour le cache.
     pub fn recognize(&self, image: &[u8], extension: &str, key: &CacheKey) -> Result<String, OcrError> {
         let key = key.line(&self.languages);
-        if let Some(text) = self.cache_read(&key) {
+        match self.cached_text(&key) {
+            Some(known) => known,
+            None => self.read_and_store(&key, image, extension),
+        }
+    }
+
+    /// Comme [`Ocr::recognize`], mais l'image n'est fabriquée (`produce`) que
+    /// si le cache ne connaît pas déjà son texte : rendre une page de PDF
+    /// coûte cher (jalon 20). `None` : `produce` n'a rien donné.
+    pub fn recognize_lazy(
+        &self,
+        key: &CacheKey,
+        produce: impl FnOnce() -> Option<(Vec<u8>, &'static str)>,
+    ) -> Option<Result<String, OcrError>> {
+        let key = key.line(&self.languages);
+        if let Some(known) = self.cached_text(&key) {
+            return Some(known);
+        }
+        let (image, extension) = produce()?;
+        Some(self.read_and_store(&key, &image, extension))
+    }
+
+    /// Le texte en cache, ou `NotCached` pour un lecteur de cache seul ;
+    /// `None` : il faut lancer Tesseract.
+    fn cached_text(&self, key: &str) -> Option<Result<String, OcrError>> {
+        if let Some(text) = self.cache_read(key) {
             self.update(|s| s.cached += 1);
-            return Ok(text);
+            return Some(Ok(text));
         }
-        if self.cache_only {
-            return Err(OcrError::NotCached);
-        }
+        self.cache_only.then_some(Err(OcrError::NotCached))
+    }
+
+    fn read_and_store(&self, key: &str, image: &[u8], extension: &str) -> Result<String, OcrError> {
         let result = self.run(image, extension);
         match &result {
             Ok(text) => {
                 self.update(|s| s.recognized += 1);
-                self.cache_write(&key, text);
+                self.cache_write(key, text);
             }
             Err(_) => self.update(|s| s.failures += 1),
         }

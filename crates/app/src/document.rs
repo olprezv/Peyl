@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use indexfiles_core::extract::document::{self, Align, Anchor, Block, Kind, SlideLayout};
+use indexfiles_core::extract::chart::{Chart, ChartKind, Grouping};
+use indexfiles_core::extract::document::{self, Align, Anchor, Block, Geometry, Kind, SlideLayout};
 use serde::Serialize;
 
 use crate::media::MediaFiles;
@@ -22,6 +23,8 @@ pub struct RunView {
     pub underline: bool,
     /// Taille en centièmes de point (diapositives, jalon 19).
     pub size: Option<u32>,
+    /// Couleur `0xRRGGBB` (diapositives en couleurs, jalon 20).
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +49,10 @@ pub enum BlockView {
     Image {
         url: Option<String>,
     },
+    /// Jalon 20.
+    Chart {
+        chart: ChartView,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +62,58 @@ pub struct SectionView {
     pub blocks: Vec<BlockView>,
     /// Diapositives : la place de chaque forme (jalon 19), sinon lecture linéaire.
     pub layout: Option<LayoutView>,
+}
+
+/// Un graphique (jalon 20), dessiné par l'interface en SVG.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartView {
+    /// `bar`, `column`, `line`, `area`, `pie`, `doughnut`.
+    pub kind: &'static str,
+    /// `clustered`, `stacked`, `percent`.
+    pub grouping: &'static str,
+    pub title: Option<String>,
+    pub categories: Vec<String>,
+    pub series: Vec<SeriesView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesView {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    pub color: Option<u32>,
+    pub point_colors: Vec<Option<u32>>,
+}
+
+fn chart_view(c: &Chart) -> ChartView {
+    ChartView {
+        kind: match c.kind {
+            ChartKind::Bar => "bar",
+            ChartKind::Column => "column",
+            ChartKind::Line => "line",
+            ChartKind::Area => "area",
+            ChartKind::Pie => "pie",
+            ChartKind::Doughnut => "doughnut",
+        },
+        grouping: match c.grouping {
+            Grouping::Clustered => "clustered",
+            Grouping::Stacked => "stacked",
+            Grouping::Percent => "percent",
+        },
+        title: c.title.clone(),
+        categories: c.categories.clone(),
+        series: c
+            .series
+            .iter()
+            .map(|s| SeriesView {
+                name: s.name.clone(),
+                values: s.values.clone(),
+                color: s.color,
+                point_colors: s.point_colors.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// Une forme d'une diapo (jalon 19) : place en dix-millièmes de la diapo,
@@ -74,6 +133,20 @@ pub struct FrameView {
     pub font_scale: u32,
     /// `top`, `middle` ou `bottom`.
     pub anchor: &'static str,
+    /// Jalon 20 : remplissage, contour (couleur, épaisseur en centièmes de
+    /// point), forme (`rect`, `roundRect`, `ellipse`, `other`), couleur du texte.
+    pub fill: Option<u32>,
+    pub line: Option<LineView>,
+    pub geometry: &'static str,
+    pub text_color: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineView {
+    pub color: u32,
+    /// Épaisseur en centièmes de point.
+    pub width: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +158,8 @@ pub struct LayoutView {
     /// Taille du titre, en centièmes de point.
     pub title_size: u32,
     pub frames: Vec<FrameView>,
+    /// Couleur du fond ; `None` : diapo dessinée sans couleurs (jalon 20).
+    pub background: Option<u32>,
 }
 
 fn align_name(a: Align) -> &'static str {
@@ -101,6 +176,7 @@ fn layout_view(l: SlideLayout) -> LayoutView {
         width: l.width,
         height: l.height,
         title_size: l.title_size,
+        background: l.background,
         frames: l
             .frames
             .into_iter()
@@ -118,6 +194,18 @@ fn layout_view(l: SlideLayout) -> LayoutView {
                     Anchor::Middle => "middle",
                     Anchor::Bottom => "bottom",
                 },
+                fill: f.fill,
+                line: f.line.map(|l| LineView {
+                    color: l.color,
+                    width: l.width / 127,
+                }),
+                geometry: match f.geometry {
+                    Geometry::Rect => "rect",
+                    Geometry::RoundRect => "roundRect",
+                    Geometry::Ellipse => "ellipse",
+                    Geometry::Other => "other",
+                },
+                text_color: f.text_color,
             })
             .collect(),
     }
@@ -131,6 +219,8 @@ pub struct DocumentView {
     pub kind: &'static str,
     pub sections: Vec<SectionView>,
     pub skipped_images: usize,
+    /// Graphiques non montrés (jalon 20).
+    pub skipped_charts: usize,
     pub truncated: bool,
 }
 
@@ -161,6 +251,7 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
                 italic: r.italic,
                 underline: r.underline,
                 size: r.size,
+                color: r.color,
             })
             .collect::<Vec<_>>()
     };
@@ -190,6 +281,10 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
                     Block::Image { index } => BlockView::Image {
                         url: urls.get(index).cloned().flatten(),
                     },
+                    Block::Chart { index } => match doc.charts.get(index) {
+                        Some(c) => BlockView::Chart { chart: chart_view(c) },
+                        None => BlockView::Image { url: None },
+                    },
                 })
                 .collect(),
         })
@@ -203,6 +298,7 @@ pub fn view(path: &Path, media: &MediaFiles) -> Result<DocumentView, String> {
         },
         sections,
         skipped_images: doc.skipped_images,
+        skipped_charts: doc.skipped_charts,
         truncated: doc.truncated,
     })
 }

@@ -55,3 +55,11 @@ Licences :
 - `french/` : mélange de la liste Snowball d'origine (BSD à 3 clauses) et de mots
   extraits de Wikipédia en français, sous **CC BY-SA 3.0** (voir `stem/french/COPYING`).
   À garder en tête si le dépôt devient public.
+
+## `ocr_rendu/` : page dont l'image n'est pas décodable par IndexFiles (jalon 20)
+
+| Fichier | Comment il a été produit | Ce qu'il teste |
+|---|---|---|
+| `scan_ccitt.pdf` | `tableau_rolle.png` passé en noir et blanc puis en TIFF CCITT G4 (System.Drawing), lu par `tesseract … pdf` (Leptonica garde l'encodage G4), puis sa couche de texte invisible retirée avec lopdf (blocs `BT … ET`) | image `CCITTFaxDecode` : la page est rendue par le moteur PDF de Windows, puis lue par Tesseract |
+
+Dans un dossier à part : les tests de `ocr/` comptent ses fichiers.

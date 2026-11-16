@@ -38,6 +38,8 @@
 use std::borrow::Cow;
 
 use super::ExtractError;
+use super::chart::{self as charts, Chart};
+use super::color::{self, ColorMap, ColorReader, ColorSpec, Palette, Theme};
 use super::office::{Parts, relations, resolve, slide_order};
 use super::xml::{self, Event, local_name};
 
@@ -45,6 +47,8 @@ pub const MAX_BLOCKS: usize = 3_000;
 pub const MAX_CHARS: usize = 300_000;
 pub const MAX_IMAGES: usize = 40;
 pub const MAX_IMAGE: u64 = 8 << 20;
+/// Au plus autant de graphiques par document (jalon 20).
+pub const MAX_CHARTS: usize = 20;
 pub const MAX_SHEETS: usize = 8;
 pub const MAX_ROWS: usize = 300;
 pub const MAX_COLS: usize = 30;
@@ -58,6 +62,8 @@ pub struct Run {
     pub underline: bool,
     /// Taille en centièmes de point (diapositives, jalon 19), si elle est donnée.
     pub size: Option<u32>,
+    /// Couleur `0xRRGGBB` (diapositives placées et en couleurs, jalon 20).
+    pub color: Option<u32>,
 }
 
 /// L'alignement d'un paragraphe (diapositives, jalon 19).
@@ -78,6 +84,24 @@ pub enum Anchor {
     Bottom,
 }
 
+/// La forme géométrique d'un cadre (jalon 20). Seules ces trois-là sont
+/// dessinées quand la forme n'a pas de texte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Geometry {
+    #[default]
+    Rect,
+    RoundRect,
+    Ellipse,
+    Other,
+}
+
+/// Le contour d'une forme (jalon 20) : couleur `0xRRGGBB`, épaisseur en EMU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub color: u32,
+    pub width: u32,
+}
+
 /// Une forme d'une diapo et sa place (jalon 19).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -94,6 +118,12 @@ pub struct Frame {
     /// Réduction du texte, en cent-millièmes (100 000 : aucune).
     pub font_scale: u32,
     pub anchor: Anchor,
+    /// Jalon 20 : remplissage et contour (`0xRRGGBB`), forme, couleur du
+    /// texte par défaut. Tous `None` si la diapo est dessinée sans couleurs.
+    pub fill: Option<u32>,
+    pub line: Option<Line>,
+    pub geometry: Geometry,
+    pub text_color: Option<u32>,
 }
 
 /// La mise en page d'une diapo (jalon 19).
@@ -105,6 +135,10 @@ pub struct SlideLayout {
     /// Taille du titre, en centièmes de point (masque).
     pub title_size: u32,
     pub frames: Vec<Frame>,
+    /// Jalon 20 : la couleur du fond. `None` : la diapo est dessinée sans
+    /// couleurs (une couleur n'a pas pu être résolue, ou un texte serait
+    /// illisible sur son fond) ; ni remplissages ni formes sans texte.
+    pub background: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +157,8 @@ pub enum Block {
     Table { rows: Vec<Vec<String>> },
     /// Une image de [`Document::images`].
     Image { index: usize },
+    /// Un graphique de [`Document::charts`] (jalon 20).
+    Chart { index: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,11 +183,15 @@ pub enum Kind {
     Sheets,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub kind: Kind,
     pub sections: Vec<Section>,
     pub images: Vec<Image>,
+    /// Jalon 20 : les graphiques montrés, et ceux qui ne le sont pas (type non
+    /// dessiné, graphiques d'Office 2016, au-delà de [`MAX_CHARTS`]).
+    pub charts: Vec<Chart>,
+    pub skipped_charts: usize,
     /// Images non affichables (EMF, WMF…) ou au-delà des limites.
     pub skipped_images: usize,
     /// Le document continue au-delà des limites.
@@ -175,6 +215,8 @@ pub fn read(kind: Kind, bytes: &[u8]) -> Result<Document, ExtractError> {
         kind,
         sections: Vec::new(),
         images: Vec::new(),
+        charts: Vec::new(),
+        skipped_charts: 0,
         skipped_images: 0,
         truncated: false,
     };
@@ -211,7 +253,7 @@ impl Budget {
                 runs.iter().map(|r| r.text.len()).sum()
             }
             Block::Table { rows } => rows.iter().flatten().map(String::len).sum(),
-            Block::Image { .. } => 0,
+            Block::Image { .. } | Block::Chart { .. } => 0,
         };
         true
     }
@@ -251,6 +293,65 @@ fn add_image(parts: &mut Parts<'_>, doc: &mut Document, part: &str) -> Result<Op
             Ok(None)
         }
     }
+}
+
+/// Le graphique de la partie `part` (jalon 20), ajouté au document ; `None`
+/// s'il n'est pas montré (compté dans `skipped_charts`).
+fn add_chart(
+    parts: &mut Parts<'_>,
+    doc: &mut Document,
+    part: &str,
+    palette: Option<&Palette>,
+) -> Result<Option<usize>, ExtractError> {
+    if doc.charts.len() >= MAX_CHARTS {
+        doc.skipped_charts += 1;
+        doc.truncated = true;
+        return Ok(None);
+    }
+    match parts
+        .read(part)?
+        .and_then(|xml_text| charts::parse(&xml_text, palette))
+    {
+        Some(chart) => {
+            doc.charts.push(chart);
+            Ok(Some(doc.charts.len() - 1))
+        }
+        None => {
+            doc.skipped_charts += 1;
+            Ok(None)
+        }
+    }
+}
+
+/// Un graphique rencontré (`<c:chart r:id>` ou `<cx:chart r:id>`) : la
+/// relation désigne la partie du graphique. Ceux d'Office 2016 (`chartEx`)
+/// sont comptés, pas lus.
+fn chart_reference(
+    parts: &mut Parts<'_>,
+    doc: &mut Document,
+    attrs: &str,
+    rels: &[(String, String, String)],
+    dir: &str,
+    palette: Option<&Palette>,
+) -> Result<Option<usize>, ExtractError> {
+    let id = xml::attr(attrs, "r:id").map(Cow::into_owned).unwrap_or_default();
+    let Some((_, kind, target)) = rels.iter().find(|(rid, _, _)| *rid == id) else {
+        return Ok(None);
+    };
+    if !kind.ends_with("/chart") {
+        doc.skipped_charts += 1;
+        return Ok(None);
+    }
+    add_chart(parts, doc, &resolve(dir, target), palette)
+}
+
+/// Le thème d'un document Word ou Excel (`word/theme/theme1.xml`…), pour
+/// les couleurs des graphiques (jalon 20).
+fn document_palette(parts: &mut Parts<'_>, part: &str) -> Result<Option<Palette>, ExtractError> {
+    Ok(parts.read(part)?.map(|xml_text| Palette {
+        theme: Theme::parse(&xml_text),
+        map: ColorMap::default(),
+    }))
 }
 
 /// Vrai pour `<w:b/>`, `<w:b w:val="1"/>` ; faux pour `w:val="0"`, `"false"`,
@@ -295,7 +396,8 @@ impl Para {
                 if last.bold == style.bold
                     && last.italic == style.italic
                     && last.underline == style.underline
-                    && last.size == style.size =>
+                    && last.size == style.size
+                    && last.color == style.color =>
             {
                 last.text.push_str(text)
             }
@@ -320,6 +422,7 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
         .read("word/_rels/document.xml.rels")?
         .map(|r| relations(&r))
         .unwrap_or_default();
+    let palette = document_palette(parts, "word/theme/theme1.xml")?;
     let mut section = Section::default();
     // Une pile : un paragraphe d'une zone de texte (`<w:txbxContent>`) s'ouvre
     // à l'intérieur de celui qui la contient, sans l'écraser.
@@ -406,6 +509,14 @@ fn word(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Resul
                                 Some(p) if table_depth == 0 => p.images.push(index),
                                 _ => push(&mut section, Block::Image { index }, budget),
                             }
+                        }
+                    }
+                    // Jalon 20 : un graphique, à sa place dans le texte.
+                    "chart" => {
+                        if let Some(index) =
+                            chart_reference(parts, doc, attrs, &rels, "word", palette.as_ref())?
+                        {
+                            push(&mut section, Block::Chart { index }, budget);
                         }
                     }
                     _ => {}
@@ -693,6 +804,119 @@ fn text_sizes(master: &str) -> TextSizes {
     sizes
 }
 
+/// Le fond d'une diapo, d'une disposition ou d'un masque (`<p:bg>`), tel
+/// qu'écrit (jalon 20) : il est résolu avec la palette de la diapo.
+#[derive(Debug, Clone, PartialEq, Default)]
+enum BgSpec {
+    /// Pas de `<p:bg>` : hérité.
+    #[default]
+    Absent,
+    NoFill,
+    Solid(ColorSpec),
+    Gradient(Vec<ColorSpec>),
+    /// `<p:bgRef idx>` : un style du thème, dans la couleur donnée.
+    Ref(usize, Option<ColorSpec>),
+    /// Image, motif : pas d'équivalent simple.
+    Unknown,
+}
+
+fn background(xml_text: &str) -> BgSpec {
+    let mut bg = BgSpec::Absent;
+    let mut path: Vec<String> = Vec::new();
+    let mut reader = ColorReader::default();
+    fn deliver(spec: ColorSpec, path: &[String], bg: &mut BgSpec) {
+        let parent = path.last().map(String::as_str);
+        match bg {
+            BgSpec::Solid(_) if parent == Some("solidFill") => *bg = BgSpec::Solid(spec),
+            BgSpec::Gradient(stops) if parent == Some("gs") => stops.push(spec),
+            BgSpec::Ref(_, c) if parent == Some("bgRef") => *c = Some(spec),
+            _ => {}
+        }
+    }
+    for event in xml::Reader::new(xml_text) {
+        match event {
+            Event::Start { name, attrs, empty } => {
+                let local = local_name(name);
+                let parent = path.last().map(String::as_str);
+                if parent == Some("bgPr") {
+                    match local {
+                        "solidFill" => bg = BgSpec::Solid(ColorSpec::unknown()),
+                        "gradFill" => bg = BgSpec::Gradient(Vec::new()),
+                        "noFill" => bg = BgSpec::NoFill,
+                        "effectLst" | "extLst" | "effectDag" => {}
+                        _ => bg = BgSpec::Unknown,
+                    }
+                } else if local == "bgRef" && parent == Some("bg") {
+                    let idx = xml::attr(attrs, "idx").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    bg = BgSpec::Ref(idx, None);
+                }
+                if path.iter().any(|p| p == "bg")
+                    && let Some(spec) = reader.start(local, attrs, empty)
+                {
+                    deliver(spec, &path, &mut bg);
+                }
+                if !empty {
+                    path.push(local.to_string());
+                }
+            }
+            Event::End { name } => {
+                let local = local_name(name);
+                path.pop();
+                if let Some(spec) = reader.end(local) {
+                    deliver(spec, &path, &mut bg);
+                }
+                if local == "bg" {
+                    break;
+                }
+            }
+            Event::Text(_) => {}
+        }
+    }
+    bg
+}
+
+/// Les couleurs du texte par défaut d'un masque (`<p:txStyles>`, niveau 1) :
+/// titres, corps, autres zones de texte (jalon 20).
+fn text_colors(master: &str) -> [Option<ColorSpec>; 3] {
+    let mut out: [Option<ColorSpec>; 3] = [None, None, None];
+    let mut path: Vec<String> = Vec::new();
+    let mut reader = ColorReader::default();
+    fn deliver(spec: ColorSpec, path: &[String], out: &mut [Option<ColorSpec>; 3]) {
+        let n = path.len();
+        if n < 4 || path[n - 1] != "solidFill" || path[n - 2] != "defRPr" || path[n - 3] != "lvl1pPr" {
+            return;
+        }
+        let slot = match path[n - 4].as_str() {
+            "titleStyle" => 0,
+            "bodyStyle" => 1,
+            "otherStyle" => 2,
+            _ => return,
+        };
+        out[slot].get_or_insert(spec);
+    }
+    for event in xml::Reader::new(master) {
+        match event {
+            Event::Start { name, attrs, empty } => {
+                let local = local_name(name);
+                if let Some(spec) = reader.start(local, attrs, empty) {
+                    deliver(spec, &path, &mut out);
+                }
+                if !empty {
+                    path.push(local.to_string());
+                }
+            }
+            Event::End { name } => {
+                path.pop();
+                if let Some(spec) = reader.end(local_name(name)) {
+                    deliver(spec, &path, &mut out);
+                }
+            }
+            Event::Text(_) => {}
+        }
+    }
+    out
+}
+
 /// Un attribut numérique, borné (un fichier piégé ne donne jamais de valeur
 /// démesurée).
 fn num(attrs: &str, key: &str) -> i64 {
@@ -702,12 +926,20 @@ fn num(attrs: &str, key: &str) -> i64 {
         .clamp(-(1 << 40), 1 << 40)
 }
 
-/// La disposition et le masque d'une diapo : leurs espaces réservés, et les
-/// tailles de texte du masque.
+/// La disposition et le masque d'une diapo : leurs espaces réservés, les
+/// tailles de texte du masque, et (jalon 20) les couleurs : thème, table de
+/// correspondance, fonds, couleurs de texte par défaut.
 struct Inherited {
     layout: Vec<PlaceholderShape>,
     master: Vec<PlaceholderShape>,
     sizes: TextSizes,
+    theme: Theme,
+    master_map: Option<ColorMap>,
+    layout_map: Option<ColorMap>,
+    layout_bg: BgSpec,
+    master_bg: BgSpec,
+    /// Titres, corps, autres zones de texte.
+    text_colors: [Option<ColorSpec>; 3],
 }
 
 impl Inherited {
@@ -720,6 +952,12 @@ impl Inherited {
             layout: Vec::new(),
             master: Vec::new(),
             sizes: TextSizes::default(),
+            theme: Theme::default(),
+            master_map: None,
+            layout_map: None,
+            layout_bg: BgSpec::Absent,
+            master_bg: BgSpec::Absent,
+            text_colors: [None, None, None],
         };
         let Some((_, _, target)) = rels.iter().find(|(_, kind, _)| kind.ends_with("/slideLayout")) else {
             return Ok(out);
@@ -727,6 +965,8 @@ impl Inherited {
         let layout = resolve(slide_dir, target);
         if let Some(xml_text) = parts.read(&layout)? {
             out.layout = placeholder_rects(&xml_text);
+            out.layout_map = ColorMap::find(&xml_text);
+            out.layout_bg = background(&xml_text);
         }
         let (dir, file) = layout.rsplit_once('/').unwrap_or(("", layout.as_str()));
         let layout_rels = parts
@@ -736,10 +976,25 @@ impl Inherited {
         if let Some((_, _, target)) = layout_rels
             .iter()
             .find(|(_, kind, _)| kind.ends_with("/slideMaster"))
-            && let Some(xml_text) = parts.read(&resolve(dir, target))?
         {
-            out.master = placeholder_rects(&xml_text);
-            out.sizes = text_sizes(&xml_text);
+            let master = resolve(dir, target);
+            if let Some(xml_text) = parts.read(&master)? {
+                out.master = placeholder_rects(&xml_text);
+                out.sizes = text_sizes(&xml_text);
+                out.master_map = ColorMap::find(&xml_text);
+                out.master_bg = background(&xml_text);
+                out.text_colors = text_colors(&xml_text);
+            }
+            let (mdir, mfile) = master.rsplit_once('/').unwrap_or(("", master.as_str()));
+            let master_rels = parts
+                .read(&format!("{mdir}/_rels/{mfile}.rels"))?
+                .map(|r| relations(&r))
+                .unwrap_or_default();
+            if let Some((_, _, target)) = master_rels.iter().find(|(_, kind, _)| kind.ends_with("/theme"))
+                && let Some(xml_text) = parts.read(&resolve(mdir, target))?
+            {
+                out.theme = Theme::parse(&xml_text);
+            }
         }
         Ok(out)
     }
@@ -778,6 +1033,70 @@ impl Inherited {
     fn anchor(&self, ph: &Placeholder) -> Option<Anchor> {
         self.find(ph, |s| s.anchor)
     }
+
+    /// La palette d'une diapo : le thème, et la table de correspondance de la
+    /// diapo, sinon de sa disposition, sinon du masque.
+    fn palette(&self, slide_xml: &str) -> Palette {
+        Palette {
+            theme: self.theme.clone(),
+            map: ColorMap::find(slide_xml)
+                .or_else(|| self.layout_map.clone())
+                .or_else(|| self.master_map.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// La couleur du fond : celui de la diapo, sinon de sa disposition, sinon
+    /// du masque, sinon `bg1`. `Err` : image, motif, ou couleur inconnue.
+    fn background(&self, slide: &BgSpec, palette: &Palette) -> Result<u32, ()> {
+        let blank = || palette.scheme("bg1").ok_or(());
+        for spec in [slide, &self.layout_bg, &self.master_bg] {
+            return match spec {
+                BgSpec::Absent => continue,
+                BgSpec::NoFill => blank(),
+                BgSpec::Unknown => Err(()),
+                BgSpec::Solid(c) => palette.resolve(c, None).ok_or(()),
+                BgSpec::Gradient(stops) => {
+                    let colors: Option<Vec<u32>> = stops.iter().map(|s| palette.resolve(s, None)).collect();
+                    color::mean(&colors.ok_or(())?).ok_or(())
+                }
+                BgSpec::Ref(idx, c) => {
+                    let ph = match c {
+                        Some(c) => Some(palette.resolve(c, None).ok_or(())?),
+                        None => None,
+                    };
+                    match theme_fill(&self.theme, *idx).map(|style| palette.fill(style, ph)) {
+                        Some(Ok(Some(c))) => Ok(c),
+                        Some(Ok(None)) => blank(),
+                        _ => Err(()),
+                    }
+                }
+            };
+        }
+        blank()
+    }
+}
+
+/// Le style de remplissage du thème désigné par `idx` : 1 à 999 dans les
+/// remplissages, 1001 et plus dans ceux des fonds ; 0 : aucun.
+fn theme_fill(theme: &Theme, idx: usize) -> Option<&color::FillStyle> {
+    match idx {
+        0 => None,
+        1..=999 => theme.fills.get(idx - 1),
+        _ => theme.bg_fills.get(idx - 1001),
+    }
+}
+
+/// Un remplissage ou un contour tel que lu (jalon 20).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum Paint {
+    /// Rien d'écrit dans la forme : le style (`<p:style>`) décide.
+    #[default]
+    Unset,
+    None,
+    Color(u32),
+    /// Image, motif, ou couleur qu'on ne sait pas résoudre.
+    Unknown,
 }
 
 /// Une forme en cours de lecture (`p:sp`, `p:pic`, `p:graphicFrame`).
@@ -792,6 +1111,20 @@ struct Shape {
     anchor: Option<Anchor>,
     /// La forme a apporté du texte au titre de la diapo.
     titled: bool,
+    /// Jalon 20 : forme, remplissage (`spPr`), arrêts d'un dégradé, contour
+    /// et son épaisseur, références de style (`idx`, couleur), couleur d'un
+    /// passage du titre.
+    geometry: Geometry,
+    fill: Paint,
+    gradient: Option<Vec<u32>>,
+    line: Paint,
+    line_width: Option<u32>,
+    style_fill: Option<(usize, Option<u32>)>,
+    style_line: Option<(usize, Option<u32>)>,
+    style_font: Option<u32>,
+    title_color: Option<u32>,
+    /// Une couleur de la forme n'a pas pu être résolue.
+    unresolved: bool,
 }
 
 /// Un groupe (`p:grpSp`) : ses enfants sont placés dans son propre repère.
@@ -805,6 +1138,234 @@ struct Group {
 enum Open {
     Shape(Shape),
     Group(Group),
+}
+
+/// Contraste minimal entre un texte et son fond (rapport du WCAG). En
+/// dessous, le texte serait illisible : la diapo est dessinée sans couleurs
+/// (jalon 20). Bas exprès : PowerPoint laisse l'auteur choisir.
+const MIN_CONTRAST: f64 = 1.5;
+
+/// Au début d'un élément : ce qui décrit l'aspect de la forme en cours
+/// (jalon 20). `path` : les éléments ouverts, sans celui-ci.
+fn shape_paint(open: &mut [Open], path: &[String], local: &str, attrs: &str) {
+    let Some(Open::Shape(s)) = open.last_mut() else {
+        return;
+    };
+    let n = path.len();
+    let parent = path.last().map(String::as_str);
+    let grand = n.checked_sub(2).map(|i| path[i].as_str());
+    let idx = || {
+        xml::attr(attrs, "idx")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    match (grand, parent, local) {
+        (_, Some("spPr"), "prstGeom") => {
+            s.geometry = match xml::attr(attrs, "prst").as_deref() {
+                Some("rect") => Geometry::Rect,
+                Some("roundRect") => Geometry::RoundRect,
+                Some("ellipse") => Geometry::Ellipse,
+                _ => Geometry::Other,
+            }
+        }
+        (_, Some("spPr"), "custGeom") => s.geometry = Geometry::Other,
+        (_, Some("spPr"), "noFill") => s.fill = Paint::None,
+        // En attendant la couleur, qui suit.
+        (_, Some("spPr"), "solidFill" | "blipFill" | "pattFill" | "grpFill") => s.fill = Paint::Unknown,
+        (_, Some("spPr"), "gradFill") => {
+            s.fill = Paint::Unknown;
+            s.gradient = Some(Vec::new());
+        }
+        (_, Some("spPr"), "ln") => {
+            s.line_width = xml::attr(attrs, "w")
+                .and_then(|v| v.parse::<u32>().ok())
+                .map(|w| w.min(50 * 12_700));
+        }
+        (Some("spPr"), Some("ln"), "noFill") => s.line = Paint::None,
+        (Some("spPr"), Some("ln"), "solidFill" | "gradFill" | "pattFill") => s.line = Paint::Unknown,
+        (_, Some("style"), "fillRef") => s.style_fill = Some((idx(), None)),
+        (_, Some("style"), "lnRef") => s.style_line = Some((idx(), None)),
+        _ => {}
+    }
+}
+
+/// Une couleur complète : à qui elle revient, d'après les éléments ouverts
+/// (jalon 20). Une couleur de texte inconnue empêche les couleurs de la diapo.
+fn deliver_color(
+    spec: &ColorSpec,
+    path: &[String],
+    palette: &Palette,
+    open: &mut [Open],
+    run: &mut Run,
+    failed: &mut bool,
+) {
+    let n = path.len();
+    let at = |k: usize| n.checked_sub(k).map(|i| path[i].as_str());
+    let c = palette.resolve(spec, None);
+    if (at(2), at(1)) == (Some("rPr"), Some("solidFill")) {
+        match c {
+            Some(c) => run.color = Some(c),
+            None => *failed = true,
+        }
+        return;
+    }
+    let Some(Open::Shape(s)) = open.last_mut() else {
+        return;
+    };
+    let paint = c.map_or(Paint::Unknown, Paint::Color);
+    match (at(3), at(2), at(1)) {
+        (_, Some("spPr"), Some("solidFill")) => s.fill = paint,
+        (Some("spPr"), Some("ln"), Some("solidFill")) => s.line = paint,
+        (Some("gradFill"), Some("gsLst"), Some("gs")) if at(4) == Some("spPr") => match c {
+            Some(c) => {
+                if let Some(stops) = s.gradient.as_mut() {
+                    stops.push(c);
+                }
+            }
+            None => s.gradient = None,
+        },
+        (_, Some("style"), Some("fillRef")) => {
+            if let Some((_, color)) = s.style_fill.as_mut() {
+                *color = c;
+            }
+            s.unresolved |= c.is_none();
+        }
+        (_, Some("style"), Some("lnRef")) => {
+            if let Some((_, color)) = s.style_line.as_mut() {
+                *color = c;
+            }
+        }
+        (_, Some("style"), Some("fontRef")) => {
+            s.style_font = c;
+            s.unresolved |= c.is_none();
+        }
+        _ => {}
+    }
+}
+
+/// Le remplissage (`Err` : impossible à dire) et le contour d'une forme :
+/// ceux écrits dans la forme, sinon ceux de son style (jalon 20).
+fn shape_fill_and_line(
+    s: &Shape,
+    theme: &Theme,
+    palette: &Palette,
+) -> (Result<Option<u32>, ()>, Option<Line>) {
+    let fill = match s.fill {
+        Paint::Color(c) => Ok(Some(c)),
+        Paint::None => Ok(None),
+        Paint::Unknown => Err(()),
+        Paint::Unset => match s.style_fill {
+            None | Some((0, _)) => Ok(None),
+            Some((idx, ph)) => {
+                theme_fill(theme, idx).map_or(Err(()), |style| palette.fill(style, ph).map_err(|_| ()))
+            }
+        },
+    };
+    // Épaisseurs des trois styles de contour du thème Office : ½, 1 et 1½ pt.
+    let width = |idx: usize| {
+        s.line_width.unwrap_or(match idx {
+            1 => 6_350,
+            2 => 12_700,
+            _ => 19_050,
+        })
+    };
+    let line = match s.line {
+        // 0,75 pt : l'épaisseur par défaut de PowerPoint.
+        Paint::Color(color) => Some(Line {
+            color,
+            width: s.line_width.unwrap_or(9_525),
+        }),
+        Paint::None | Paint::Unknown => None,
+        Paint::Unset => match s.style_line {
+            Some((idx, Some(color))) if idx > 0 => Some(Line {
+                color,
+                width: width(idx),
+            }),
+            _ => None,
+        },
+    };
+    (fill, line)
+}
+
+/// La couleur du texte d'une forme par défaut : celle de son style, sinon
+/// celle du masque pour son type (titre, corps, autres), sinon `tx1`.
+fn text_color(s: &Shape, inherited: &Inherited, palette: &Palette) -> Option<u32> {
+    if s.style_font.is_some() {
+        return s.style_font;
+    }
+    let slot = match s.ph.as_ref().map(Placeholder::family) {
+        Some("title") => 0,
+        Some("body") => 1,
+        _ => 2,
+    };
+    match &inherited.text_colors[slot] {
+        Some(spec) => palette.resolve(spec, None),
+        None => palette.scheme("tx1"),
+    }
+}
+
+/// Fin d'une diapo (jalon 20) : vérifie que chaque texte reste lisible sur
+/// son fond. Sinon, ou sans fond connu, retire toutes les couleurs et les
+/// formes sans texte : la diapo est dessinée comme au jalon 19. Rend le fond.
+fn settle_colors(blocks: &mut [Block], frames: &mut Vec<Frame>, background: Option<u32>) -> Option<u32> {
+    // Une image dessinée avant, qui recouvre au moins la moitié du cadre : le
+    // fond réel du texte est cette image (un titre blanc sur une photo), qu'on
+    // ne sait pas juger. On garde alors le choix de l'auteur.
+    let over_image = |k: usize| {
+        let f = &frames[k];
+        frames[..k].iter().any(|g| {
+            let image = blocks
+                .get(g.blocks.0..g.blocks.1)
+                .is_some_and(|b| b.iter().any(|b| matches!(b, Block::Image { .. })));
+            let w = (f.x + f.w).min(g.x + g.w) - f.x.max(g.x);
+            let h = (f.y + f.h).min(g.y + g.h) - f.y.max(g.y);
+            image && w > 0 && h > 0 && i64::from(w) * i64::from(h) * 2 >= i64::from(f.w) * i64::from(f.h)
+        })
+    };
+    let readable = background.is_some_and(|bg| {
+        frames.iter().enumerate().all(|(k, f)| {
+            if f.fill.is_none() && over_image(k) {
+                return true;
+            }
+            let under = f.fill.unwrap_or(bg);
+            let default = f.text_color.unwrap_or(0);
+            let ok = |c: u32| color::contrast(c, under) >= MIN_CONTRAST;
+            let runs_ok = blocks
+                .get(f.blocks.0..f.blocks.1)
+                .unwrap_or_default()
+                .iter()
+                .all(|b| match b {
+                    Block::Paragraph { runs, .. } => runs
+                        .iter()
+                        .all(|r| r.text.trim().is_empty() || ok(r.color.unwrap_or(default))),
+                    Block::Table { .. } | Block::Heading { .. } => ok(default),
+                    Block::Image { .. } | Block::Chart { .. } => true,
+                });
+            runs_ok && (!f.title || ok(default))
+        })
+    });
+    if readable {
+        return background;
+    }
+    strip_colors(blocks);
+    frames.retain(|f| f.blocks.0 < f.blocks.1 || f.title);
+    for f in frames.iter_mut() {
+        f.fill = None;
+        f.line = None;
+        f.text_color = None;
+    }
+    None
+}
+
+/// Retire les couleurs des passages (lecture linéaire, ou diapo sans couleurs).
+fn strip_colors(blocks: &mut [Block]) {
+    for b in blocks {
+        if let Block::Paragraph { runs, .. } = b {
+            for r in runs {
+                r.color = None;
+            }
+        }
+    }
 }
 
 fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Result<(), ExtractError> {
@@ -859,6 +1420,13 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
         let mut xfrm = (Emu::default(), Emu::default());
         let mut frames: Vec<Frame> = Vec::new();
         let mut missing = false;
+        // Jalon 20 : les couleurs. `path` : les éléments ouverts (hors parties
+        // sautées) ; `color_failed` : la diapo sera dessinée sans couleurs.
+        let palette = inherited.palette(&xml_text);
+        let slide_background = inherited.background(&background(&xml_text), &palette);
+        let mut color_failed = slide_background.is_err();
+        let mut path: Vec<String> = Vec::new();
+        let mut colors = ColorReader::default();
         for event in xml::Reader::new(&xml_text) {
             match event {
                 Event::Start { name, attrs, empty } => {
@@ -868,6 +1436,14 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                             *depth += 1;
                         }
                         continue;
+                    }
+                    // Jalon 20 : forme, remplissage, contour, styles, couleurs.
+                    shape_paint(&mut open, &path, local, attrs);
+                    if let Some(spec) = colors.start(local, attrs, empty) {
+                        deliver_color(&spec, &path, &palette, &mut open, &mut run, &mut color_failed);
+                    }
+                    if !empty && !matches!(local, "Fallback" | "fld") {
+                        path.push(local.to_string());
                     }
                     match local {
                         "Fallback" | "fld" if !empty => skipping = Some((local.to_string(), 1)),
@@ -992,6 +1568,17 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                 }
                             }
                         }
+                        // Jalon 20 : un graphique, dans le cadre de sa forme.
+                        "chart" => {
+                            if let Some(index) =
+                                chart_reference(parts, doc, attrs, &rels, dir, Some(&palette))?
+                            {
+                                let block = Block::Chart { index };
+                                if budget.take(&block) {
+                                    section.blocks.push(block);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1005,6 +1592,18 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                             }
                         }
                         continue;
+                    }
+                    path.pop();
+                    if let Some(spec) = colors.end(local) {
+                        deliver_color(&spec, &path, &palette, &mut open, &mut run, &mut color_failed);
+                    }
+                    // Fin d'un dégradé de la forme : dessiné uni, de la couleur moyenne.
+                    if local == "gradFill"
+                        && path.last().map(String::as_str) == Some("spPr")
+                        && let Some(Open::Shape(s)) = open.last_mut()
+                        && let Some(stops) = s.gradient.take()
+                    {
+                        s.fill = color::mean(&stops).map_or(Paint::Unknown, Paint::Color);
                     }
                     match local {
                         "xfrm" => {
@@ -1028,15 +1627,34 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                 continue;
                             };
                             let has_blocks = section.blocks.len() > shape.start;
-                            if !has_blocks && !shape.titled {
-                                continue;
+                            let has_content = has_blocks || shape.titled;
+                            // Jalon 20 : remplissage, contour et couleur du texte.
+                            let (fill, line) = shape_fill_and_line(&shape, &inherited.theme, &palette);
+                            let text_color = text_color(&shape, &inherited, &palette);
+                            if has_content {
+                                if shape.unresolved || fill.is_err() || text_color.is_none() {
+                                    color_failed = true;
+                                }
+                            } else {
+                                // Une forme sans texte n'est dessinée que si elle est simple
+                                // et visible ; sinon elle est ignorée, sans rien empêcher.
+                                let simple = matches!(
+                                    shape.geometry,
+                                    Geometry::Rect | Geometry::RoundRect | Geometry::Ellipse
+                                );
+                                let visible = matches!(fill, Ok(Some(_))) || line.is_some();
+                                if !simple || !visible || shape.unresolved {
+                                    continue;
+                                }
                             }
                             let rect = shape
                                 .rect
                                 .filter(|r| r.w > 0 && r.h > 0)
                                 .or_else(|| shape.ph.as_ref().and_then(|ph| inherited.place(ph)));
                             let Some(mut rect) = rect else {
-                                missing = true;
+                                if has_content {
+                                    missing = true;
+                                }
                                 continue;
                             };
                             // Des groupes, du plus proche au plus lointain.
@@ -1068,6 +1686,10 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                     .anchor
                                     .or_else(|| shape.ph.as_ref().and_then(|ph| inherited.anchor(ph)))
                                     .unwrap_or_default(),
+                                fill: fill.ok().flatten(),
+                                line,
+                                geometry: shape.geometry,
+                                text_color: shape.title_color.filter(|_| shape.titled).or(text_color),
                             });
                         }
                         "t" => in_text = in_text.saturating_sub(1),
@@ -1101,6 +1723,9 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
                                     title.push_str(text.trim());
                                     if let Some(Open::Shape(s)) = open.last_mut() {
                                         s.titled = true;
+                                        if s.title_color.is_none() {
+                                            s.title_color = p.runs.iter().find_map(|r| r.color);
+                                        }
                                     }
                                 } else {
                                     let level = p.bullet.unwrap_or(p.level) as usize;
@@ -1141,14 +1766,22 @@ fn slides(parts: &mut Parts<'_>, doc: &mut Document, budget: &mut Budget) -> Res
         }
         section.title = (!title.is_empty()).then_some(title);
         // Jalon 19 : la mise en page, seulement si chaque forme a trouvé sa
-        // place ; sinon l'aperçu garde la lecture linéaire.
-        if !missing && !frames.is_empty() {
+        // place ; sinon l'aperçu garde la lecture linéaire (sans couleurs).
+        if !missing && frames.iter().any(|f| f.blocks.0 < f.blocks.1 || f.title) {
+            let background = settle_colors(
+                &mut section.blocks,
+                &mut frames,
+                slide_background.ok().filter(|_| !color_failed),
+            );
             section.layout = Some(SlideLayout {
                 width: (slide_w / 12_700).clamp(1, 100_000) as u32,
                 height: (slide_h / 12_700).clamp(1, 100_000) as u32,
                 title_size: inherited.sizes.title,
                 frames,
+                background,
             });
+        } else {
+            strip_colors(&mut section.blocks);
         }
         doc.sections.push(section);
     }
@@ -1179,6 +1812,7 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         .read("xl/_rels/workbook.xml.rels")?
         .map(|r| relations(&r))
         .unwrap_or_default();
+    let palette = document_palette(parts, "xl/theme/theme1.xml")?;
     let shared = parts
         .read("xl/sharedStrings.xml")?
         .map(|s| shared_strings(&s))
@@ -1221,6 +1855,37 @@ fn sheets(parts: &mut Parts<'_>, doc: &mut Document) -> Result<(), ExtractError>
         };
         if !rows.is_empty() {
             section.blocks.push(Block::Table { rows });
+        }
+        // Jalon 20 : les graphiques de la feuille, sous ses cellules (feuille →
+        // dessin → graphique, chacun par ses relations).
+        let sheet_part = resolve("xl", target);
+        let (sdir, sfile) = sheet_part.rsplit_once('/').unwrap_or(("", sheet_part.as_str()));
+        let sheet_rels = parts
+            .read(&format!("{sdir}/_rels/{sfile}.rels"))?
+            .map(|r| relations(&r))
+            .unwrap_or_default();
+        for (_, _, target) in sheet_rels
+            .iter()
+            .filter(|(_, kind, _)| kind.ends_with("/drawing"))
+        {
+            let drawing = resolve(sdir, target);
+            let Some(drawing_xml) = parts.read(&drawing)? else {
+                continue;
+            };
+            let (ddir, dfile) = drawing.rsplit_once('/').unwrap_or(("", drawing.as_str()));
+            let drawing_rels = parts
+                .read(&format!("{ddir}/_rels/{dfile}.rels"))?
+                .map(|r| relations(&r))
+                .unwrap_or_default();
+            for event in xml::Reader::new(&drawing_xml) {
+                if let Event::Start { name, attrs, .. } = event
+                    && local_name(name) == "chart"
+                    && let Some(index) =
+                        chart_reference(parts, doc, attrs, &drawing_rels, ddir, palette.as_ref())?
+                {
+                    section.blocks.push(Block::Chart { index });
+                }
+            }
         }
         doc.sections.push(section);
     }
@@ -1718,5 +2383,279 @@ mod tests {
         // Une forme sans place (ni disposition ni masque) : lecture linéaire.
         assert!(doc.sections[1].layout.is_none());
         assert_eq!(doc.sections[1].blocks.len(), 2);
+    }
+    /// Jalon 20 : la fixture enregistrée par PowerPoint (thème Office) : fond
+    /// blanc (`bg1` du masque), titre noir (`tx1`).
+    #[test]
+    fn diapos_de_powerpoint_en_couleurs() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/office");
+        let doc = read(Kind::Slides, &std::fs::read(root.join("td_series.pptx")).unwrap()).unwrap();
+        for s in &doc.sections {
+            let layout = s.layout.as_ref().unwrap();
+            assert_eq!(layout.background, Some(0xffffff));
+            let title = layout.frames.iter().find(|f| f.title).unwrap();
+            assert_eq!(title.text_color, Some(0x000000));
+            assert_eq!(title.fill, None);
+        }
+    }
+
+    /// Jalon 20 : une présentation complète écrite à la main (thème, masque
+    /// sombre, disposition vide) autour des diapos données.
+    fn colored_pptx(slides: &[&str]) -> Vec<u8> {
+        let theme = r#"<a:theme xmlns:a="a"><a:themeElements><a:clrScheme name="t">
+            <a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+            <a:dk2><a:srgbClr val="1F2A44"/></a:dk2><a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>
+            <a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+          </a:clrScheme><a:fmtScheme>
+            <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
+            <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
+          </a:fmtScheme></a:themeElements></a:theme>"#;
+        // Masque sombre : le texte est lt1, le fond dk2.
+        let master = r#"<p:sldMaster xmlns:p="p" xmlns:a="a"><p:cSld>
+            <p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+            <p:spTree/></p:cSld>
+            <p:clrMap bg1="dk2" tx1="lt1" bg2="dk1" tx2="lt2" accent1="accent1" accent2="accent2"/>
+            <p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4000"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:defRPr></a:lvl1pPr></p:titleStyle></p:txStyles>
+            </p:sldMaster>"#;
+        let layout = r#"<p:sldLayout xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree/></p:cSld></p:sldLayout>"#;
+        let ids: String = (1..=slides.len())
+            .map(|i| format!(r#"<p:sldId r:id="rId{i}"/>"#))
+            .collect();
+        let presentation = format!(
+            r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldSz cx="10000" cy="5000"/><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"#
+        );
+        let targets: String = (1..=slides.len())
+            .map(|i| format!(r#"<Relationship Id="rId{i}" Target="slides/slide{i}.xml"/>"#))
+            .collect();
+        let prels = format!("<Relationships>{targets}</Relationships>");
+        let slide_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId9" Target="../media/image1.png"/></Relationships>"#;
+        let layout_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>"#;
+        let master_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/theme" Target="../theme/theme1.xml"/></Relationships>"#;
+        let names: Vec<String> = (1..=slides.len())
+            .map(|i| format!("ppt/slides/slide{i}.xml"))
+            .collect();
+        let rel_names: Vec<String> = (1..=slides.len())
+            .map(|i| format!("ppt/slides/_rels/slide{i}.xml.rels"))
+            .collect();
+        let mut files: Vec<(&str, &[u8], bool)> = vec![
+            ("ppt/presentation.xml", presentation.as_bytes(), true),
+            ("ppt/_rels/presentation.xml.rels", prels.as_bytes(), true),
+            ("ppt/slideLayouts/slideLayout1.xml", layout.as_bytes(), true),
+            (
+                "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                layout_rels.as_bytes(),
+                true,
+            ),
+            ("ppt/slideMasters/slideMaster1.xml", master.as_bytes(), true),
+            (
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                master_rels.as_bytes(),
+                true,
+            ),
+            ("ppt/theme/theme1.xml", theme.as_bytes(), true),
+            ("ppt/media/image1.png", PNG, false),
+        ];
+        for (name, xml) in names.iter().zip(slides) {
+            files.push((name, xml.as_bytes(), true));
+        }
+        for name in &rel_names {
+            files.push((name, slide_rels.as_bytes(), true));
+        }
+        testing::build(&files)
+    }
+
+    #[test]
+    fn diapos_en_couleurs() {
+        let sp = |inner: &str| {
+            format!(r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld>{inner}</p:cSld></p:sld>"#)
+        };
+        // 1. Fond du masque (bg1 → dk2), titre lt1 ; une forme pleine accent1 dont
+        //    le style donne un texte blanc ; une ellipse sans texte ; une étoile
+        //    (forme non dessinée) ; un passage jaune.
+        let s1 = sp(r#"<p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+              <p:spPr><a:xfrm><a:off x="500" y="250"/><a:ext cx="9000" cy="1000"/></a:xfrm></p:spPr>
+              <p:txBody><a:p><a:r><a:t>Titre</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:spPr><a:xfrm><a:off x="500" y="1500"/><a:ext cx="4000" cy="2000"/></a:xfrm><a:prstGeom prst="roundRect"/></p:spPr>
+              <p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef>
+                <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>
+                <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>
+              <p:txBody><a:p><a:r><a:t>dans la forme </a:t></a:r><a:r><a:rPr><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill></a:rPr><a:t>jaune</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:spPr><a:xfrm><a:off x="6000" y="1500"/><a:ext cx="2000" cy="2000"/></a:xfrm><a:prstGeom prst="ellipse"/>
+              <a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>
+            <p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="star5"/>
+              <a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr></p:sp>
+            </p:spTree>"#);
+        // 2. Fond en image : couleurs impossibles à dire.
+        let s2 = sp(
+            r#"<p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId9"/></a:blipFill></p:bgPr></p:bg><p:spTree>
+            <p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000" cy="1000"/></a:xfrm>
+              <a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr>
+              <p:txBody><a:p><a:r><a:t>texte</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"#,
+        );
+        // 3. Fond blanc (la diapo), texte presque blanc : illisible.
+        let s3 = sp(
+            r#"<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree>
+            <p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000" cy="1000"/></a:xfrm></p:spPr>
+              <p:txBody><a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="F4F4F4"/></a:solidFill></a:rPr><a:t>pâle</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:spPr><a:xfrm><a:off x="0" y="2000"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:prstGeom prst="rect"/>
+              <a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></p:spPr></p:sp></p:spTree>"#,
+        );
+        let doc = read(Kind::Slides, &colored_pptx(&[&s1, &s2, &s3])).unwrap();
+
+        let l = doc.sections[0].layout.as_ref().expect("diapo 1 placée");
+        assert_eq!(l.background, Some(0x1f2a44), "bgRef 1001 dans bg1 → dk2");
+        assert_eq!(l.frames.len(), 3, "titre, forme, ellipse ; l'étoile est ignorée");
+        let title = &l.frames[0];
+        assert!(title.title);
+        assert_eq!(title.text_color, Some(0xffffff), "tx1 → lt1");
+        let shape = &l.frames[1];
+        assert_eq!(shape.geometry, Geometry::RoundRect);
+        assert_eq!(shape.fill, Some(0x4472c4), "fillRef 1 : uni, accent1");
+        assert_eq!(shape.text_color, Some(0xffffff), "fontRef : lt1");
+        let line = shape.line.expect("lnRef 2");
+        assert_eq!(line.width, 12_700);
+        assert!(line.color < 0x4472c4, "accent1 assombri");
+        let Block::Paragraph { runs, .. } = &doc.sections[0].blocks[shape.blocks.0] else {
+            panic!()
+        };
+        assert_eq!(runs.len(), 2, "couleur différente : passage à part");
+        assert_eq!((runs[0].color, runs[1].color), (None, Some(0xffff00)));
+        let ellipse = &l.frames[2];
+        assert_eq!(ellipse.blocks.0, ellipse.blocks.1, "sans texte");
+        assert_eq!(
+            (ellipse.geometry, ellipse.fill, ellipse.line),
+            (Geometry::Ellipse, Some(0xed7d31), None)
+        );
+
+        // 2 : placée, mais sans couleurs ni remplissages.
+        let l = doc.sections[1].layout.as_ref().expect("diapo 2 placée");
+        assert_eq!(l.background, None);
+        assert_eq!(l.frames[0].fill, None);
+
+        // 3 : texte illisible → sans couleurs ; le rectangle sans texte disparaît.
+        let l = doc.sections[2].layout.as_ref().expect("diapo 3 placée");
+        assert_eq!(l.background, None);
+        assert_eq!(l.frames.len(), 1);
+        let Block::Paragraph { runs, .. } = &doc.sections[2].blocks[0] else {
+            panic!()
+        };
+        assert_eq!(runs[0].color, None);
+    }
+    /// Jalon 20 : un graphique en barres, tel que l'écrit Office (données en
+    /// cache, couleur de série écrite).
+    const CHART: &str = r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea>
+        <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+          <c:ser><c:tx><c:v>Notes</c:v></c:tx>
+            <c:spPr><a:solidFill><a:srgbClr val="70AD47"/></a:solidFill></c:spPr>
+            <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Maths</c:v></c:pt><c:pt idx="1"><c:v>Physique</c:v></c:pt></c:strCache></c:strRef></c:cat>
+            <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>14</c:v></c:pt><c:pt idx="1"><c:v>12.5</c:v></c:pt></c:numCache></c:numRef></c:val>
+          </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+
+    /// Jalon 20 : les graphiques d'un DOCX (à leur place dans le texte), d'un
+    /// XLSX (sous les cellules) et d'un PPTX (dans le cadre de leur forme) ;
+    /// un graphique d'Office 2016 (`chartEx`) est compté, pas montré.
+    #[test]
+    fn graphiques_des_trois_formats() {
+        // DOCX.
+        let document = r#"<w:document xmlns:w="w" xmlns:c="c" xmlns:cx="cx" xmlns:r="r"><w:body>
+            <w:p><w:r><w:t>Avant</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing><c:chart r:id="rId5"/></w:drawing></w:r></w:p>
+            <w:p><w:r><w:drawing><cx:chart r:id="rId6"/></w:drawing></w:r></w:p>
+            <w:p><w:r><w:t>Après</w:t></w:r></w:p></w:body></w:document>"#;
+        let rels = r#"<Relationships>
+            <Relationship Id="rId5" Type="http://x/relationships/chart" Target="charts/chart1.xml"/>
+            <Relationship Id="rId6" Type="http://x/relationships/chartEx" Target="charts/chartEx1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("word/document.xml", document.as_bytes(), true),
+            ("word/_rels/document.xml.rels", rels.as_bytes(), true),
+            ("word/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Word, &zip).unwrap();
+        assert_eq!(doc.charts.len(), 1);
+        assert_eq!(doc.skipped_charts, 1, "chartEx");
+        let kinds: Vec<&str> = doc.sections[0]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Chart { .. } => "graphique",
+                Block::Paragraph { .. } => "paragraphe",
+                _ => "autre",
+            })
+            .collect();
+        assert_eq!(kinds, ["paragraphe", "graphique", "paragraphe"]);
+        let chart = &doc.charts[0];
+        assert_eq!(chart.categories, ["Maths", "Physique"]);
+        assert_eq!(chart.series[0].name, "Notes");
+        assert_eq!(chart.series[0].values, [Some(14.0), Some(12.5)]);
+        assert_eq!(chart.series[0].color, Some(0x70ad47));
+
+        // XLSX : feuille → dessin → graphique.
+        let workbook =
+            r#"<workbook xmlns:r="r"><sheets><sheet name="Notes" r:id="rId1"/></sheets></workbook>"#;
+        let wrels =
+            r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#;
+        let srels = r#"<Relationships><Relationship Id="rId1" Type="http://x/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+        let drawing = r#"<xdr:wsDr xmlns:xdr="x" xmlns:c="c" xmlns:r="r"><xdr:twoCellAnchor><xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>"#;
+        let drels = r#"<Relationships><Relationship Id="rId1" Type="http://x/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("xl/workbook.xml", workbook.as_bytes(), true),
+            ("xl/_rels/workbook.xml.rels", wrels.as_bytes(), true),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true),
+            ("xl/worksheets/_rels/sheet1.xml.rels", srels.as_bytes(), true),
+            ("xl/drawings/drawing1.xml", drawing.as_bytes(), true),
+            ("xl/drawings/_rels/drawing1.xml.rels", drels.as_bytes(), true),
+            ("xl/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Sheets, &zip).unwrap();
+        assert!(matches!(
+            doc.sections[0].blocks[..],
+            [Block::Table { .. }, Block::Chart { index: 0 }]
+        ));
+        assert_eq!(doc.charts[0].series[0].values, [Some(14.0), Some(12.5)]);
+
+        // PPTX : dans le cadre de sa forme (graphicFrame).
+        let presentation = r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldSz cx="10000" cy="5000"/><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst></p:presentation>"#;
+        let prels = r#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#;
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:c="c" xmlns:r="r"><p:cSld><p:spTree>
+            <p:graphicFrame><p:xfrm><a:off x="1000" y="1000"/><a:ext cx="8000" cy="3000"/></p:xfrm>
+              <a:graphic><a:graphicData><c:chart r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>
+            </p:spTree></p:cSld></p:sld>"#;
+        let slrels = r#"<Relationships><Relationship Id="rId2" Type="http://x/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+        let zip = testing::build(&[
+            ("ppt/presentation.xml", presentation.as_bytes(), true),
+            ("ppt/_rels/presentation.xml.rels", prels.as_bytes(), true),
+            ("ppt/slides/slide1.xml", slide.as_bytes(), true),
+            ("ppt/slides/_rels/slide1.xml.rels", slrels.as_bytes(), true),
+            ("ppt/charts/chart1.xml", CHART.as_bytes(), true),
+        ]);
+        let doc = read(Kind::Slides, &zip).unwrap();
+        assert_eq!(doc.charts.len(), 1);
+        let layout = doc.sections[0].layout.as_ref().expect("placée");
+        assert_eq!(layout.frames.len(), 1);
+        assert_eq!((layout.frames[0].x, layout.frames[0].w), (1000, 8000));
+        assert!(matches!(doc.sections[0].blocks[..], [Block::Chart { index: 0 }]));
+    }
+    /// Jalon 20 : un titre blanc sur une photo pleine page, la diapo étant
+    /// blanche dessous : le fond réel du texte est l'image, le contraste n'est
+    /// pas jugé, les couleurs restent.
+    #[test]
+    fn texte_blanc_sur_une_photo() {
+        let slide = r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld>
+            <p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree>
+            <p:pic><p:blipFill><a:blip r:embed="rId9"/></p:blipFill>
+              <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="10000" cy="5000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic>
+            <p:sp><p:spPr><a:xfrm><a:off x="500" y="2000"/><a:ext cx="9000" cy="1000"/></a:xfrm></p:spPr>
+              <p:txBody><a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Sur la photo</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:spTree></p:cSld></p:sld>"#;
+        let doc = read(Kind::Slides, &colored_pptx(&[slide])).unwrap();
+        let l = doc.sections[0].layout.as_ref().unwrap();
+        assert_eq!(l.background, Some(0xffffff));
+        assert_eq!(l.frames.len(), 2);
+        let Block::Paragraph { runs, .. } = &doc.sections[0].blocks[l.frames[1].blocks.0] else {
+            panic!()
+        };
+        assert_eq!(runs[0].color, Some(0xffffff));
     }
 }
