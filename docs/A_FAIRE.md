@@ -27,6 +27,10 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
+- **Design à reprendre en partie** (auteur, 2026-11-20 : « on va devoir reprendre en
+  partie le design »). Revient sur la validation du 2026-11-14. Parties concernées : à
+  demander à l'auteur. Méthode : questions puis maquettes avant de coder (comme au
+  jalon 14, maquettes : https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).
 - « Faudra ajouter les dossiers » (2026-11-16) : **passé** par l'auteur le 2026-11-19.
 - **En attente de l'auteur (2026-11-19)** : feu vert pour un jalon 21 « recherche »
   (nom sur tous les lecteurs, OCR proposé si scans, vérif du classement) et 3 ou 4
