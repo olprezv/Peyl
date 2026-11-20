@@ -28,6 +28,9 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 
 ## Prochaine session
 - « Faudra ajouter les dossiers » (2026-11-16) : **passé** par l'auteur le 2026-11-19.
+- **En attente de l'auteur (2026-11-19)** : feu vert pour un jalon 21 « recherche »
+  (nom sur tous les lecteurs, OCR proposé si scans, vérif du classement) et 3 ou 4
+  recherches ratées (requête tapée + fichier attendu). Lui redemander à la reprise.
 - **En premier : améliorer nettement la recherche** (auteur, 2026-11-16 : « dans la recherche ça
   ne trouve quasiment rien de ce qui existe »). Constat du même jour, en lecture seule sur
   l'index réel :
