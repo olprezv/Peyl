@@ -27,10 +27,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 **rien n'a été vu dans la vraie fenêtre de l'application**.
 
 ## Prochaine session
-- **À faire en premier (demandé par l'auteur le 2026-11-16)** : « faudra ajouter les
-  dossiers ». Commencer la session par là ; si le sens n'a pas été précisé entre-temps
-  (dossiers à indexer dans l'application réinstallée, ou fonction nouvelle), le demander.
-- **Puis : améliorer nettement la recherche** (auteur, 2026-11-16 : « dans la recherche ça
+- « Faudra ajouter les dossiers » (2026-11-16) : **passé** par l'auteur le 2026-11-19.
+- **En premier : améliorer nettement la recherche** (auteur, 2026-11-16 : « dans la recherche ça
   ne trouve quasiment rien de ce qui existe »). Constat du même jour, en lecture seule sur
   l'index réel :
   - un seul dossier indexé, `D:\Cours` (`settings.json`), 105 documents,
