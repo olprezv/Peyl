@@ -105,6 +105,18 @@ enum Command {
         #[arg(long, default_value = "cours")]
         name: String,
     },
+    /// Catalogue des noms sur le disque (jalon 21) : parcours, écriture,
+    /// taille du fichier, mémoire et vitesse du lecteur. `--open-only` : ouvre
+    /// seulement le catalogue déjà écrit (mémoire d'un processus neuf).
+    Names {
+        dirs: Vec<PathBuf>,
+        #[arg(long)]
+        index_dir: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        runs: usize,
+        #[arg(long)]
+        open_only: bool,
+    },
     /// Mesure l'ouverture de l'index, les requêtes et les extraits.
     Search {
         #[arg(long)]
@@ -146,6 +158,12 @@ fn main() {
             index_dir,
             name,
         } => run_browse(&dirs, runs, index_dir.as_deref(), &name),
+        Command::Names {
+            dirs,
+            index_dir,
+            runs,
+            open_only,
+        } => run_names(&dirs, &index_dir, runs, open_only),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");
@@ -692,6 +710,100 @@ fn largest_pdf_snippet(index: &DiskIndex, options: &ExtractOptions<'_>) -> Resul
         mb(meta.stamp.size),
         ms(median(&mut times))
     );
+    Ok(())
+}
+
+fn private() -> u64 {
+    memory().map_or(0, |m| m.private as u64)
+}
+
+fn run_names(dirs: &[PathBuf], index_dir: &Path, runs: usize, open_only: bool) -> Result<(), String> {
+    use indexfiles_core::query::names::{Catalog, ScanLimits};
+    use indexfiles_core::store::catalog::{self, CatalogFile};
+    let queries = [
+        "td3",
+        "cours",
+        "a",
+        "pdf type:pdf",
+        "rapport dans:documents",
+        "zzzz",
+    ];
+    let catalog = if open_only {
+        None
+    } else {
+        let excludes: Vec<String> = indexfiles_core::walk::DEFAULT_EXCLUDES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let before = private();
+        let start = Instant::now();
+        let catalog = Catalog::scan_roots(dirs, &excludes, ScanLimits::default());
+        println!(
+            "parcours : {} entrées en {} (complet : {}), catalogue en mémoire : +{}",
+            catalog.len(),
+            ms(start.elapsed()),
+            catalog.is_complete(),
+            mb(private().saturating_sub(before))
+        );
+        let start = Instant::now();
+        let image = catalog.image().map_err(|e| e.to_string())?;
+        let encoded = start.elapsed();
+        let saved = image.save(index_dir).map_err(|e| e.to_string())?;
+        println!(
+            "écriture : {} octets ({:.1} par entrée), encodage {} (sous le verrou), en tout {}",
+            saved.bytes,
+            saved.bytes as f64 / saved.entries.max(1) as f64,
+            ms(encoded),
+            ms(start.elapsed())
+        );
+        Some(catalog)
+    };
+    let before = private();
+    let start = Instant::now();
+    let file = CatalogFile::open(index_dir).map_err(|e| e.to_string())?;
+    let opened = start.elapsed();
+    println!(
+        "lecteur : ouvert en {}, {} entrées, tampons {} ({:.1} octets par entrée), mémoire privée +{}, génération {}",
+        ms(opened),
+        file.len(),
+        mb(file.memory_bytes() as u64),
+        file.memory_bytes() as f64 / file.len().max(1) as f64,
+        mb(private().saturating_sub(before)),
+        catalog::read_generation(index_dir).map_err(|e| e.to_string())?
+    );
+    for query in queries {
+        let mut times = Vec::new();
+        let mut found = (Vec::new(), 0);
+        for _ in 0..runs.max(1) {
+            let start = Instant::now();
+            found = file.search(query, None, 50);
+            times.push(start.elapsed());
+        }
+        let mut line = format!(
+            "  {query:<26} {:>8} résultats, lecteur {}",
+            found.1,
+            ms(median(&mut times))
+        );
+        if let Some(catalog) = &catalog {
+            let mut times = Vec::new();
+            let mut expected = (Vec::new(), 0);
+            for _ in 0..runs.max(1) {
+                let start = Instant::now();
+                expected = catalog.search(query, None, 50);
+                times.push(start.elapsed());
+            }
+            line += &format!(
+                ", en mémoire {}{}",
+                ms(median(&mut times)),
+                if expected == found {
+                    ""
+                } else {
+                    "  ** DIFFÉRENT **"
+                }
+            );
+        }
+        println!("{line}");
+    }
     Ok(())
 }
 
