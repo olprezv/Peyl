@@ -113,6 +113,12 @@ est écrit de zéro.
     (`extract::VERSION` 2), diapositives en couleurs (thème, fonds, formes simples,
     garde-fou de contraste ; `extract/color.rs`), graphiques d'Office dans l'aperçu
     (`extract/chart.rs`, `ChartView.vue`). **✔ terminé** (explication : `docs/jalon20.md`)
+21. Catalogue des noms écrit sur le disque pour Norl-Launc (`noms.ixn` dans le dossier
+    d'index, `store/catalog.rs` : forme compacte, lecteur `CatalogFile` aux mêmes
+    résultats que `Catalog::search`, écriture regroupée par l'application).
+    **✔ terminé** (explication et mesures : `docs/jalon21.md`)
+   - Le reste du jalon 21 « recherche » (noms sur tous les lecteurs, OCR proposé, classement)
+     attend toujours l'auteur (`docs/A_FAIRE.md`).
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -207,6 +213,8 @@ lancé pendant un `watch` sur le même `--index-dir` est refusé.
 Format sur disque : ne jamais le modifier sans changer `VERSION` dans
 `store/segment.rs` (format des segments) ou dans `store/manifest.rs` (format du
 `MANIFEST`), et mettre à jour `docs/jalon2.md` et `docs/jalon5.md`.
+Le catalogue des noms (`noms.ixn`, jalon 21) a sa propre `VERSION` dans `store/catalog.rs`
+(mettre à jour `docs/jalon21.md`) ; Norl-Launc le lit, ne pas le changer sans le prévenir.
 
 Code `unsafe` : interdit dans `indexfiles-core` et `indexfiles-app`
 (`#![deny(unsafe_code)]`), sauf dans `core/src/watch/win32.rs` (FFI vers kernel32, shell32, ole32, user32, gdi32,
@@ -225,3 +233,8 @@ le réseau de WebView2 : les garder si on les modifie (ils remplacent ceux de Ta
 
 Les binaires compilés s'appellent `indexfiles` (CLI, `target/debug/indexfiles.exe`) et
 `indexfiles-app` (application).
+
+## Pistes notées le 2026-11-20
+Avant le prochain jalon, lire `PISTES.md` (pistes propres à ce projet) et
+`PISTES-ECOSYSTEME.md` (décisions communes à l'écosystème, sources et licences), tous deux à
+la racine. Ce sont des propositions : rien n'est engagé sans l'accord de l'utilisateur.
