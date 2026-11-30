@@ -731,6 +731,12 @@ impl CatalogFile {
     }
 
     /// La mémoire occupée par le lecteur (ses tampons), en octets.
+    /// Les octets des noms seuls (UTF-8) : `memory_bytes` moins ceci donne
+    /// le prix de la forme compacte, hors noms.
+    pub fn name_bytes(&self) -> usize {
+        self.names.len()
+    }
+
     pub fn memory_bytes(&self) -> usize {
         self.bases
             .iter()

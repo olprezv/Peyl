@@ -8,7 +8,7 @@ le lit sous une forme compacte, avec les mêmes résultats que `Catalog::search`
 sur `D:\` (racine réelle depuis `settings.json`) : 228 150 entrées, 10,7 Mo, écriture
 en 131 à 158 ms, lecteur ouvert en 8,5 ms (+10 Mo), recherche en 5 à 14 ms. Conseil à
 Norl-Launc : ouvrir à la première recherche et relâcher après inactivité (section 6).
-Installeur **non reconstruit** pour ce jalon (`npm run bundle` si on veut l'essayer).
+Installeur reconstruit (`target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`), jamais lancé.
 
 Jalon 16 **terminé et commité** (`docs/jalon16.md`) :
 - **performance** de l'explorateur, mesurée sur Téléchargements (`D:\Basics`, 515 fichiers) :
@@ -88,8 +88,11 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   l'auteur si l'ouverture reste lente à l'écran (`docs/jalon17.md`, section 4.6).
 
 ## À faire par l'auteur
-- **Réinstaller l'application avec l'installeur du jalon 20** (index reconstruit au
-  premier démarrage), puis suivre `docs/jalon20.md`, section 5, `docs/jalon19.md`, section 8 (aperçu PowerPoint et Excel,
+- **Réinstaller l'application avec l'installeur du jalon 21** (reconstruit le 2026-11-30) :
+  elle écrit alors `noms.ixn`, que Norl-Launc lira à son jalon 4. Depuis l'installeur du
+  jalon 20, l'index n'est **pas** reconstruit : segments, `MANIFEST` et `extract::VERSION`
+  sont inchangés. Vérifier ensuite que `noms.ixn` apparaît dans le dossier d'index
+  (`docs/jalon21.md`, section 10). Puis suivre `docs/jalon20.md`, section 5, `docs/jalon19.md`, section 8 (aperçu PowerPoint et Excel,
   fautes, texte des images avec l'OCR), puis `docs/jalon17.md`, section 6, et `docs/jalon18.md`,
   section 8 (fenêtre retenue). Installeur : `target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe`, à
   installer dans `D:\App\IndexFiles`.

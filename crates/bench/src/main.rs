@@ -763,11 +763,13 @@ fn run_names(dirs: &[PathBuf], index_dir: &Path, runs: usize, open_only: bool) -
     let file = CatalogFile::open(index_dir).map_err(|e| e.to_string())?;
     let opened = start.elapsed();
     println!(
-        "lecteur : ouvert en {}, {} entrées, tampons {} ({:.1} octets par entrée), mémoire privée +{}, génération {}",
+        "lecteur : ouvert en {}, {} entrées, tampons {} ({:.1} octets par entrée, dont {:.1} de noms : {:.1} hors noms), mémoire privée +{}, génération {}",
         ms(opened),
         file.len(),
         mb(file.memory_bytes() as u64),
         file.memory_bytes() as f64 / file.len().max(1) as f64,
+        file.name_bytes() as f64 / file.len().max(1) as f64,
+        (file.memory_bytes() - file.name_bytes()) as f64 / file.len().max(1) as f64,
         mb(private().saturating_sub(before)),
         catalog::read_generation(index_dir).map_err(|e| e.to_string())?
     );

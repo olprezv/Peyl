@@ -336,33 +336,39 @@ target\release\indexfiles-bench names --index-dir target\bench\noms-d --runs 5 -
 
 | Mesure | Valeur |
 |---|---|
-| Entrées du catalogue (`D:\`, exclusions comprises) | **228 150** (parcours complet) |
+| Entrées du catalogue (`D:\`, exclusions comprises) | **228 150** (parcours complet ; 228 151 aux mesures suivantes) |
 | Parcours de `D:\` | 4,7 s à froid, 1,5 s ensuite |
 | Catalogue en mémoire (`Catalog`, pour comparer) | +65 Mo, soit environ 300 octets par entrée |
 | Taille de `noms.ixn` | **10,7 Mo**, soit 46,8 octets par entrée |
 | Temps d'écriture | **131 à 158 ms**, dont 116 à 143 ms d'encodage sous le verrou en lecture |
-| Ouverture du lecteur (processus neuf) | **8,5 ms** |
-| Mémoire du lecteur | tampons 10,2 Mo ; mémoire privée du processus **+10,4 Mo** |
-| Par entrée, hors noms | 24 octets, plus les clés des noms non ASCII (objectif : ≤ 30) |
+| Ouverture du lecteur (processus neuf) | **8,5 à 8,7 ms** |
+| Mémoire du lecteur | tampons 10,2 Mo ; mémoire privée du processus **+10,3 Mo** |
+| Par entrée, mesuré sur `D:\` | 46,8 octets, dont 22,8 de noms : **24,0 hors noms** (objectif : ≤ 30) |
 
-Recherche (médiane de 5, sans portée, 50 résultats au plus) :
+Recherche, **dans un même processus** (médiane de 7, sans portée, 50 résultats au plus ;
+deux exécutions, écart de 1 ms au plus entre elles) :
 
 | Requête | Résultats | Lecteur | Catalogue en mémoire |
 |---|---:|---:|---:|
-| `td3` | 5 | 5,6 ms | 6,3 ms |
-| `cours` | 51 | 5,8 ms | 5,5 ms |
-| `a` | 148 190 | 13,3 ms | 353 ms |
-| `pdf type:pdf` | 268 | 5,3 ms | 18,1 ms |
-| `rapport dans:documents` | 0 | 6,2 ms | 137 ms |
-| `zzzz` | 0 | 7,6 ms | 14,6 ms |
+| `td3` | 5 | 5,5 ms | 4,5 ms |
+| `cours` | 51 | 5,9 ms | 4,7 ms |
+| `a` | 148 191 | 13,6 ms | 211 ms |
+| `pdf type:pdf` | 268 | 5,3 ms | 17,0 ms |
+| `rapport dans:documents` | 0 | 5,9 ms | 106 ms |
+| `zzzz` | 0 | 7,4 ms | 6,5 ms |
 
-Les résultats sont identiques sur toutes ces requêtes. Le lecteur est même plus rapide
-quand il y a beaucoup de résultats, pour deux raisons :
+Le lecteur seul, dans un processus neuf (`--open-only`) : 5,5, 5,6, 13,8, 5,3, 6,2 et
+7,4 ms pour les mêmes requêtes.
+
+Les résultats sont identiques sur toutes ces requêtes. Quand il y a **peu de
+résultats**, le lecteur est un peu plus lent (environ 1 ms sur 5) : il refait en
+minuscules chaque nom ASCII, que le catalogue en mémoire garde tout prêt. Quand il y en
+a **beaucoup**, ou avec un filtre, il est bien plus rapide, pour deux raisons :
 
 - il trie par numéro, alors que le catalogue en mémoire compare des chemins ;
-- pour `dans:`, il ne reconstruit le chemin que pour les noms qui répondent déjà aux mots.
-
-Le catalogue en mémoire, lui, teste les filtres avant les mots.
+- pour `type:` et `dans:`, il ne regarde les filtres (et, pour `dans:`, ne reconstruit le
+  chemin) que pour les noms qui répondent déjà aux mots ; le catalogue en mémoire teste
+  les filtres avant les mots.
 
 **Pour le jalon 4 de Norl-Launc.** Garder le lecteur ouvert coûte environ 10 Mo, et le
 rouvrir 8,5 ms. Avec WebView2 à 61 Mo, garder le lecteur ouvert en permanence le mènerait
