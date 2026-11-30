@@ -112,13 +112,18 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// Un fichier ou dossier que l'index crée (et qu'on a donc le droit de
 /// copier, puis de supprimer) : `MANIFEST`, `LOCK`, segments, fichiers
-/// temporaires, cache de l'OCR.
+/// temporaires, cache de l'OCR, catalogue des noms (jalon 21).
 fn is_index_entry(name: &str, is_dir: bool) -> bool {
     if is_dir {
         return name == "ocr-cache";
     }
     let base = name.strip_suffix(".tmp").unwrap_or(name);
-    name == MANIFEST || name == MANIFEST_TMP || name == "LOCK" || segment_generation(base).is_some()
+    name == MANIFEST
+        || name == MANIFEST_TMP
+        || name == "LOCK"
+        || name == super::catalog::FILE
+        || name == super::catalog::TMP
+        || segment_generation(base).is_some()
 }
 
 /// Bilan d'un déplacement.
@@ -341,6 +346,9 @@ mod tests {
         crate::sync::sync(&index, &work, &BuildOptions::default()).unwrap();
         fs::create_dir_all(index_dir.join("ocr-cache")).unwrap();
         fs::write(index_dir.join("ocr-cache").join("x.txt"), "cache").unwrap();
+        crate::query::names::Catalog::scan(&work, &[], Default::default())
+            .save(&index_dir)
+            .unwrap();
         (data, index_dir)
     }
 
@@ -357,6 +365,8 @@ mod tests {
         assert_eq!(index_dir_in(&data), to);
         assert_eq!(DiskIndex::open(&to).unwrap().doc_count(), 2);
         assert!(to.join("ocr-cache").join("x.txt").is_file());
+        assert!(to.join(crate::store::catalog::FILE).is_file());
+        assert!(!from.join(crate::store::catalog::FILE).exists());
         assert!(!from.join("MANIFEST").exists());
         assert_eq!(fs::read_to_string(from.join("a-moi.txt")).unwrap(), "à garder");
         // Le fichier d'emplacement : UTF-16LE sans BOM.

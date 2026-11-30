@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -54,6 +54,9 @@ const CACHE_BYTES: usize = 32 << 20;
 const CACHE_DOCS: usize = 32;
 /// Délai laissé au thread de surveillance pour s'arrêter.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Jalon 21 : le catalogue des noms est réécrit sur le disque au plus une fois
+/// par ce temps (les changements vus par le watcher sont regroupés).
+const NAMES_SAVE_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -959,6 +962,9 @@ fn spawn_watch(
             // chez Windows). Ensuite, le watcher le tient à jour (`Synced`).
             let excludes = options.excludes.clone();
             *write(&names) = Some(Catalog::scan_roots(&roots, &excludes, ScanLimits::default()));
+            // Jalon 21 : écrit sur le disque tout de suite, puis regroupé.
+            let saver = NameSaver::start(names.clone(), index.dir().to_path_buf());
+            saver.changed();
             let message = first_message.or_else(|| Some("indexation en cours…".into()));
             shared.set(Phase::Indexing, message, Some(&index.snapshot()), ocr, &roots);
             let mut on_event = |event: WatchEvent| {
@@ -968,11 +974,13 @@ fn spawn_watch(
                     if *rescan {
                         let fresh = Catalog::scan_roots(&roots, &excludes, ScanLimits::default());
                         *write(&names) = Some(fresh);
-                    } else {
+                        saver.changed();
+                    } else if !paths.is_empty() {
                         let patch = Catalog::collect(&roots, &excludes, paths);
                         if let Some(catalog) = &mut *write(&names) {
                             catalog.apply(patch);
                         }
+                        saver.changed();
                     }
                 }
                 let message = describe(&event).or_else(|| lock(&shared.phase).1.clone());
@@ -996,6 +1004,9 @@ fn spawn_watch(
                 &stop,
                 &mut on_event,
             );
+            // Dernière écriture (si quelque chose a changé depuis la précédente),
+            // dans le délai d'arrêt laissé à ce thread.
+            saver.finish();
             if let Err(e) = result
                 && !stop.load(Ordering::SeqCst)
             {
@@ -1009,6 +1020,124 @@ fn spawn_watch(
             }
         })
         .ok()
+}
+
+/// Le numéro du dernier [`NameSaver`] lancé, par dossier d'index : un ancien (index rouvert avec
+/// d'autres dossiers, thread arrêté en retard) n'écrit plus par-dessus le
+/// catalogue du nouveau.
+static NAME_SAVERS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// Le numéro du [`NameSaver`] courant pour `index_dir` ; `next` en lance un nouveau.
+fn name_saver_epoch(index_dir: &Path, next: bool) -> u64 {
+    let mut savers = lock(&NAME_SAVERS);
+    let at = match savers.iter().position(|(dir, _)| dir == index_dir) {
+        Some(at) => at,
+        None => {
+            savers.push((index_dir.to_path_buf(), 0));
+            savers.len() - 1
+        }
+    };
+    savers[at].1 += u64::from(next);
+    savers[at].1
+}
+
+/// Jalon 21 : écrit le catalogue des noms sur le disque (`noms.ixn`, dans le
+/// dossier d'index), pour que Norl-Launc le lise. Un thread à priorité basse ;
+/// les changements sont regroupés (au plus une écriture par
+/// [`NAMES_SAVE_EVERY`], plus une à l'arrêt). Le catalogue est encodé sous le
+/// verrou en lecture (les recherches continuent), puis écrit hors du verrou.
+struct NameSaver {
+    shared: Arc<SaverState>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct SaverState {
+    /// (changé depuis la dernière écriture, arrêt demandé)
+    flags: Mutex<(bool, bool)>,
+    wake: Condvar,
+}
+
+impl NameSaver {
+    fn start(slot: NameSlot, index_dir: PathBuf) -> NameSaver {
+        let epoch = name_saver_epoch(&index_dir, true);
+        let shared = Arc::new(SaverState {
+            flags: Mutex::new((false, false)),
+            wake: Condvar::new(),
+        });
+        let state = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("indexfiles-noms".into())
+            .spawn(move || {
+                let _ = watch::background_thread();
+                let mut last: Option<Instant> = None;
+                loop {
+                    let mut flags = lock(&state.flags);
+                    while !flags.0 && !flags.1 {
+                        flags = state.wake.wait(flags).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if !flags.0 {
+                        break;
+                    }
+                    // Regroupement : pas plus d'une écriture par minute, sauf à l'arrêt.
+                    if let Some(due) = last.map(|t| t + NAMES_SAVE_EVERY) {
+                        while !flags.1 && Instant::now() < due {
+                            let wait = due.saturating_duration_since(Instant::now());
+                            flags = state
+                                .wake
+                                .wait_timeout(flags, wait)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                        }
+                    }
+                    flags.0 = false;
+                    drop(flags);
+                    if name_saver_epoch(&index_dir, false) != epoch {
+                        break;
+                    }
+                    save_names(&slot, &index_dir);
+                    last = Some(Instant::now());
+                }
+            })
+            .ok();
+        NameSaver { shared, thread }
+    }
+
+    /// Le catalogue a changé : à écrire.
+    fn changed(&self) {
+        lock(&self.shared.flags).0 = true;
+        self.shared.wake.notify_one();
+    }
+
+    /// Écrit ce qui reste à écrire, puis arrête le thread.
+    fn finish(mut self) {
+        lock(&self.shared.flags).1 = true;
+        self.shared.wake.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn save_names(slot: &NameSlot, index_dir: &Path) {
+    let started = Instant::now();
+    let image = match &*read(slot) {
+        Some(catalog) => catalog.image(),
+        None => return,
+    };
+    let encoded = started.elapsed();
+    match image.and_then(|image| image.save(index_dir)) {
+        Ok(saved) => crate::trace(format_args!(
+            "catalogue des noms écrit : {} entrées, {} octets, génération {}, {:?} sous le verrou, {:?} en tout",
+            saved.entries,
+            saved.bytes,
+            saved.generation,
+            encoded,
+            started.elapsed()
+        )),
+        // Rien de visible : la recherche de l'application n'en dépend pas, et
+        // la prochaine écriture réessaiera.
+        Err(e) => crate::trace(format_args!("catalogue des noms non écrit : {e}")),
+    }
 }
 
 /// Une phrase pour la barre d'état.
@@ -1149,6 +1278,33 @@ mod tests {
         wait_for("fichier supprimé retiré", || {
             engine.search(2, "zebulon").total == 0
         });
+    }
+
+    /// Jalon 21 : le catalogue des noms est écrit après le parcours, puis à
+    /// l'arrêt (les changements entre les deux sont regroupés).
+    #[test]
+    fn catalogue_des_noms_sur_le_disque() {
+        use indexfiles_core::store::catalog::{self, CatalogFile};
+        let (work, dir) = workspace("noms-disque");
+        let (engine, _) = engine(&dir);
+        engine.configure(&settings(&work));
+        wait_for("catalogue écrit", || CatalogFile::open(&dir).is_ok());
+        let file = CatalogFile::open(&dir).unwrap();
+        assert!(file.is_complete());
+        assert_eq!(file.roots(), std::slice::from_ref(&work));
+        let (hits, _) = file.search("ancien_windows", None, 5);
+        assert_eq!(hits[0].path, work.join("ancien_windows1252.txt"));
+        let first = file.generation();
+
+        // Un fichier que l'index ne lit pas : seulement dans le catalogue.
+        std::fs::write(work.join("zz-photo.jpg"), b"x").unwrap();
+        wait_for("catalogue en mémoire à jour", || {
+            !engine.search(3, "zz-photo").names.is_empty()
+        });
+        engine.shutdown();
+        assert!(catalog::read_generation(&dir).unwrap() > first);
+        let file = CatalogFile::open(&dir).unwrap();
+        assert_eq!(file.search("zz-photo", None, 5).1, 1);
     }
 
     #[test]

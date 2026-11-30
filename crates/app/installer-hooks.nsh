@@ -9,7 +9,7 @@
 ; Jalon 18 : l'index peut avoir été déplacé (sur D:, par exemple). Son
 ; emplacement est écrit dans %LOCALAPPDATA%\IndexFiles\emplacement-index.txt
 ; (UTF-16LE, sans BOM ni fin de ligne). Dans ce dossier choisi par
-; l'utilisateur, on ne retire que les fichiers que l'index crée (MANIFEST,
+; l'utilisateur, on ne retire que les fichiers que l'index crée (MANIFEST, noms.ixn,
 ; LOCK, segments, cache OCR), puis le dossier s'il est vide : jamais de
 ; suppression récursive d'un dossier qui pourrait contenir autre chose.
 
@@ -33,6 +33,8 @@
       Delete "$0\LOCK"
       Delete "$0\seg_*.ixf"
       Delete "$0\seg_*.ixf.tmp"
+      Delete "$0\noms.ixn"
+      Delete "$0\noms.ixn.tmp"
       Delete "$0\ocr-cache\*.txt"
       RmDir "$0\ocr-cache"
       RmDir "$0"

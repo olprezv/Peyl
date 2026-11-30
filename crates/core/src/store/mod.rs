@@ -8,6 +8,8 @@
 //! ├── LOCK                  verrouillé par l'écrivain (un seul à la fois)
 //! ├── seg_00000003.ixf      un segment : un index complet, immuable (voir `segment`)
 //! ├── seg_00000007.ixf      un autre segment (fichiers ajoutés ou modifiés depuis)
+//! ├── noms.ixn              le catalogue des noms, pour les autres programmes (jalon 21,
+//! │                      voir `catalog` ; réécrit par l'application, hors `MANIFEST`)
 //! └── ocr-cache/            texte reconnu par l'OCR (voir `extract::ocr`)
 //! ```
 //!
@@ -41,6 +43,7 @@
 //! n'utilise pas `mmap` : sous Windows, un fichier projeté en mémoire ne peut
 //! être ni supprimé ni remplacé.
 
+pub mod catalog;
 pub(crate) mod crc32;
 pub mod location;
 pub mod manifest;
@@ -95,6 +98,14 @@ impl fmt::Display for StoreError {
             StoreError::Io(e) => write!(f, "{e}"),
             StoreError::NotFound(dir) => write!(f, "aucun index dans « {} »", dir.display()),
             StoreError::Corrupt(why) => write!(f, "index abîmé : {why}"),
+            StoreError::UnsupportedVersion {
+                what: what @ "catalogue des noms",
+                found,
+                expected,
+            } => write!(
+                f,
+                "{what} au format {found}, attendu {expected} : IndexFiles et ce programme ne sont pas de la même version"
+            ),
             StoreError::UnsupportedVersion {
                 what,
                 found,
