@@ -10,8 +10,12 @@
 //! la liste, **en mémoire seulement**, de tous les fichiers et dossiers d'un
 //! dossier (les exclusions mises à part), avec leur taille et leur date. Il
 //! est fait d'un parcours, puis tenu à jour par les chemins que donne le
-//! watcher ([`Catalog::collect`] puis [`Catalog::apply`]). Rien n'est écrit
-//! sur le disque : le format de l'index ne change pas.
+//! watcher ([`Catalog::collect`] puis [`Catalog::apply`]).
+//!
+//! Jalon 21 : le catalogue est aussi **écrit sur le disque**, sous une forme
+//! compacte, pour qu'un autre programme (Norl-Launc) puisse chercher par nom
+//! sans parcourir les dossiers : [`crate::store::catalog`]. Le format de
+//! l'index (segments, `MANIFEST`) ne change pas.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -42,13 +46,13 @@ pub fn words(input: &str) -> Vec<String> {
 /// depuis le jalon 18). `None` : rien à chercher
 /// (pas de mot, ou un filtre mal écrit : la recherche par contenu dit
 /// pourquoi).
-struct NameQuery {
+pub(crate) struct NameQuery {
     words: Vec<String>,
-    filters: Filters,
+    pub(crate) filters: Filters,
 }
 
 impl NameQuery {
-    fn parse(input: &str) -> Option<NameQuery> {
+    pub(crate) fn parse(input: &str) -> Option<NameQuery> {
         let (rest, filters) = filter::split(input).ok()?;
         let words = words(&rest);
         (!words.is_empty()).then_some(NameQuery { words, filters })
@@ -57,7 +61,7 @@ impl NameQuery {
     /// La clé de tri d'un nom (minuscules sans accents) qui répond, ou `None`.
     /// Les noms qui **commencent** par le premier mot d'abord, puis les plus
     /// courts (les plus proches de ce qui est tapé).
-    fn rank(&self, key: &str) -> Option<(bool, usize)> {
+    pub(crate) fn rank(&self, key: &str) -> Option<(bool, usize)> {
         self.words
             .iter()
             .all(|w| key.contains(w.as_str()))
@@ -274,6 +278,25 @@ impl Catalog {
 
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// Les entrées dans l'ordre des chemins, avec leur clé de recherche
+    /// (minuscules sans accents) : ce qu'écrit [`crate::store::catalog`].
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = (&Named, &str)> {
+        self.items.iter().map(|item| (&item.named, &*item.key))
+    }
+
+    /// Un catalogue fait d'entrées données (tests : sans parcours du disque).
+    #[cfg(test)]
+    pub(crate) fn from_named(roots: &[PathBuf], named: Vec<Named>, complete: bool) -> Catalog {
+        let mut items: Vec<Item> = named.into_iter().map(Item::new).collect();
+        items.sort_by(|a, b| a.named.path.cmp(&b.named.path));
+        items.dedup_by(|a, b| a.named.path == b.named.path);
+        Catalog {
+            roots: roots.to_vec(),
+            items,
+            complete,
+        }
     }
 
     pub fn len(&self) -> usize {
