@@ -45,6 +45,10 @@ pub struct Entry {
     pub size: u64,
     /// Nanosecondes depuis 1970, 0 si inconnue.
     pub modified_ns: u64,
+    /// Création sur ce disque, en nanosecondes depuis 1970, 0 si inconnue.
+    /// Pour un fichier téléchargé, copié ou extrait, c'est le moment de son
+    /// arrivée (la date de modification, elle, peut venir d'ailleurs).
+    pub created_ns: u64,
     /// Attribut « caché » de Windows (ailleurs : le nom commence par `.`).
     pub hidden: bool,
     /// Attribut « système » de Windows (`pagefile.sys`, `$Recycle.Bin`).
@@ -112,6 +116,7 @@ pub fn list_dir(dir: &Path) -> io::Result<Listing> {
             kind,
             size: if kind == EntryKind::File { meta.len() } else { 0 },
             modified_ns: nanos(meta.modified()),
+            created_ns: nanos(meta.created()),
             hidden,
             system,
             link,
@@ -137,6 +142,7 @@ pub fn entry(path: &Path) -> io::Result<Entry> {
         kind,
         size: if kind == EntryKind::File { meta.len() } else { 0 },
         modified_ns: nanos(meta.modified()),
+        created_ns: nanos(meta.created()),
         hidden,
         system,
         link,
@@ -1027,6 +1033,7 @@ mod tests {
             kind,
             size,
             modified_ns,
+            created_ns: modified_ns,
             hidden: false,
             system: false,
             link: false,
@@ -1121,6 +1128,7 @@ mod tests {
         assert_eq!(entries[0].kind, EntryKind::Dir);
         assert_eq!((entries[1].kind, entries[1].size), (EntryKind::File, 3));
         assert!(entries[1].modified_ns > 0);
+        assert!(entries[1].created_ns > 0);
         assert_eq!(entries[1].ext(), "txt");
         assert!(!entries[1].hidden && !entries[1].link && entries[1].valid_name);
         assert_eq!(entry(&dir.join("notes.txt")).unwrap(), entries[1]);

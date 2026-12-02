@@ -65,6 +65,9 @@ pub struct EntryView {
     /// Millisecondes depuis 1970 (ce qu'attend `Date` en JavaScript), 0 si
     /// inconnue.
     pub modified: f64,
+    /// Jalon 22 : création sur ce disque (arrivée du fichier), millisecondes
+    /// depuis 1970, 0 si inconnue.
+    pub created: f64,
     pub ext: String,
     pub hidden: bool,
     pub system: bool,
@@ -84,6 +87,7 @@ fn entry_view(entry: &Entry, state: IndexState) -> EntryView {
         dir: entry.kind == EntryKind::Dir,
         size: entry.size,
         modified: (entry.modified_ns / 1_000_000) as f64,
+        created: (entry.created_ns / 1_000_000) as f64,
         ext: entry.ext(),
         hidden: entry.hidden,
         system: entry.system,

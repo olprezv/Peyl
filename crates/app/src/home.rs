@@ -41,6 +41,9 @@ pub struct HomeConfig {
     pub courses: Vec<HomeItem>,
     /// Le titre de la section des cours (« Mes cours »).
     pub courses_title: String,
+    /// Jalon 22 : la carte « Téléchargements » (vrai par défaut, aussi pour un
+    /// `home.json` écrit avant elle).
+    pub downloads: bool,
 }
 
 impl Default for HomeConfig {
@@ -49,6 +52,7 @@ impl Default for HomeConfig {
             places: Vec::new(),
             courses: Vec::new(),
             courses_title: "Mes cours".into(),
+            downloads: true,
         }
     }
 }
@@ -207,6 +211,20 @@ pub struct HomeView {
     /// L'accueil a été modifié par l'utilisateur (sinon, il est calculé).
     pub customized: bool,
     pub palette: Vec<String>,
+    /// Jalon 22 : le dossier Téléchargements de Windows (là où il a été
+    /// déplacé, s'il l'a été), `None` s'il n'existe pas.
+    pub downloads: Option<String>,
+    /// Jalon 22 : montrer la carte « Téléchargements ».
+    pub show_downloads: bool,
+}
+
+/// Le dossier Téléchargements de Windows, s'il existe.
+pub fn downloads_dir() -> Option<PathBuf> {
+    browse::places()
+        .into_iter()
+        .find(|p| p.kind == PlaceKind::Downloads)
+        .map(|p| p.path)
+        .filter(|p| p.is_dir())
 }
 
 pub fn view(config: &HomeConfig, customized: bool, drives: Vec<PlaceView>) -> HomeView {
@@ -238,6 +256,8 @@ pub fn view(config: &HomeConfig, customized: bool, drives: Vec<PlaceView>) -> Ho
         drives,
         customized,
         palette: PALETTE.iter().map(|c| c.to_string()).collect(),
+        downloads: downloads_dir().map(|p| p.display().to_string()),
+        show_downloads: config.downloads,
     }
 }
 
@@ -345,6 +365,7 @@ mod tests {
                 },
             ],
             courses_title: " ".into(),
+            downloads: false,
         }
         .cleaned();
         assert!(raw.places.is_empty(), "chemin relatif retiré");
@@ -358,6 +379,23 @@ mod tests {
         assert!(!v.courses[0].custom_color);
         assert_eq!(v.courses[1].color, "#00ff00");
         assert_eq!(v.courses[1].name, "Électronique");
+    }
+
+    #[test]
+    fn carte_telechargements_par_defaut() {
+        // Un `home.json` d'avant le jalon 22 n'a pas le champ : la carte est montrée.
+        let dir = scratch("telechargements");
+        let path = dir.join("home.json");
+        fs::write(&path, r#"{"places":[],"courses":[],"coursesTitle":"Mes cours"}"#).unwrap();
+        let config = HomeConfig::load(&path).unwrap();
+        assert!(config.downloads);
+        assert!(view(&config, true, Vec::new()).show_downloads);
+        let hidden = HomeConfig {
+            downloads: false,
+            ..config
+        };
+        hidden.save(&path).unwrap();
+        assert!(!HomeConfig::load(&path).unwrap().downloads);
     }
 
     #[test]
