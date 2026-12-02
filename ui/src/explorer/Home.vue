@@ -7,7 +7,7 @@
 // Jalon 22 : la carte « Téléchargements » (derniers arrivés, en cours,
 // nettoyage, copies), masquable comme le reste.
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { api, downloadsProgress, explorer, family, home, homeConfig, type CardView, type DownloadProgress, type HomeItemView, type HomeView, type RecentView } from "../api";
+import { api, downloadsProgress, explorer, family, home, homeConfig, type CardView, type DownloadProgress, type EntryView, type HomeItemView, type HomeView, type RecentView } from "../api";
 import * as dnd from "./dnd";
 import { lastVisit } from "./folderPrefs";
 import { date, size } from "./format";
@@ -45,12 +45,22 @@ async function readDownloads() {
   }
   const mine = ++dlSeq;
   try {
-    const [listing, items] = await Promise.all([
-      explorer.peek(dir, { showHidden: false, sort: "modified", descending: true }),
-      downloadsProgress().catch(() => [] as DownloadProgress[]),
-    ]);
+    // Le fichier de Norl est minuscule : lu à chaque tour. Le dossier n'est
+    // relu que pendant un téléchargement, quand la liste de Norl change, ou
+    // toutes les 30 s (`.crdownload` des autres navigateurs).
+    const items = await downloadsProgress().catch(() => [] as DownloadProgress[]);
     if (mine !== dlSeq) return;
     const t = Date.now();
+    const sig = items.map((i) => `${i.path}|${i.state}`).sort().join("\n");
+    const busy = !!dl.value?.partial.length || items.length > 0;
+    if (!dlListing || dlListingDir !== dir || busy || sig !== dlSig || t - dlListedAt > 30_000) {
+      dlListing = (await explorer.peek(dir, { showHidden: false, sort: "modified", descending: true })).entries;
+      if (mine !== dlSeq) return;
+      dlListingDir = dir;
+      dlListedAt = t;
+    }
+    dlSig = sig;
+    const listing = { entries: dlListing };
     dlNow.value = t;
     // Norl : sa progression ; autres navigateurs : un fichier qui a grossi
     // depuis la lecture précédente (taille totale inconnue).
@@ -72,15 +82,23 @@ async function readDownloads() {
     dl.value = downloadsSummary(listing.entries, lastVisit(dir), t, 5, live);
     wantIcons([...dl.value.partial, ...dl.value.recent.map((r) => r.entry)].map((e) => e.icon));
   } catch {
-    if (mine === dlSeq) dl.value = null;
+    if (mine === dlSeq) {
+      dl.value = null;
+      dlListing = null;
+    }
   }
-  // Relu de temps en temps : chaque seconde pendant un téléchargement.
-  const busy = !!dl.value?.partial.length || dlAwaiting.value.some((i) => i.state === "progressing");
-  if (mine === dlSeq) dlTimer = window.setTimeout(readDownloads, busy ? 1_000 : 5_000);
+  // Chaque seconde pendant un téléchargement, toutes les 5 s sinon (le dossier,
+  // lui, au plus toutes les 30 s), 10 s fenêtre cachée.
+  const busy = !!dl.value?.partial.length || dlAwaiting.value.length > 0;
+  if (mine === dlSeq) dlTimer = window.setTimeout(readDownloads, document.hidden ? 10_000 : busy ? 1_000 : 5_000);
 }
 const dlProgress = ref(new Map<string, DownloadProgress>());
 const dlAwaiting = ref<DownloadProgress[]>([]);
 let dlSizes = new Map<string, number>();
+let dlListing: EntryView[] | null = null;
+let dlListingDir = "";
+let dlListedAt = 0;
+let dlSig = "";
 const dlGrowth = new Map<string, number>();
 watch(() => [props.view?.downloads, props.view?.showDownloads] as const, readDownloads, { immediate: true });
 onUnmounted(() => {
@@ -390,13 +408,13 @@ function used(free: number | null, total: number | null): number | null {
             </span>
             <span v-else class="dl-when busy"><i class="pulse" aria-hidden="true"></i>{{ size(p.size) }}… en cours</span>
           </button>
-          <!-- Norl : fichier dangereux mis à l'écart, qui n'arrive ici qu'après « Garder ». -->
+          <!-- Norl : fichier dangereux téléchargé à l'écart (il n'arrive ici qu'après « Garder » ; Norl le retire de la liste une fois fini). -->
           <div v-for="a in dlAwaiting" :key="a.path" class="dl-item awaiting" :title="a.path">
             <span class="dl-dot"></span>
             <span class="dl-ico ext">{{ (a.filename.split(".").pop() ?? "").slice(0, 4) }}</span>
             <span class="dl-name">{{ a.filename }}</span>
             <span class="dl-when">
-              {{ a.state === "progressing" && a.total > 0 && a.received < a.total ? `${progressLabel(a, size)} · ` : "" }}attend « Garder » dans Norl
+              {{ progressLabel(a, size) }} · à l'écart, à garder dans Norl
             </span>
           </div>
           <button

@@ -125,6 +125,8 @@ est écrit de zéro.
     nouveaux, nettoyage, doublons) ; `--explorer --home`. Choisi sur maquettes
     (« Ranger dans… » écarté). **✔ terminé** (explication : `docs/jalon22.md`)
    - Tests de l'interface : `npm test` dans `ui/` (`node --test`, sans dépendance).
+   - Téléchargements de Norl en cours : `downloads-progress.json` (contrat :
+     `D:\Code\Norl\docs\downloads-progress.md`), lu par `crates/app/src/norl_progress.rs`.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**

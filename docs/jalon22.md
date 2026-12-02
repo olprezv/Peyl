@@ -197,8 +197,9 @@ le disque ne disait qu'un fichier était inachevé, ni ce qu'il en restait. Norl
   texte en bout de nom. En pause ou interrompu : gris, sans temps restant.
   Taille totale inconnue : un trait qui glisse (immobile si l'animation est
   réduite par Windows). Sur l'accueil, la même barre et le même texte ; un
-  fichier dangereux mis à l'écart (`awaiting`) est montré à part, « attend
-  « Garder » dans Norl » (il n'est pas dans Téléchargements).
+  fichier dangereux téléchargé à l’écart (`awaiting`) est montré à part, « à
+  l’écart, à garder dans Norl », tant que Norl le liste (il l’en retire une fois
+  fini).
 - **Autres navigateurs** : en plus des extensions, un fichier de Téléchargements
   qui a grossi entre deux lectures est « en cours » pendant 8 s (taille reçue
   seulement, total inconnu). Seulement dans Téléchargements, pour ne pas marquer
@@ -206,8 +207,9 @@ le disque ne disait qu'un fichier était inachevé, ni ce qu'il en restait. Norl
 - **Rythme** : l'explorateur lit le fichier chaque seconde quand quelque chose est
   en cours, toutes les 3 s sinon, toutes les 10 s fenêtre cachée ; quand un
   téléchargement disparaît de la table, le dossier est relu (taille finale).
-  L'accueil relit Téléchargements et la progression chaque seconde pendant un
-  téléchargement, toutes les 5 s sinon.
+  L’accueil lit la progression chaque seconde pendant un téléchargement, toutes
+  les 5 s sinon ; il ne relit le dossier que pendant un téléchargement, quand la
+  liste de Norl change, ou toutes les 30 s.
 - **Tests** : 4 en Rust (contrat, périmé, version, champs insensés, fichier
   absent), 1 de plus dans `ui/tests/groups.test.ts` (texte, temps restant, part
   reçue, groupe « En cours », carte).
