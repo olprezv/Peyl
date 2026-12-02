@@ -29,6 +29,7 @@ Les décisions :
 | raccourci global (réglages) | la fenêtre de recherche, comme avant |
 | démarrage de Windows (option, `--hidden`) | rien : IndexFiles tient l'index à jour, en silence |
 | `indexfiles-app --explorer <dossier>` | l'explorateur sur ce dossier |
+| `indexfiles-app --explorer --home` | l'accueil : onglet Accueil activé, ou ouvert à côté des autres (ajouté le 2026-12-02 ; déjà lancé, événement `explore-home`) |
 
 Fermer l'explorateur ne quitte pas IndexFiles : la surveillance du dossier indexé
 continue, dans la zone de notification. « Quitter » l'arrête, proprement (dernière

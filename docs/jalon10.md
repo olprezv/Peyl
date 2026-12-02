@@ -306,7 +306,7 @@ pour l'interface ce que le cœur rend.
 | `explorer_recycle(paths)` | Corbeille, après confirmation dans l'interface |
 | `open_path(path, reveal)` | ouvrir comme un double-clic, ou montrer dans l'Explorateur Windows |
 | `open_explorer(path)` | depuis la fenêtre de recherche (Ctrl+E) |
-| `explorer_target()` | le chemin à ouvrir au démarrage de la fenêtre (lu une fois) |
+| `explorer_target()` | ce qu'il faut ouvrir au démarrage de la fenêtre (lu une fois) : `{ kind: "path", path }`, ou `{ kind: "home" }` depuis le 2026-12-02 (`--explorer --home`) |
 
 **Chemins tapés** (`parse_location`) : guillemets retirés (« Copier en tant que chemin »
 de l'Explorateur les ajoute), `%USERPROFILE%` et les autres variables développés, `C:`

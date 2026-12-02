@@ -218,7 +218,7 @@ export const explorer = {
   recycle: (paths: string[]) => invoke<void>("explorer_recycle", { paths }),
   /** Jalon 17 : ouvre la Corbeille de Windows. */
   recycleBin: () => invoke<void>("explorer_recycle_bin"),
-  target: () => invoke<string | null>("explorer_target"),
+  target: () => invoke<ExploreTarget | null>("explorer_target"),
   open: (path: string, reveal: boolean, at: At | null = null) => invoke<void>("open_path", { path, reveal, at }),
   icons: (keys: string[]) => invoke<IconView[]>("explorer_icons", { keys }),
   subdirs: (path: string, showHidden: boolean) => invoke<Crumb[]>("explorer_subdirs", { path, showHidden }),
@@ -247,9 +247,16 @@ export const openSettings = () => invoke<void>("open_settings");
 /** Depuis la fenêtre de recherche : ouvrir l'explorateur sur ce chemin. */
 export const openExplorer = (path: string | null) => invoke<void>("open_explorer", { path });
 
+/** Ce que l'explorateur ouvre à sa création : un chemin, ou l'accueil
+ * (`--explorer --home`). */
+export type ExploreTarget = { kind: "path"; path: string } | { kind: "home" };
+
 /** L'explorateur doit afficher ce chemin (il était déjà ouvert). */
 export const onExplore = (f: (path: string) => void): Promise<UnlistenFn> =>
   listen<string>("explore", (e) => f(e.payload));
+
+/** L'explorateur doit afficher l'accueil (`--explorer --home`, déjà ouvert). */
+export const onExploreHome = (f: () => void): Promise<UnlistenFn> => listen("explore-home", () => f());
 
 /** Le dossier affiché a changé sur le disque. */
 export const onDirChanged = (f: (dir: string) => void): Promise<UnlistenFn> =>

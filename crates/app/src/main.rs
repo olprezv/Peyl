@@ -50,11 +50,31 @@ const HIDDEN_ARG: &str = "--hidden";
 /// `indexfiles-app.exe --explorer C:Cours`. Avec `--hidden`, la fenêtre est
 /// créée sans être montrée (essais).
 const EXPLORER_ARG: &str = "--explorer";
+/// Avec `--explorer` : l'accueil (onglet Accueil activé, ou ouvert s'il n'y en
+/// a pas). Il l'emporte sur un chemin donné en même temps.
+const HOME_ARG: &str = "--home";
 
-/// `Some(chemin éventuel)` si les arguments demandent l'explorateur.
-fn explorer_arg(args: &[String]) -> Option<Option<String>> {
+/// Ce que l'explorateur doit montrer à sa création ou quand il est rappelé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "path", rename_all = "lowercase")]
+enum ExploreTarget {
+    /// L'accueil (`--explorer --home`).
+    Home,
+    /// Un dossier, ou un fichier à sélectionner dans son dossier.
+    Path(String),
+}
+
+/// `Some(cible éventuelle)` si les arguments demandent l'explorateur.
+fn explorer_arg(args: &[String]) -> Option<Option<ExploreTarget>> {
     let i = args.iter().position(|a| a == EXPLORER_ARG)?;
-    Some(args.get(i + 1).filter(|a| !a.starts_with("--")).cloned())
+    if args.iter().any(|a| a == HOME_ARG) {
+        return Some(Some(ExploreTarget::Home));
+    }
+    Some(
+        args.get(i + 1)
+            .filter(|a| !a.starts_with("--"))
+            .map(|p| ExploreTarget::Path(p.clone())),
+    )
 }
 
 struct AppState {
@@ -71,7 +91,7 @@ struct AppState {
     /// Le dossier affiché par l'explorateur, surveillé (jalon 10).
     folders: FolderWatch,
     /// Où ouvrir l'explorateur à sa création (lu une fois par l'interface).
-    explore_target: Mutex<Option<String>>,
+    explore_target: Mutex<Option<ExploreTarget>>,
     /// Jalon 16 : texte reçu par `--search` (Norl), en attendant la fenêtre.
     pending_search: Mutex<Option<String>>,
     /// Jalon 16 : Norl, et quand il a été cherché.
@@ -822,7 +842,7 @@ fn explorer_clipboard_clear(seq: u32) -> Result<bool, String> {
 #[tauri::command(async)]
 fn open_explorer(app: AppHandle, path: Option<String>) -> Result<(), String> {
     hide(&app);
-    show_explorer(&app, path, true).map_err(|e| e.to_string())
+    show_explorer(&app, path.map(ExploreTarget::Path), true).map_err(|e| e.to_string())
 }
 
 /// Depuis l'explorateur (jalon 12) : les réglages, dans la petite fenêtre
@@ -832,9 +852,10 @@ fn open_settings(app: AppHandle) {
     show(&app, "settings");
 }
 
-/// Le chemin à ouvrir au démarrage de l'explorateur (une seule fois).
+/// Ce qu'il faut ouvrir au démarrage de l'explorateur (une seule fois) :
+/// `{ kind: "path", path }` ou `{ kind: "home" }`.
 #[tauri::command]
-fn explorer_target(state: State<'_, AppState>) -> Option<String> {
+fn explorer_target(state: State<'_, AppState>) -> Option<ExploreTarget> {
     state.explore_target.lock().unwrap().take()
 }
 
@@ -844,7 +865,7 @@ const EXPLORER: &str = "explorer";
 /// notification, deuxième instance) : sous Windows, créer une fenêtre **dans** un
 /// gestionnaire d'événement bloque l'application (documentation de
 /// `WebviewWindowBuilder::new`, « Known issues »). On la crée donc dans un thread à part.
-fn spawn_explorer(app: &AppHandle, path: Option<String>, visible: bool) {
+fn spawn_explorer(app: &AppHandle, path: Option<ExploreTarget>, visible: bool) {
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("indexfiles-explorer".into())
@@ -860,11 +881,19 @@ fn spawn_explorer(app: &AppHandle, path: Option<String>, visible: bool) {
 
 /// Montre l'explorateur, créé à la première demande. Fermé, il est détruit
 /// (pas seulement caché) : sa page ne reste pas en mémoire.
-fn show_explorer(app: &AppHandle, path: Option<String>, visible: bool) -> tauri::Result<()> {
+fn show_explorer(app: &AppHandle, path: Option<ExploreTarget>, visible: bool) -> tauri::Result<()> {
     trace(format_args!("explorateur demandé"));
     if let Some(window) = app.get_webview_window(EXPLORER) {
-        if let Some(path) = path {
-            let _ = app.emit_to(EXPLORER, "explore", path);
+        // `explore` garde sa charge d'avant (un chemin) ; l'accueil a son
+        // propre événement, sans charge.
+        match path {
+            Some(ExploreTarget::Path(path)) => {
+                let _ = app.emit_to(EXPLORER, "explore", path);
+            }
+            Some(ExploreTarget::Home) => {
+                let _ = app.emit_to(EXPLORER, "explore-home", ());
+            }
+            None => {}
         }
         if visible {
             let _ = window.unminimize();
@@ -1347,4 +1376,52 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        std::iter::once("indexfiles-app.exe")
+            .chain(list.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn explorer_arg_without_home_is_unchanged() {
+        assert_eq!(explorer_arg(&args(&[])), None);
+        assert_eq!(explorer_arg(&args(&["--hidden"])), None);
+        assert_eq!(explorer_arg(&args(&["--explorer"])), Some(None));
+        assert_eq!(
+            explorer_arg(&args(&["--explorer", r"C:\Cours"])),
+            Some(Some(ExploreTarget::Path(r"C:\Cours".into())))
+        );
+        assert_eq!(explorer_arg(&args(&["--explorer", "--hidden"])), Some(None));
+    }
+
+    #[test]
+    fn explorer_arg_home() {
+        let home = Some(Some(ExploreTarget::Home));
+        assert_eq!(explorer_arg(&args(&["--explorer", "--home"])), home);
+        assert_eq!(explorer_arg(&args(&["--home", "--explorer"])), home);
+        assert_eq!(explorer_arg(&args(&["--hidden", "--explorer", "--home"])), home);
+        // L'accueil l'emporte sur un chemin donné en même temps.
+        assert_eq!(explorer_arg(&args(&["--explorer", r"C:\Cours", "--home"])), home);
+        // Sans `--explorer`, `--home` seul ne demande rien.
+        assert_eq!(explorer_arg(&args(&["--home"])), None);
+    }
+
+    #[test]
+    fn explore_target_json() {
+        assert_eq!(
+            serde_json::to_value(ExploreTarget::Home).unwrap(),
+            serde_json::json!({ "kind": "home" })
+        );
+        assert_eq!(
+            serde_json::to_value(ExploreTarget::Path(r"C:\x".into())).unwrap(),
+            serde_json::json!({ "kind": "path", "path": r"C:\x" })
+        );
+    }
 }

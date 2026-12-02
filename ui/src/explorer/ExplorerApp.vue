@@ -17,6 +17,7 @@ import {
   homeConfig,
   onDirChanged,
   onExplore,
+  onExploreHome,
   onStatus,
   onTransfer,
   openSettings,
@@ -340,6 +341,14 @@ function focusTab(dir: string) {
   const i = tabs.value.findIndex((t) => t.dir !== null && t.dir.toLowerCase() === dir.toLowerCase());
   if (i >= 0) void switchTab(i);
   else newTab(dir);
+}
+
+/** Va à l'onglet Accueil (`--explorer --home`), sinon en ouvre un. Déjà actif,
+ * il revient à l'accueil lui-même (Corbeille et recherche fermées). */
+function focusHome() {
+  const i = tabs.value.findIndex((t) => t.dir === null);
+  if (i >= 0) void switchTab(i);
+  else newTab(null);
 }
 
 function closeTab(index: number) {
@@ -966,6 +975,7 @@ onMounted(async () => {
   // Déjà ouvert, et appelé depuis la fenêtre de recherche (Ctrl+E) : un
   // nouvel onglet, pour ne pas perdre le dossier en cours.
   unlisten.push(await onExplore((path) => focusTab(path)));
+  unlisten.push(await onExploreHome(focusHome));
   unlisten.push(await onTransfer(onTransferEvent));
   unlisten.push(
     await onDirChanged((dir) => {
@@ -994,10 +1004,14 @@ onMounted(async () => {
   tabs.value = (saved?.dirs.length ? saved.dirs : [null]).map(makeTab);
   active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
   if (target) {
-    const i = tabs.value.findIndex((t) => t.dir !== null && t.dir.toLowerCase() === target.toLowerCase());
+    // `--explorer --home` : l'onglet Accueil existant, sinon un nouveau.
+    const i =
+      target.kind === "home"
+        ? tabs.value.findIndex((t) => t.dir === null)
+        : tabs.value.findIndex((t) => t.dir !== null && t.dir.toLowerCase() === target.path.toLowerCase());
     if (i >= 0) active.value = i;
     else {
-      tabs.value.push(makeTab(target));
+      tabs.value.push(makeTab(target.kind === "home" ? null : target.path));
       active.value = tabs.value.length - 1;
     }
   }
