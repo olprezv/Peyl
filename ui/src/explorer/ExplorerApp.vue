@@ -297,7 +297,9 @@ async function load(path: string, how: LoadOptions = {}) {
     }
     now.value = Date.now();
     listing.value = next;
-    if (groupMode.value) recordVisit(next.dir);
+    // Téléchargements, quelle que soit sa vue : les « nouveaux » de la carte de
+    // l'accueil comptent depuis cette visite.
+    if (groupMode.value || isDownloads(next.dir)) recordVisit(next.dir);
     renaming.value = null;
     // Une relecture du même dossier (changement sur le disque) ne ferme pas
     // la barre d'adresse en pleine saisie.

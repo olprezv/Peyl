@@ -106,7 +106,8 @@ faut maintenant que Téléchargements reste « Par date » sans imposer ça aux 
   sans barre finale.
 
 `localStorage["indexfiles.explorer.visits"]` : la dernière visite de chaque dossier
-rangé par date. En entrant, la valeur lue devient la « visite précédente » de
+rangé par date, et toujours de Téléchargements, quelle que soit sa vue (les
+« nouveaux » de la carte de l'accueil en dépendent). En entrant, la valeur lue devient la « visite précédente » de
 l'affichage ; puis l'heure est enregistrée, et à nouveau à chaque relecture du
 dossier. Le trait reste donc stable pendant qu'on regarde le dossier, et les fichiers
 arrivés pendant ce temps reçoivent leur point.
