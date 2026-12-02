@@ -119,6 +119,12 @@ est écrit de zéro.
     **✔ terminé** (explication et mesures : `docs/jalon21.md`)
    - Le reste du jalon 21 « recherche » (noms sur tous les lecteurs, OCR proposé, classement)
      attend toujours l'auteur (`docs/A_FAIRE.md`).
+22. Téléchargements rangés par date d'arrivée (création sur le disque) : vues « Par date »
+    (groupes repliables) et « Journal » (frise), retenues par dossier, copies « (n) »
+    repliées, trait « dernière visite » ; carte Téléchargements sur l'accueil (en cours,
+    nouveaux, nettoyage, doublons) ; `--explorer --home`. Choisi sur maquettes
+    (« Ranger dans… » écarté). **✔ terminé** (explication : `docs/jalon22.md`)
+   - Tests de l'interface : `npm test` dans `ui/` (`node --test`, sans dépendance).
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
