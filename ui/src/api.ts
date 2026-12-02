@@ -138,6 +138,8 @@ export interface EntryView {
   size: number;
   /** Millisecondes depuis 1970, 0 si inconnue. */
   modified: number;
+  /** Jalon 22 : création sur ce disque (arrivée du fichier), 0 si inconnue. */
+  created: number;
   ext: string;
   hidden: boolean;
   system: boolean;
@@ -206,6 +208,8 @@ export interface Preview {
 
 export const explorer = {
   list: (path: string, options: ListOptions) => invoke<Listing>("explorer_list", { path, options }),
+  /** Jalon 22 : lire un dossier sans le surveiller (carte Téléchargements). */
+  peek: (path: string, options: ListOptions) => invoke<Listing>("explorer_peek", { path, options }),
   places: () => invoke<Places>("explorer_places"),
   search: (seq: number, query: string, dir: string) =>
     invoke<ExplorerSearch>("explorer_search", { seq, query, dir }),
@@ -348,6 +352,10 @@ export interface HomeView {
   drives: PlaceView[];
   customized: boolean;
   palette: string[];
+  /** Jalon 22 : le dossier Téléchargements de Windows, s'il existe. */
+  downloads: string | null;
+  /** Jalon 22 : montrer la carte « Téléchargements ». */
+  showDownloads: boolean;
 }
 
 export interface HomeItem {
@@ -360,6 +368,7 @@ export interface HomeConfig {
   places: HomeItem[];
   courses: HomeItem[];
   coursesTitle: string;
+  downloads: boolean;
 }
 
 export interface RecentView {
@@ -398,7 +407,12 @@ export const home = {
 /** La configuration à enregistrer, depuis ce que l'accueil affiche. */
 export function homeConfig(view: HomeView): HomeConfig {
   const item = (i: HomeItemView): HomeItem => ({ path: i.path, label: i.label, color: i.customColor ? i.color : null });
-  return { places: view.places.map(item), courses: view.courses.map(item), coursesTitle: view.coursesTitle };
+  return {
+    places: view.places.map(item),
+    courses: view.courses.map(item),
+    coursesTitle: view.coursesTitle,
+    downloads: view.showDownloads,
+  };
 }
 
 // --- Jalon 16 : l'aperçu Office maison

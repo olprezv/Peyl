@@ -356,6 +356,18 @@ fn explorer_list(
     listing
 }
 
+/// Jalon 22 : le contenu d'un dossier, **sans** le surveiller ni changer le
+/// dossier surveillé (la carte Téléchargements de l'accueil).
+#[tauri::command(async)]
+fn explorer_peek(
+    state: State<'_, AppState>,
+    path: String,
+    options: ListOptions,
+) -> Result<ListingView, String> {
+    let path = explorer::parse_location(&path)?;
+    explorer::list(&state.engine, &path, &options)
+}
+
 #[tauri::command(async)]
 fn explorer_places(state: State<'_, AppState>) -> PlacesView {
     explorer::places(&state.engine)
@@ -1324,6 +1336,7 @@ fn main() {
             open_file,
             hide_window,
             explorer_list,
+            explorer_peek,
             explorer_places,
             explorer_search,
             explorer_snippets,

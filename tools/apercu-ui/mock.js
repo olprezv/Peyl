@@ -9,7 +9,12 @@
   const T = ROOT() + "\\S5 Thermodynamique";
   // Jalon 14 : `start=home` (l'accueil), `deep=1` (10 niveaux), `view=list|small`.
   const DEEP = T + "\\TD\\TD4 cycles\\Données brutes\\Essais\\Série B\\Banc 2\\Capteurs\\Brut";
-  const startDir = q.get("deep") ? DEEP : q.get("root") ? ROOT() : T;
+  // Jalon 22 : `dl=1` ouvre Téléchargements (rangé par date) ; `dlview=journal|list…`
+  // y impose une vue ; la dernière visite date d'hier, 18 h.
+  const DL = "C:\\Users\\camille\\Downloads";
+  const startDir = q.get("dl") ? DL : q.get("deep") ? DEEP : q.get("root") ? ROOT() : T;
+  if (q.get("dlview")) localStorage.setItem("indexfiles.explorer.folders", JSON.stringify({ [DL.toLowerCase()]: { view: q.get("dlview"), collapsed: q.get("dlclosed") ? q.get("dlclosed").split(",") : [] } }));
+  { const y = new Date(); y.setDate(y.getDate() - 1); y.setHours(18, 20, 0, 0); localStorage.setItem("indexfiles.explorer.visits", JSON.stringify({ [DL.toLowerCase()]: y.getTime() })); }
   if (q.get("start") !== "home") {
     localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [null, T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [startDir], active: 0 }));
   }
@@ -45,7 +50,7 @@
     return {
       name, path: (o.base || ROOT() + "\\S5 Thermodynamique") + "\\" + name, dir,
       size: dir ? 0 : (o.size ?? 1000 * (37 + (n++ * 7919) % 9000)),
-      modified: now - (o.ago ?? (n * 1.7)) * day, ext,
+      modified: now - (o.ago ?? (n * 1.7)) * day, created: now - (o.ago ?? (n * 1.7)) * day, ext,
       hidden: !!o.hidden, system: false, link: !!o.link, valid: true,
       index: { state: o.state || (dir ? "inside" : ["pdf", "docx", "pptx", "md", "txt", "py"].includes(ext) ? "indexed" : "unsupported"), reason: o.reason || null },
       icon: dir ? "dir" : "." + ext,
@@ -67,6 +72,19 @@
     E("archives-2024.zip", { size: 48_000_000, ago: 200 }),
     E("desktop.ini", { size: 282, ago: 300, hidden: true }),
   ];
+  // Jalon 22 : un dossier Téléchargements (âges en jours).
+  const dl = (name, ago, size, o = {}) => E(name, { base: DL, ago, size, ...o });
+  const downloads = () => [
+    dl("dataset_projet.zip.crdownload", 0.01, 412_000_000),
+    dl("TD4_corrige.pdf", 0.09, 312_000), dl("photo_tableau.png", 0.13, 2_100_000),
+    dl("Calendrier universitaire 2026-2027.pdf", 0.95, 86_000), dl("slides_cours7.pptx", 1.1, 4_000_000),
+    dl("Presentation_groupe (3).pptx", 2.1, 2_513_000), dl("Presentation_groupe (2).pptx", 3.2, 2_490_000), dl("Presentation_groupe.pptx", 5.3, 2_300_000),
+    dl("notes.txt", 4.1, 5_000), dl("installeur-outil-1.0.0.exe", 4.9, 121_000_000), dl("Rapport_stage_v2.docx", 5.2, 174_000),
+    dl("TP5_enonce.pdf", 6.2, 102_000), dl("TP5.py", 6.3, 66_000), dl("sujet_projet.pdf", 7.1, 2_663_000), dl("grille_evaluation.docx", 8.0, 26_000),
+    dl("Lab_reseau_v9.zip", 13.2, 353_000), dl("ML_devoir4.py", 13.4, 74_000), dl("archive_sauvegarde.zip", 15.0, 106_000),
+    dl("Jeu_Installer.exe", 9.4, 33_115_000), dl("Mesures (1).xlsx", 40, 23_000), dl("Mesures.xlsx", 41, 22_000), dl("vieux_cours.pdf", 400, 1_200_000),
+    dl("TP5_fichiers", 6.2, 0, { dir: true }), dl("photos_sortie", 16, 0, { dir: true }), dl("projet-web-main", 61, 0, { dir: true }),
+  ];
   const crumbs = (dir) => {
     const parts = dir.split("\\");
     const out = [];
@@ -79,6 +97,7 @@
     const dir = path.replace(/\\$/, "") || ROOT();
     if (scene === "many") return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries: Array.from({ length: 1000 }, (_, i) => E(`Photo banc ${String(i + 1).padStart(4, "0")}.jpg`, { size: 2_000_000 + i * 997, ago: i / 9 })), hidden: 0, unreadable: 0, truncated: 0, searchable: true, select: null };
     if (scene === "long") return { dir, parent: null, crumbs: crumbs(dir), entries: Array.from({ length: 300 }, (_, i) => E(`Mesure ${String(i + 1).padStart(3, "0")} - essai de traction.txt`, { size: 1000 + i * 37, ago: i / 3 })), hidden: 0, unreadable: 0, truncated: 0, searchable: true, select: null };
+    if (dir === DL) return { dir, parent: "C:\\Users\\camille", crumbs: crumbs(dir), entries: downloads(), hidden: 0, unreadable: 0, truncated: 0, searchable: false, select: null };
     const entries = empty ? [] : dir.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"].map((x, i) => E(x, { dir: true, base: dir, ago: i * 3 + 1 })) : thermo.filter((e) => !e.hidden);
     return { dir, parent: dir.slice(0, dir.lastIndexOf("\\")) || null, crumbs: crumbs(dir), entries, hidden: empty ? 0 : 1, unreadable: 0, truncated: 0, searchable: phase !== "noFolder", select: null };
   }
@@ -112,7 +131,7 @@
       coursesTitle: "Mes cours",
     };
     const item = (it, i, colored) => ({ path: it.path, name: it.label || it.path.split("\\").pop(), label: it.label, color: it.color || (colored ? PALETTE[i % 8] : ""), customColor: !!it.color, exists: true });
-    return { places: cfg.places.map((p, i) => item(p, i, false)), courses: cfg.courses.map((c, i) => item(c, i, true)), coursesTitle: cfg.coursesTitle, drives: commands.explorer_places().drives, customized: !!savedHome, palette: PALETTE };
+    return { places: cfg.places.map((p, i) => item(p, i, false)), courses: cfg.courses.map((c, i) => item(c, i, true)), coursesTitle: cfg.coursesTitle, drives: commands.explorer_places().drives, customized: !!savedHome, palette: PALETTE, downloads: DL, showDownloads: cfg.downloads ?? true };
   }
 
   const commands = {
@@ -135,6 +154,7 @@
       ],
     }),
     explorer_list: (a) => listing(a.path),
+    explorer_peek: (a) => listing(a.path),
     explorer_subdirs: (a) => {
       const p = a.path.replace(/\\$/, "");
       const names = p === "C:" ? ["Program Files", "Users", "Windows"] : p.endsWith("Users") ? ["camille", "Public"] : p.endsWith("camille") ? ["Desktop", "Documents", "Downloads", "Pictures"] : p.endsWith("Documents") ? ["Cours", "Administratif"] : p.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"] : p.endsWith("Thermodynamique") ? ["CM", "TD", "TP", "Annales"] : [];

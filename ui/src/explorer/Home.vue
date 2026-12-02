@@ -4,10 +4,15 @@
 // Tout est éditable (« Modifier l'accueil ») : ajouter, retirer, déplacer,
 // renommer l'étiquette, choisir la couleur. Retirer un dossier de l'accueil
 // ne touche jamais au disque ; renommer l'étiquette ne renomme pas le dossier.
-import { computed, reactive, ref, watch } from "vue";
-import { api, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
+// Jalon 22 : la carte « Téléchargements » (derniers arrivés, en cours,
+// nettoyage, copies), masquable comme le reste.
+import { computed, onUnmounted, reactive, ref, watch } from "vue";
+import { api, explorer, family, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
 import * as dnd from "./dnd";
+import { lastVisit } from "./folderPrefs";
 import { date, size } from "./format";
+import { arrival, arrivalLabel, downloadsSummary, OLD_INSTALLER_DAYS, type DownloadsSummary } from "./groups";
+import { icons, want as wantIcons } from "./icons";
 import { thumbOf, want as wantThumbs } from "./thumbs";
 
 const props = defineProps<{ view: HomeView | null; thumbnails: boolean }>();
@@ -20,7 +25,56 @@ const emit = defineEmits<{
   say: [text: string, error: boolean];
   /** Jalon 18 : montrer la Corbeille dans IndexFiles (celle de Windows s'ouvre de là). */
   bin: [];
+  /** Jalon 22 : ouvrir `dir` avec ces éléments sélectionnés ; `recycle` : puis
+   * proposer de les mettre à la Corbeille (toujours après confirmation). */
+  select: [dir: string, paths: string[], recycle: boolean];
 }>();
+
+// --- Jalon 22 : la carte Téléchargements
+const dl = ref<DownloadsSummary | null>(null);
+const dlNow = ref(Date.now());
+let dlTimer = 0;
+let dlSeq = 0;
+
+async function readDownloads() {
+  window.clearTimeout(dlTimer);
+  const dir = props.view?.downloads;
+  if (!dir || !props.view?.showDownloads) {
+    dl.value = null;
+    return;
+  }
+  const mine = ++dlSeq;
+  try {
+    const listing = await explorer.peek(dir, { showHidden: false, sort: "modified", descending: true });
+    if (mine !== dlSeq) return;
+    dlNow.value = Date.now();
+    dl.value = downloadsSummary(listing.entries, lastVisit(dir), dlNow.value);
+    wantIcons([...dl.value.partial, ...dl.value.recent.map((r) => r.entry)].map((e) => e.icon));
+  } catch {
+    if (mine === dlSeq) dl.value = null;
+  }
+  // Relu de temps en temps : plus souvent pendant un téléchargement.
+  if (mine === dlSeq) dlTimer = window.setTimeout(readDownloads, dl.value?.partial.length ? 3_000 : 30_000);
+}
+watch(() => [props.view?.downloads, props.view?.showDownloads] as const, readDownloads, { immediate: true });
+onUnmounted(() => {
+  window.clearTimeout(dlTimer);
+  ++dlSeq;
+});
+
+const total = (list: { size: number }[]) => size(list.reduce((n, e) => n + e.size, 0));
+
+function toggleDownloads() {
+  const next = copy();
+  if (!next) return;
+  next.showDownloads = !next.showDownloads;
+  void save(next);
+}
+
+function pick(paths: string[], recycle: boolean) {
+  const dir = props.view?.downloads;
+  if (dir && paths.length) emit("select", dir, paths, recycle);
+}
 
 const THUMB = 96;
 const ICON = 64;
@@ -279,6 +333,71 @@ function used(free: number | null, total: number | null): number | null {
       </div>
     </section>
 
+    <!-- Jalon 22 : la carte Téléchargements. -->
+    <section v-if="view.downloads && (view.showDownloads || editing)" class="dl" :class="{ off: !view.showDownloads }" aria-labelledby="dl-title">
+      <div class="dl-head">
+        <h2 id="dl-title">Téléchargements</h2>
+        <span v-if="view.showDownloads && dl?.fresh" class="dl-new">
+          <i class="dot" aria-hidden="true"></i>
+          {{ dl.fresh }} nouveau{{ dl.fresh > 1 ? "x" : "" }} depuis ta dernière visite
+        </span>
+        <span class="spacer"></span>
+        <button v-if="editing" class="link" @click="toggleDownloads">
+          {{ view.showDownloads ? "Masquer cette carte" : "Montrer cette carte" }}
+        </button>
+        <button v-else class="link" @click="emit('go', view.downloads)">Ouvrir le dossier →</button>
+      </div>
+      <div v-if="view.showDownloads && dl" class="dl-body">
+        <div class="dl-list">
+          <button v-for="p in dl.partial" :key="p.path" class="dl-item" :title="p.path" @click="emit('reveal', p.path)">
+            <span class="dl-dot"></span>
+            <img v-if="icons.get(p.icon)?.image" class="dl-ico" :src="icons.get(p.icon)!.image!" alt="" />
+            <span v-else class="dl-ico ext" :data-family="family(p.ext)">{{ p.ext.slice(0, 4) }}</span>
+            <span class="dl-name">{{ p.name }}</span>
+            <span class="dl-when busy"><i class="pulse" aria-hidden="true"></i>{{ size(p.size) }}… en cours</span>
+          </button>
+          <button
+            v-for="r in dl.recent"
+            :key="r.entry.path"
+            class="dl-item"
+            :title="r.entry.path"
+            @click="emit('reveal', r.entry.path)"
+          >
+            <span class="dl-dot" :class="{ on: r.fresh }" :title="r.fresh ? 'Arrivé depuis ta dernière visite' : undefined"></span>
+            <img v-if="icons.get(r.entry.icon)?.image" class="dl-ico" :src="icons.get(r.entry.icon)!.image!" alt="" />
+            <span v-else class="dl-ico ext" :data-family="family(r.entry.ext)">{{ r.entry.ext.slice(0, 4) }}</span>
+            <span class="dl-name">{{ r.entry.name }}</span>
+            <span v-if="r.versions" class="dl-versions">+ {{ r.versions }} version{{ r.versions > 1 ? "s" : "" }}</span>
+            <span class="dl-when">{{ arrivalLabel(arrival(r.entry), dlNow) }}</span>
+          </button>
+          <p v-if="!dl.partial.length && !dl.recent.length" class="empty">Rien de téléchargé pour l'instant.</p>
+        </div>
+        <div v-if="dl.installers.length || dl.copies.length" class="dl-side">
+          <div v-if="dl.installers.length" class="dl-tip">
+            <b>Nettoyage</b>
+            <span>
+              {{ dl.installers.length }} installeur{{ dl.installers.length > 1 ? "s" : "" }} de plus de {{ OLD_INSTALLER_DAYS }} jours
+              ({{ total(dl.installers) }})
+            </span>
+            <span class="dl-actions">
+              <button class="secondary" @click="pick(dl.installers.map((e) => e.path), false)">Voir</button>
+              <button class="secondary" @click="pick(dl.installers.map((e) => e.path), true)">Mettre à la Corbeille…</button>
+            </span>
+          </div>
+          <div v-if="dl.copies.length" class="dl-tip">
+            <b>Doublons</b>
+            <span>
+              {{ dl.copies.length }} copie{{ dl.copies.length > 1 ? "s" : "" }} « (1) », « (2) »… d'un nom téléchargé plus récemment
+              ({{ total(dl.copies) }})
+            </span>
+            <span class="dl-actions">
+              <button class="secondary" @click="pick(dl.copies.map((e) => e.path), false)">Voir</button>
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <div class="lower">
       <section class="courses" aria-labelledby="courses-title">
         <div class="courses-head">
@@ -431,6 +550,220 @@ h2 {
 
 .confirm {
   color: var(--text-2);
+}
+
+/* --- Jalon 22 : Téléchargements */
+.dl {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 14px;
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+
+.dl.off {
+  opacity: 0.55;
+}
+
+.dl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.dl-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-small);
+  color: var(--text-2);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--new);
+}
+
+.dl-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(220px, 1fr);
+  gap: 16px;
+}
+
+.dl-body:has(.dl-list:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dl-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.dl-item:hover {
+  background: var(--hover);
+}
+
+.dl-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.dl-dot.on {
+  background: var(--new);
+}
+
+.dl-ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.dl-ico.ext {
+  width: 26px;
+  height: 16px;
+  font: 600 9px / 15px var(--din);
+  text-align: center;
+  text-transform: uppercase;
+  border-radius: 3px;
+  color: var(--text-2);
+  border: 1px solid currentColor;
+}
+
+.dl-ico.ext[data-family="pdf"] {
+  color: var(--f-pdf);
+}
+
+.dl-ico.ext[data-family="office"] {
+  color: var(--f-office);
+}
+
+.dl-ico.ext[data-family="code"] {
+  color: var(--f-code);
+}
+
+.dl-ico.ext[data-family="image"] {
+  color: var(--f-image);
+}
+
+.dl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-versions {
+  flex: none;
+  font: var(--t-xs) / 16px var(--din);
+  color: var(--text-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: 9px;
+  padding: 0 7px;
+}
+
+.dl-when {
+  flex: none;
+  margin-left: auto;
+  padding-left: 10px;
+  font: var(--t-small) / 1 var(--din);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-when.busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+
+.pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse {
+    animation: none;
+  }
+}
+
+.dl-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 16px;
+  border-left: 1px solid var(--rule);
+}
+
+.dl-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-field);
+  background: var(--deep);
+  border: 1px solid var(--rule);
+  font-size: var(--t-small);
+  color: var(--text-2);
+}
+
+.dl-tip b {
+  font: 600 var(--t-body) / 1.2 var(--din);
+  color: var(--text);
+}
+
+.dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dl-actions button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--t-small);
+}
+
+@media (max-width: 860px) {
+  .dl-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dl-side {
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 
 /* --- Ce PC */

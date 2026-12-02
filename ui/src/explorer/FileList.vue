@@ -3,14 +3,24 @@
 // marge) existent dans la page, ce qui garde un dossier de 20 000 fichiers
 // (WinSxS) aussi fluide qu'un dossier de 20. Jalon 11 : icônes de Windows,
 // glisser-déposer, clic du milieu (nouvel onglet).
+// Jalon 22 : rangée par date d'arrivée (`layout`), la liste montre aussi des
+// en-têtes de groupes, une frise, des copies repliées et le trait « dernière
+// visite ». Chaque ligne garde la même hauteur : la liste reste virtuelle.
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { family, type EntryView, type SortBy } from "../api";
 import * as dnd from "./dnd";
-import { date, indexLabel, kind, size } from "./format";
+import { date, fullDate, indexLabel, kind, size } from "./format";
+import { arrival, arrivalLabel, type GroupMode, type Layout, type Row } from "./groups";
 import { icons, want } from "./icons";
 
 const props = defineProps<{
+  /** Les éléments montrés, dans l'ordre de l'écran (ceux de `layout` s'il y en a une). */
   entries: EntryView[];
+  /** Jalon 22 : rangée par date ; `null` : liste simple, triée par colonne. */
+  layout?: Layout | null;
+  groupMode?: GroupMode | null;
+  /** L'heure de la mise en page (dates relatives : « il y a 2 h »). */
+  now?: number;
   selected: Set<string>;
   cursor: number;
   renaming: string | null;
@@ -37,7 +47,58 @@ const emit = defineEmits<{
   /** Dépôt dans le dossier `dest`. */
   drop: [dest: string, e: DragEvent];
   openTab: [index: number];
+  /** Jalon 22 : replier ou déplier un groupe (mise en page par date). */
+  collapse: [key: string];
+  /** Jalon 22 : déplier ou replier des copies, ou un repère de la frise. */
+  expand: [key: string];
 }>();
+
+// Les lignes affichées. Sans mise en page : une ligne par élément.
+const plainRow = (index: number): Row => ({ kind: "entry", index, fresh: false, versions: 0, versionKey: "", version: false, seg: null, stamp: "" });
+const rows = computed<Row[]>(() => props.layout?.rows ?? props.entries.map((_, i) => plainRow(i)));
+/** La ligne de chaque élément (pour le garder visible au clavier). */
+const rowOf = computed(() => {
+  const out = new Int32Array(props.entries.length);
+  rows.value.forEach((r, i) => {
+    if (r.kind === "entry") out[r.index] = i;
+  });
+  return out;
+});
+const journal = computed(() => !!props.layout && props.groupMode === "journal");
+const grouped = computed(() => !!props.layout);
+
+function rowKey(r: Row, i: number): string {
+  switch (r.kind) {
+    case "entry":
+      return props.entries[r.index]?.path ?? `e${i}`;
+    case "head":
+      return `h:${r.key}`;
+    case "more":
+      return `m:${r.key}`;
+    default:
+      return `${r.kind}:${i}`;
+  }
+}
+
+/** Les copies de la ligne `at` sont dépliées (elles la suivent). */
+function versionsOpen(at: number): boolean {
+  const next = rows.value[at + 1];
+  return next?.kind === "entry" && next.version;
+}
+
+function countLabel(count: number, bytes: number): string {
+  return bytes > 0 ? `${count} · ${size(bytes)}` : String(count);
+}
+
+/** La date de la colonne : l'arrivée, rangée par date ; sinon la modification. */
+function when(entry: EntryView): string {
+  return grouped.value ? arrivalLabel(arrival(entry), props.now ?? Date.now()) : date(entry.modified);
+}
+
+function whenTitle(entry: EntryView): string {
+  if (!grouped.value) return entry.path;
+  return `${entry.path}\nArrivé : ${fullDate(arrival(entry))}\nModifié : ${fullDate(entry.modified)}`;
+}
 
 // Hauteur d'une ligne : doit rester égale à `.row { height }` plus bas.
 const ROW = 28;
@@ -59,14 +120,18 @@ onUnmounted(() => observer?.disconnect());
 
 const first = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW) - MARGIN));
 const last = computed(() =>
-  Math.min(props.entries.length, Math.ceil((scrollTop.value + height.value) / ROW) + MARGIN),
+  Math.min(rows.value.length, Math.ceil((scrollTop.value + height.value) / ROW) + MARGIN),
 );
 const visible = computed(() =>
-  props.entries.slice(first.value, last.value).map((entry, i) => ({ entry, index: first.value + i })),
+  rows.value.slice(first.value, last.value).map((row, i) => {
+    const at = first.value + i;
+    const entry = row.kind === "entry" ? props.entries[row.index] : undefined;
+    return { row, at, key: rowKey(row, at), entry, index: row.kind === "entry" ? row.index : -1 };
+  }),
 );
 
 // Les icônes des lignes visibles seulement : une par extension, groupées.
-watch(visible, (rows) => want(rows.map((r) => r.entry.icon)), { immediate: true });
+watch(visible, (list) => want(list.flatMap((v) => (v.entry ? [v.entry.icon] : []))), { immediate: true });
 
 /** Garde la ligne du curseur visible (clavier). */
 function reveal(index: number) {
@@ -74,7 +139,7 @@ function reveal(index: number) {
   if (!el || index < 0) return;
   // Les lignes commencent sous la marge du haut de `.body` (PAD), et la
   // dernière garde la marge du bas : la ligne du curseur est toujours entière.
-  const top = PAD + index * ROW;
+  const top = PAD + (rowOf.value[index] ?? index) * ROW;
   if (top - PAD < el.scrollTop) el.scrollTop = top - PAD;
   else if (top + ROW + PAD > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW + PAD - el.clientHeight;
 }
@@ -190,29 +255,30 @@ function typeOf(entry: EntryView): string {
   return icons.get(entry.icon)?.typeName ?? kind(entry);
 }
 
-const columns: Array<{ key: SortBy; label: string; cls: string }> = [
+const columns = computed<Array<{ key: SortBy; label: string; cls: string }>>(() => [
   { key: "name", label: "Nom", cls: "c-name" },
-  { key: "modified", label: "Modifié", cls: "c-date" },
+  { key: "modified", label: grouped.value ? "Arrivé" : "Modifié", cls: "c-date" },
   { key: "kind", label: "Type", cls: "c-kind" },
   { key: "size", label: "Taille", cls: "c-size" },
-];
+]);
 
 defineExpose({ reveal, toTop });
 </script>
 
 <template>
-  <div class="list" role="grid" :aria-rowcount="entries.length">
-    <div class="head" role="row">
+  <div class="list" :class="{ grouped, journal }" role="grid" :aria-rowcount="entries.length">
+    <div v-if="!journal" class="head" role="row">
       <button
         v-for="c in columns"
         :key="c.key"
-        :class="[c.cls, { on: sort === c.key }]"
+        :class="[c.cls, { on: !grouped && sort === c.key }]"
         role="columnheader"
-        :aria-sort="sort === c.key ? (descending ? 'descending' : 'ascending') : 'none'"
+        :disabled="grouped"
+        :aria-sort="!grouped && sort === c.key ? (descending ? 'descending' : 'ascending') : 'none'"
         @click="emit('sort', c.key)"
       >
         <span>{{ c.label }}</span>
-        <svg v-if="sort === c.key" class="arrow" :class="{ down: descending }" viewBox="0 0 10 10" aria-hidden="true">
+        <svg v-if="!grouped && sort === c.key" class="arrow" :class="{ down: descending }" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M2 6.5 5 3.5l3 3" />
         </svg>
       </button>
@@ -227,10 +293,34 @@ defineExpose({ reveal, toTop });
       @dragleave.self="dropTarget = null"
       @drop="onDrop($event, null)"
     >
-      <div class="sheet" :style="{ height: `${entries.length * ROW}px` }">
+      <div class="sheet" :style="{ height: `${rows.length * ROW}px` }">
+        <template v-for="{ row, at, key, entry, index } in visible" :key="key">
+        <!-- En-tête de groupe : un clic le replie ou le déplie. -->
+        <button
+          v-if="row.kind === 'head'"
+          class="group"
+          :class="{ closed: row.collapsed }"
+          :style="{ transform: `translateY(${at * ROW}px)` }"
+          :aria-expanded="!row.collapsed"
+          @click="emit('collapse', row.key)"
+        >
+          <svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5 5 6.5l2.5-3" /></svg>
+          <span class="group-label">{{ row.label }}</span>
+          <span class="group-count">{{ countLabel(row.count, row.bytes) }}</span>
+          <span class="group-rule"></span>
+        </button>
+        <div v-else-if="row.kind === 'mark'" class="mark" :style="{ transform: `translateY(${at * ROW}px)` }">
+          <span>dernière visite · {{ date(row.at) }}</span>
+        </div>
+        <div v-else-if="row.kind === 'pad'" class="pad" :style="{ transform: `translateY(${at * ROW}px)` }"><span class="rail"></span></div>
+        <div v-else-if="row.kind === 'more'" class="pad more" :style="{ transform: `translateY(${at * ROW}px)` }">
+          <span class="rail"></span>
+          <button class="more-link" @click="emit('expand', row.key)">
+            + {{ row.hidden }} autre{{ row.hidden > 1 ? "s" : "" }} · {{ size(row.bytes) }} — <span>tout voir</span>
+          </button>
+        </div>
         <div
-          v-for="{ entry, index } in visible"
-          :key="entry.path"
+          v-else-if="entry && row.kind === 'entry'"
           class="row"
           role="row"
           :class="{
@@ -239,10 +329,13 @@ defineExpose({ reveal, toTop });
             dim: entry.hidden || entry.system,
             cut: cut.has(entry.path),
             target: dropTarget === entry.path,
+            version: row.version,
+            start: !!row.seg,
+            old: !!row.seg && !row.seg.key.startsWith('d') && row.seg.key !== 'partial',
           }"
-          :style="{ transform: `translateY(${index * ROW}px)` }"
+          :style="{ transform: `translateY(${at * ROW}px)` }"
           :aria-selected="selected.has(entry.path)"
-          :title="entry.path"
+          :title="whenTitle(entry)"
           :draggable="renaming !== entry.path && entry.valid"
           @mousedown.left="onClick($event, index)"
           @mousedown.middle.prevent
@@ -256,7 +349,21 @@ defineExpose({ reveal, toTop });
           @dragleave="dropTarget = null"
           @drop="onDrop($event, entry)"
         >
+          <template v-if="journal">
+            <span class="c-seg">
+              <span v-if="row.seg" class="seg-label">
+                <b>{{ row.seg.big }}</b>
+                <small>{{ row.seg.small }}</small>
+              </span>
+            </span>
+            <span class="rail"></span>
+            <span class="c-stamp">
+              {{ row.stamp }}
+              <i v-if="row.fresh" class="fresh" title="Arrivé depuis ta dernière visite"></i>
+            </span>
+          </template>
           <span class="c-name">
+            <i v-if="row.fresh && !journal" class="fresh" title="Arrivé depuis ta dernière visite"></i>
             <img v-if="icons.get(entry.icon)?.image" class="ico" :src="icons.get(entry.icon)!.image!" alt="" />
             <svg v-else-if="entry.dir" class="ico folder" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
@@ -275,6 +382,18 @@ defineExpose({ reveal, toTop });
               @dblclick.stop
             />
             <span v-else class="label">{{ entry.name }}</span>
+            <button
+              v-if="row.versions > 0"
+              class="versions"
+              :class="{ open: versionsOpen(at) }"
+              :aria-expanded="versionsOpen(at)"
+              title="D'autres copies de ce nom : « (1) », « (2) »…"
+              @mousedown.stop
+              @dblclick.stop
+              @click.stop="emit('expand', row.versionKey)"
+            >
+              + {{ row.versions }} version{{ row.versions > 1 ? "s" : "" }}
+            </button>
             <span v-if="entry.link" class="badge" title="Lien vers un autre dossier (non suivi par l'index)">lien</span>
             <span
               v-if="entry.index.state === 'failed'"
@@ -283,10 +402,13 @@ defineExpose({ reveal, toTop });
               aria-label="Illisible pour la recherche"
             ></span>
           </span>
-          <span class="c-date">{{ date(entry.modified) }}</span>
-          <span class="c-kind">{{ typeOf(entry) }}</span>
+          <template v-if="!journal">
+            <span class="c-date">{{ when(entry) }}</span>
+            <span class="c-kind">{{ typeOf(entry) }}</span>
+          </template>
           <span class="c-size">{{ entry.dir ? "" : size(entry.size) }}</span>
         </div>
+        </template>
       </div>
       <div v-if="loaded && entries.length === 0" class="empty">
         <p class="empty-title">Ce dossier est vide.</p>
@@ -533,6 +655,253 @@ defineExpose({ reveal, toTop });
   font-style: normal;
   outline: none;
   user-select: text;
+}
+
+/* --- Jalon 22 : rangée par date d'arrivée */
+.head button:disabled {
+  cursor: default;
+}
+
+.head button:disabled:hover {
+  background: transparent;
+  color: var(--text-2);
+}
+
+/* Les éléments d'un groupe, en retrait sous son en-tête. */
+.grouped:not(.journal) .row .c-name {
+  padding-left: 26px;
+}
+
+.grouped:not(.journal) .row.version .c-name {
+  padding-left: 52px;
+}
+
+.row.version .label {
+  color: var(--text-2);
+}
+
+.group {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 0;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--t-body) / 1 var(--din);
+  cursor: pointer;
+  text-align: left;
+}
+
+.group:hover {
+  background: var(--hover);
+}
+
+.chev {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s;
+}
+
+.group.closed .chev {
+  transform: rotate(-90deg);
+}
+
+.group-count {
+  font: var(--t-small) / 1 var(--ui);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+/* Le trait « dernière visite ». */
+.mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  font: var(--t-xs) / 1 var(--din);
+  color: var(--new);
+  pointer-events: none;
+}
+
+.mark::before,
+.mark::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--new);
+  opacity: 0.55;
+}
+
+.fresh {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: -14px;
+  border-radius: 50%;
+  background: var(--new);
+}
+
+.versions {
+  flex: none;
+  height: 18px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: var(--t-xs) / 16px var(--din);
+  cursor: pointer;
+}
+
+.versions:hover,
+.versions.open {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* La frise : repère du jour, rail, heure, nom, taille. */
+.journal .row,
+.journal .pad {
+  grid-template-columns: 104px 24px 58px minmax(0, 1fr) 84px;
+}
+
+.pad {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 28px;
+  display: grid;
+  align-items: center;
+  pointer-events: none;
+}
+
+.pad .rail {
+  grid-column: 2;
+}
+
+.more-link {
+  grid-column: 3 / 5;
+  justify-self: start;
+  pointer-events: auto;
+  border: 0;
+  background: transparent;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: var(--t-small);
+  cursor: pointer;
+}
+
+.more-link span {
+  color: var(--accent);
+}
+
+/* Le repère déborde sur la ligne suivante (deux lignes de texte), sans
+   agrandir la sienne : il est placé hors du flux de la grille. */
+.journal .row > .c-seg {
+  position: relative;
+  align-self: stretch;
+  overflow: visible;
+  padding: 0;
+  pointer-events: none;
+}
+
+.seg-label {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.journal .c-stamp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  overflow: visible;
+}
+
+.journal .fresh {
+  margin: 0;
+}
+
+.c-seg b {
+  font: 600 20px / 1 var(--din);
+  color: var(--text);
+}
+
+.c-seg small {
+  font: 600 10px / 1.1 var(--din);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.row.old .c-seg b {
+  font-size: 14px;
+}
+
+/* Le rail : un trait vertical continu, un point au début de chaque repère. */
+.rail {
+  position: relative;
+  align-self: stretch;
+  padding: 0;
+}
+
+.rail::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--rule-strong);
+}
+
+.row.start .rail::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 9px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.row.start.old .rail::after {
+  background: var(--rule-strong);
+}
+
+.c-stamp {
+  font: var(--t-small) / 1 var(--din);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .empty {
