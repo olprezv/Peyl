@@ -3,8 +3,8 @@
 // Les dates sont construites en heure locale : les tests valent dans tout fuseau.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { EntryView } from "../src/api.ts";
-import { arrival, arrivalLabel, downloadsSummary, isoWeek, layout, period, segment, versionKey, type Row } from "../src/explorer/groups.ts";
+import type { DownloadProgress, EntryView } from "../src/api.ts";
+import { arrival, arrivalLabel, downloadsSummary, inProgress, isoWeek, layout, pathKey, period, progressLabel, progressRatio, remaining, segment, versionKey, type Row } from "../src/explorer/groups.ts";
 
 /** Mercredi 2 décembre 2026, 15 h. */
 const NOW = new Date(2026, 11, 2, 15, 0).getTime();
@@ -189,4 +189,40 @@ test("carte Téléchargements de l'accueil", () => {
   assert.deepEqual(s.installers.map((e) => e.name), ["setup.exe"], "plus d'une semaine seulement");
   assert.deepEqual(s.copies.map((e) => e.name), ["Pres.pptx"], "la plus récente reste");
   assert.equal(downloadsSummary(all, null, NOW).fresh, 0, "pas de visite connue : rien de « nouveau »");
+});
+
+test("téléchargements en cours (Norl : nom final, listé dans downloads-progress.json)", () => {
+  const p = (more: Partial<DownloadProgress> = {}): DownloadProgress => ({
+    path: String.raw`C:\DL\film.mkv`,
+    filename: "film.mkv",
+    received: 120 * 2 ** 20,
+    total: 412 * 2 ** 20,
+    speed: 2 * 2 ** 20,
+    state: "progressing",
+    startTime: 0,
+    awaiting: false,
+    ...more,
+  });
+  const mo = (n: number) => `${Math.round(n / 2 ** 20)} Mo`;
+  assert.equal(progressLabel(p(), mo), "120 Mo sur 412 Mo · encore 2 min");
+  assert.equal(progressLabel(p({ speed: 0 }), mo), "120 Mo sur 412 Mo");
+  assert.equal(progressLabel(p({ total: 0 }), mo), "120 Mo reçus");
+  assert.equal(progressLabel(p({ state: "paused" }), mo), "en pause · 120 Mo sur 412 Mo");
+  assert.equal(progressLabel(p({ state: "interrupted", total: 0 }), mo), "interrompu · 120 Mo reçus");
+  assert.equal(remaining(0.2), "encore 1 s");
+  assert.equal(remaining(59), "encore 59 s");
+  assert.equal(remaining(3_900), "encore 1 h 05");
+  assert.equal(progressRatio(p({ received: 50, total: 200 })), 0.25);
+  assert.equal(progressRatio(p({ total: 0 })), null);
+  assert.equal(progressRatio(p({ received: 300, total: 200 })), 1);
+
+  const film = file("film.mkv", at(11, 2, 14), 120 * 2 ** 20);
+  const all = [film, file("fini.pdf", at(11, 2, 9))];
+  const progress = new Map([[pathKey(String.raw`c:\dl\FILM.mkv`), p()]]);
+  assert.ok(inProgress(film, progress) && !inProgress(film));
+  const l = layout(all, "date", { ...state(), progress });
+  assert.deepEqual(heads(l.rows), ["En cours", "Aujourd'hui"]);
+  const row = l.rows.find((r) => r.kind === "entry" && r.index === 0);
+  assert.ok(row && row.kind === "entry" && row.progress?.total === 412 * 2 ** 20);
+  assert.deepEqual(downloadsSummary(all, null, NOW, 5, progress).partial.map((e) => e.name), ["film.mkv"]);
 });

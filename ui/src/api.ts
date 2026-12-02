@@ -251,6 +251,25 @@ export const openSettings = () => invoke<void>("open_settings");
 /** Depuis la fenêtre de recherche : ouvrir l'explorateur sur ce chemin. */
 export const openExplorer = (path: string | null) => invoke<void>("open_explorer", { path });
 
+/** Un téléchargement en cours : écrit par Norl (`downloads-progress.json`), ou
+ * déduit d'un fichier qui grossit (autres navigateurs : `total` et `speed` à 0). */
+export interface DownloadProgress {
+  path: string;
+  filename: string;
+  received: number;
+  /** 0 si inconnue. */
+  total: number;
+  /** Octets par seconde, 0 si inconnue. */
+  speed: number;
+  state: "progressing" | "paused" | "interrupted";
+  startTime: number;
+  /** Fichier dangereux mis à l'écart par Norl, qui attend « Garder ». */
+  awaiting: boolean;
+}
+
+/** Les téléchargements de Norl en cours (lus sur le disque). */
+export const downloadsProgress = () => invoke<DownloadProgress[]>("downloads_progress");
+
 /** Ce que l'explorateur ouvre à sa création : un chemin, ou l'accueil
  * (`--explorer --home`). */
 export type ExploreTarget = { kind: "path"; path: string } | { kind: "home" };

@@ -177,7 +177,44 @@ construction, rendus hors écran. À faire après réinstallation : ouvrir
 Téléchargements, essayer les deux vues, un téléchargement en cours, la carte, et
 `--explorer --home` application ouverte puis fermée.
 
-## 9. Pistes
+## 9. Téléchargements en cours (après le jalon 22)
+
+Norl écrit sous le **nom final** dès le début (pas de `.crdownload`) : rien sur
+le disque ne disait qu'un fichier était inachevé, ni ce qu'il en restait. Norl
+écrit désormais `downloads-progress.json` (contrat :
+`D:\Code\Norl\docs\downloads-progress.md`, Norl PR #115).
+
+- **Lecture** (`crates/app/src/norl_progress.rs`, commande `downloads_progress`) :
+  `%APPDATA%\Norl\` puis `%APPDATA%\Norl-dev\`, réunis (un chemin une fois).
+  Ignoré si `version` ≠ 1 ou si `updated` a plus de 10 s (Norl fermé ou planté).
+  Lecture refusée un instant (renommage atomique) : trois essais à 25 ms. Nombres
+  négatifs ou infinis : « inconnu » (0). Lecture seule, aucun réseau.
+- **Table** `pathKey(chemin en minuscules) → progression`, passée à `layout` et
+  `downloadsSummary` : `inProgress` = extension de navigateur **ou** chemin dans
+  la table. Ces fichiers rejoignent le groupe « En cours ».
+- **Affichage** : dans la liste, « 1,2 Mo sur 3,8 Mo · encore 5 s » à la place
+  de la date et du type, et une barre fine sous la ligne ; dans le journal, le
+  texte en bout de nom. En pause ou interrompu : gris, sans temps restant.
+  Taille totale inconnue : un trait qui glisse (immobile si l'animation est
+  réduite par Windows). Sur l'accueil, la même barre et le même texte ; un
+  fichier dangereux mis à l'écart (`awaiting`) est montré à part, « attend
+  « Garder » dans Norl » (il n'est pas dans Téléchargements).
+- **Autres navigateurs** : en plus des extensions, un fichier de Téléchargements
+  qui a grossi entre deux lectures est « en cours » pendant 8 s (taille reçue
+  seulement, total inconnu). Seulement dans Téléchargements, pour ne pas marquer
+  un journal ou un enregistrement qui grossit ailleurs.
+- **Rythme** : l'explorateur lit le fichier chaque seconde quand quelque chose est
+  en cours, toutes les 3 s sinon, toutes les 10 s fenêtre cachée ; quand un
+  téléchargement disparaît de la table, le dossier est relu (taille finale).
+  L'accueil relit Téléchargements et la progression chaque seconde pendant un
+  téléchargement, toutes les 5 s sinon.
+- **Tests** : 4 en Rust (contrat, périmé, version, champs insensés, fichier
+  absent), 1 de plus dans `ui/tests/groups.test.ts` (texte, temps restant, part
+  reçue, groupe « En cours », carte).
+- **Pas vérifié** avec un vrai téléchargement dans Norl : à faire après
+  réinstallation.
+
+## 10. Pistes
 
 - Grouper aussi la vue en vignettes (la maquette C).
 - « Par date » sur la date de modification, au choix, pour d'autres dossiers.

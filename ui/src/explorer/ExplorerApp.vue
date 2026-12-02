@@ -12,6 +12,7 @@ import { perf, perfOn, scrollTest, startPerf } from "../perf";
 import {
   api,
   atOf,
+  downloadsProgress,
   explorer,
   home,
   homeConfig,
@@ -22,6 +23,7 @@ import {
   onTransfer,
   openSettings,
   type At,
+  type DownloadProgress,
   type EntryView,
   type ExplorerSearch,
   type Hit,
@@ -47,7 +49,7 @@ import Viewer from "./Viewer.vue";
 import * as dnd from "./dnd";
 import { folderPrefs, lastVisit, recordVisit, saveFolderPrefs, type FolderView } from "./folderPrefs";
 import { size } from "./format";
-import { keysOf, layout as groupLayout, type GroupMode, type Layout } from "./groups";
+import { keysOf, layout as groupLayout, pathKey, type GroupMode, type Layout } from "./groups";
 import { forget, nextGeneration } from "./thumbs";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
@@ -153,6 +155,75 @@ const previousVisit = ref<number | null>(null);
 const now = ref(Date.now());
 setInterval(() => (now.value = Date.now()), 60_000);
 
+// --- Téléchargements en cours (après le jalon 22)
+// Norl écrit leur progression dans un fichier local (`downloads_progress`) :
+// lu chaque seconde tant qu'il y en a, toutes les 3 s sinon (10 s fenêtre
+// cachée). Les autres navigateurs : `.crdownload`, `.part`… (`isPartial`), et
+// dans Téléchargements, un fichier qui grossit d'une lecture à l'autre.
+const norlProgress = ref(new Map<string, DownloadProgress>());
+const growing = ref(new Map<string, DownloadProgress>());
+const progress = computed<ReadonlyMap<string, DownloadProgress>>(() => {
+  if (!growing.value.size) return norlProgress.value;
+  const all = new Map(growing.value);
+  for (const [k, v] of norlProgress.value) all.set(k, v);
+  return all;
+});
+/** Un fichier qui n'a pas grossi depuis ce délai n'est plus « en cours ». */
+const GROWTH_MS = 8_000;
+let lastSizes = new Map<string, number>();
+let lastSizesDir = "";
+const lastGrowth = new Map<string, number>();
+let progressTimer = 0;
+
+/** Compare les tailles avec la lecture précédente du même dossier (Téléchargements seulement). */
+function trackGrowth(next: Listing, same: boolean) {
+  const t = Date.now();
+  if (!same || !isDownloads(next.dir) || norm(lastSizesDir) !== norm(next.dir)) {
+    lastGrowth.clear();
+  } else {
+    for (const e of next.entries) {
+      if (e.dir) continue;
+      const before = lastSizes.get(pathKey(e.path));
+      if (before !== undefined && e.size > before) lastGrowth.set(pathKey(e.path), t);
+    }
+  }
+  lastSizes = new Map(next.entries.filter((e) => !e.dir).map((e) => [pathKey(e.path), e.size]));
+  lastSizesDir = next.dir;
+  pruneGrowth(next.entries);
+}
+
+function pruneGrowth(list: EntryView[] = listing.value?.entries ?? []) {
+  const t = Date.now();
+  const out = new Map<string, DownloadProgress>();
+  for (const e of list) {
+    const k = pathKey(e.path);
+    const at = lastGrowth.get(k);
+    if (at === undefined) continue;
+    if (t - at > GROWTH_MS) lastGrowth.delete(k);
+    else out.set(k, { path: e.path, filename: e.name, received: e.size, total: 0, speed: 0, state: "progressing", startTime: 0, awaiting: false });
+  }
+  if (out.size || growing.value.size) growing.value = out;
+}
+
+async function pollProgress() {
+  window.clearTimeout(progressTimer);
+  let items: DownloadProgress[] = [];
+  try {
+    items = await downloadsProgress();
+  } catch {
+    // Illisible : rien en cours.
+  }
+  // Ceux qui attendent « Garder » sont hors de Téléchargements : l'accueil les montre.
+  const next = new Map(items.filter((i) => !i.awaiting).map((i) => [pathKey(i.path), i]));
+  const ended = [...norlProgress.value.keys()].some((k) => !next.has(k));
+  if (next.size || norlProgress.value.size) norlProgress.value = next;
+  // Un téléchargement fini : relire le dossier (taille finale).
+  if (ended && listing.value && !atHome.value) refresh();
+  pruneGrowth();
+  const busy = next.size > 0 || growing.value.size > 0;
+  progressTimer = window.setTimeout(pollProgress, document.hidden ? 10_000 : busy ? 1_000 : 3_000);
+}
+
 const grouped = computed<Layout | null>(() => {
   const l = listing.value;
   if (!l || !groupMode.value) return null;
@@ -161,6 +232,7 @@ const grouped = computed<Layout | null>(() => {
     collapsed: here.value?.dir === l.dir ? here.value.collapsed : new Set(),
     expanded: expanded.value,
     lastVisit: previousVisit.value,
+    progress: progress.value,
   });
 });
 
@@ -217,7 +289,7 @@ function unfold(path: string) {
   if (!l || !mode) return;
   const entry = l.entries.find((e) => e.path.toLowerCase() === path.toLowerCase());
   if (!entry) return;
-  const keys = keysOf(entry, mode, now.value);
+  const keys = keysOf(entry, mode, now.value, progress.value);
   if (here.value?.dir === l.dir && here.value.collapsed.has(keys.group)) {
     const collapsed = new Set(here.value.collapsed);
     collapsed.delete(keys.group);
@@ -296,6 +368,7 @@ async function load(path: string, how: LoadOptions = {}) {
       previousVisit.value = lastVisit(next.dir);
     }
     now.value = Date.now();
+    trackGrowth(next, same);
     listing.value = next;
     // Téléchargements, quelle que soit sa vue : les « nouveaux » de la carte de
     // l'accueil comptent depuis cette visite.
@@ -1111,6 +1184,7 @@ onMounted(async () => {
   unlisten.push(await onExplore((path) => focusTab(path)));
   unlisten.push(await onExploreHome(focusHome));
   unlisten.push(await onTransfer(onTransferEvent));
+  void pollProgress();
   unlisten.push(
     await onDirChanged((dir) => {
       if (atHome.value || dir !== listing.value?.dir || renaming.value) return;
@@ -1161,6 +1235,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.clearTimeout(progressTimer);
   unlisten.forEach((f) => f());
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("mousedown", onDocMouseDown);

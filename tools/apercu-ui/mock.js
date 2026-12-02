@@ -155,6 +155,12 @@
     }),
     explorer_list: (a) => listing(a.path),
     explorer_peek: (a) => listing(a.path),
+    // Après le jalon 22 : un téléchargement de Norl en cours (nom final), un en pause, un qui attend « Garder ».
+    downloads_progress: () => [
+      { path: DL + "\\slides_cours7.pptx", filename: "slides_cours7.pptx", received: 1_300_000, total: 4_000_000, speed: 600_000, state: "progressing", startTime: Date.now() - 4000, awaiting: false },
+      { path: DL + "\\photo_tableau.png", filename: "photo_tableau.png", received: 900_000, total: 2_100_000, speed: 0, state: "paused", startTime: Date.now() - 9000, awaiting: false },
+      { path: "C:\\Users\\camille\\AppData\\Roaming\\Norl\\downloads-pending\\setup-outil.exe", filename: "setup-outil.exe", received: 54_000_000, total: 54_000_000, speed: 0, state: "progressing", startTime: Date.now() - 20000, awaiting: true },
+    ],
     explorer_subdirs: (a) => {
       const p = a.path.replace(/\\$/, "");
       const names = p === "C:" ? ["Program Files", "Users", "Windows"] : p.endsWith("Users") ? ["camille", "Public"] : p.endsWith("camille") ? ["Desktop", "Documents", "Downloads", "Pictures"] : p.endsWith("Documents") ? ["Cours", "Administratif"] : p.endsWith("Cours") ? ["S5 Thermodynamique", "S5 Électronique numérique", "S5 Mécanique des fluides", "S6 Automatique", "Anglais", "Stage"] : p.endsWith("Thermodynamique") ? ["CM", "TD", "TP", "Annales"] : [];

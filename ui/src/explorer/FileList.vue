@@ -10,7 +10,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { family, type EntryView, type SortBy } from "../api";
 import * as dnd from "./dnd";
 import { date, fullDate, indexLabel, kind, size } from "./format";
-import { arrival, arrivalLabel, type GroupMode, type Layout, type Row } from "./groups";
+import { arrival, arrivalLabel, progressLabel, progressRatio, type GroupMode, type Layout, type Row } from "./groups";
 import { icons, want } from "./icons";
 
 const props = defineProps<{
@@ -54,7 +54,7 @@ const emit = defineEmits<{
 }>();
 
 // Les lignes affichées. Sans mise en page : une ligne par élément.
-const plainRow = (index: number): Row => ({ kind: "entry", index, fresh: false, versions: 0, versionKey: "", version: false, seg: null, stamp: "" });
+const plainRow = (index: number): Row => ({ kind: "entry", index, fresh: false, versions: 0, versionKey: "", version: false, seg: null, stamp: "", progress: null });
 const rows = computed<Row[]>(() => props.layout?.rows ?? props.entries.map((_, i) => plainRow(i)));
 /** La ligne de chaque élément (pour le garder visible au clavier). */
 const rowOf = computed(() => {
@@ -401,12 +401,24 @@ defineExpose({ reveal, toTop });
               :title="indexLabel(entry.index.state, entry.index.reason)"
               aria-label="Illisible pour la recherche"
             ></span>
+            <span v-if="journal && row.progress" class="prog-text" :class="row.progress.state">{{ progressLabel(row.progress, size) }}</span>
           </span>
           <template v-if="!journal">
-            <span class="c-date">{{ when(entry) }}</span>
-            <span class="c-kind">{{ typeOf(entry) }}</span>
+            <!-- En cours : ce qui est reçu, ce qui reste, à la place de la date et du type. -->
+            <span v-if="row.progress" class="c-prog prog-text" :class="row.progress.state">{{ progressLabel(row.progress, size) }}</span>
+            <template v-else>
+              <span class="c-date">{{ when(entry) }}</span>
+              <span class="c-kind">{{ typeOf(entry) }}</span>
+            </template>
           </template>
-          <span class="c-size">{{ entry.dir ? "" : size(entry.size) }}</span>
+          <span class="c-size">{{ entry.dir ? "" : size(row.progress ? Math.max(row.progress.received, entry.size) : entry.size) }}</span>
+          <i
+            v-if="row.progress"
+            class="prog"
+            :class="[row.progress.state, { unknown: progressRatio(row.progress) === null }]"
+            :style="{ '--p': `${(progressRatio(row.progress) ?? 0) * 100}%` }"
+            aria-hidden="true"
+          ></i>
         </div>
         </template>
       </div>
@@ -902,6 +914,86 @@ defineExpose({ reveal, toTop });
   font: var(--t-small) / 1 var(--din);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
+}
+
+/* Téléchargement en cours : le texte prend la place de la date et du type, une
+   barre fine court sous la ligne. */
+.c-prog {
+  grid-column: span 2;
+}
+
+.prog-text {
+  font: var(--t-small) / 1 var(--din);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prog-text.paused,
+.prog-text.interrupted {
+  color: var(--text-2);
+}
+
+.c-name .prog-text {
+  margin-left: auto;
+  flex: none;
+  max-width: 55%;
+}
+
+.prog {
+  position: absolute;
+  left: 36px;
+  right: 10px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.journal .prog {
+  left: 190px;
+}
+
+.prog::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--p);
+  background: var(--accent);
+}
+
+.prog.paused::after,
+.prog.interrupted::after {
+  background: var(--text-2);
+}
+
+/* Taille totale inconnue : un trait qui glisse. */
+.prog.unknown::after {
+  width: 30%;
+  animation: slide 1.6s ease-in-out infinite;
+}
+
+@keyframes slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prog.unknown::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.4;
+  }
 }
 
 .empty {

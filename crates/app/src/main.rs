@@ -16,6 +16,7 @@ mod engine;
 mod explorer;
 mod home;
 mod media;
+mod norl_progress;
 mod settings;
 mod shell;
 mod thumbs;
@@ -354,6 +355,16 @@ fn explorer_list(
         }
     ));
     listing
+}
+
+/// Les téléchargements de Norl en cours (`downloads-progress.json`, lu sur le
+/// disque, jamais par le réseau).
+#[tauri::command(async)]
+fn downloads_progress() -> Vec<norl_progress::ProgressItem> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64);
+    norl_progress::read(now)
 }
 
 /// Jalon 22 : le contenu d'un dossier, **sans** le surveiller ni changer le
@@ -1337,6 +1348,7 @@ fn main() {
             hide_window,
             explorer_list,
             explorer_peek,
+            downloads_progress,
             explorer_places,
             explorer_search,
             explorer_snippets,

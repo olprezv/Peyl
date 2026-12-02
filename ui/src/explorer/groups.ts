@@ -10,11 +10,44 @@
 //
 // Module pur (aucun accès à la page ni au stockage) : testé par
 // `npm test` (tests/groups.test.ts, `node --test`).
-import type { EntryView } from "../api";
+import type { DownloadProgress, EntryView } from "../api";
 
 export type GroupMode = "date" | "journal";
 
 const DAY = 86_400_000;
+
+/** La clé d'un chemin dans une table de progression. */
+export const pathKey = (path: string) => path.toLowerCase();
+
+/** Inachevé : extension d'un navigateur (`.crdownload`…), ou listé en cours
+ * (Norl écrit sous le nom final, voir `downloads-progress.json`). */
+export function inProgress(e: EntryView, progress?: ReadonlyMap<string, DownloadProgress>): boolean {
+  return !e.dir && (isPartial(e) || !!progress?.has(pathKey(e.path)));
+}
+
+/** « encore 40 s », « encore 3 min », « encore 1 h 05 ». */
+export function remaining(seconds: number): string {
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 60) return `encore ${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `encore ${m} min`;
+  return `encore ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
+
+/** Ce qu'on dit d'un téléchargement : « 120 Mo sur 412 Mo · encore 2 min ».
+ * `fmt` met une taille en forme (passée ici : ce module n'importe rien). */
+export function progressLabel(p: DownloadProgress, fmt: (bytes: number) => string): string {
+  const amount = p.total > 0 ? `${fmt(p.received)} sur ${fmt(p.total)}` : `${fmt(p.received)} reçus`;
+  if (p.state === "paused") return `en pause · ${amount}`;
+  if (p.state === "interrupted") return `interrompu · ${amount}`;
+  if (p.total > 0 && p.speed > 0) return `${amount} · ${remaining((p.total - p.received) / p.speed)}`;
+  return amount;
+}
+
+/** La part reçue (0 à 1), `null` si la taille totale est inconnue. */
+export function progressRatio(p: DownloadProgress): number | null {
+  return p.total > 0 ? Math.min(1, Math.max(0, p.received / p.total)) : null;
+}
 
 /** Le moment où le fichier est arrivé : sa création sur ce disque, sinon sa
  * modification (date de création inconnue). */
@@ -197,6 +230,8 @@ export type Row =
       seg: Segment | null;
       /** Frise : l'heure, le jour ou la date devant le nom. */
       stamp: string;
+      /** Téléchargement en cours : sa progression, si on la connaît. */
+      progress: DownloadProgress | null;
     }
   /** Frise : « + N autres · X Mo — tout voir ». */
   | { kind: "more"; key: string; hidden: number; bytes: number }
@@ -220,14 +255,16 @@ export interface LayoutState {
   expanded: ReadonlySet<string>;
   /** La visite précédente du dossier (ms), `null` si inconnue. */
   lastVisit: number | null;
+  /** Téléchargements en cours (`pathKey` → progression). */
+  progress?: ReadonlyMap<string, DownloadProgress>;
 }
 
 /** Les clés à ouvrir pour que `e` soit visible : son groupe (à déplier), ses
  * copies et son repère de la frise (à déplier). Pour sélectionner un fichier
  * qui était replié (après un renommage, « Montrer dans le dossier »). */
-export function keysOf(e: EntryView, mode: GroupMode, now: number): { group: string; version: string; seg: string } {
+export function keysOf(e: EntryView, mode: GroupMode, now: number, progress?: ReadonlyMap<string, DownloadProgress>): { group: string; version: string; seg: string } {
   const t = arrival(e);
-  const group = e.dir ? "dirs" : isPartial(e) ? "partial" : mode === "journal" ? segment(t, now).key : period(t, now).key;
+  const group = e.dir ? "dirs" : inProgress(e, progress) ? "partial" : mode === "journal" ? segment(t, now).key : period(t, now).key;
   return { group, version: e.dir ? "" : versionKey(e.name), seg: `seg:${group}` };
 }
 
@@ -248,7 +285,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
   const partial: EntryView[] = [];
   const dirs: EntryView[] = [];
   const files: EntryView[] = [];
-  for (const e of all) (e.dir ? dirs : isPartial(e) ? partial : files).push(e);
+  for (const e of all) (e.dir ? dirs : inProgress(e, st.progress) ? partial : files).push(e);
 
   // Copies d'un même nom : la plus récente les représente.
   const families = new Map<string, EntryView[]>();
@@ -300,6 +337,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
       version,
       seg,
       stamp: stampSeg ? journalStamp(arrival(e), stampSeg) : "",
+      progress: st.progress?.get(pathKey(e.path)) ?? null,
     };
   };
   const pushWithCopies = (e: EntryView, seg: Segment | null, stampSeg: Segment | null) => {
@@ -326,7 +364,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
   let seenFresh = false;
   let marked = st.lastVisit === null;
   const markBefore = (e: EntryView): boolean => {
-    if (marked || e.dir || isPartial(e)) return false;
+    if (marked || e.dir || inProgress(e, st.progress)) return false;
     if (fresh(e)) {
       seenFresh = true;
       return false;
@@ -391,17 +429,17 @@ export interface DownloadsSummary {
   copies: EntryView[];
 }
 
-export function downloadsSummary(all: readonly EntryView[], lastVisit: number | null, now: number, count = 5): DownloadsSummary {
-  const l = layout(all, "date", { now, collapsed: new Set(), expanded: new Set(), lastVisit });
+export function downloadsSummary(all: readonly EntryView[], lastVisit: number | null, now: number, count = 5, progress?: ReadonlyMap<string, DownloadProgress>): DownloadsSummary {
+  const l = layout(all, "date", { now, collapsed: new Set(), expanded: new Set(), lastVisit, progress });
   const recent: DownloadsSummary["recent"] = [];
   for (const r of l.rows) {
     if (recent.length >= count) break;
     if (r.kind !== "entry") continue;
     const e = l.entries[r.index];
-    if (e.dir || isPartial(e)) continue;
+    if (e.dir || inProgress(e, progress)) continue;
     recent.push({ entry: e, fresh: r.fresh, versions: r.versions });
   }
-  const files = all.filter((e) => !e.dir && !isPartial(e));
+  const files = all.filter((e) => !e.dir && !inProgress(e, progress));
   const fresh = lastVisit === null ? 0 : files.filter((e) => arrival(e) > lastVisit).length;
   const installers = files.filter((e) => INSTALLERS.has(e.ext) && arrival(e) > 0 && now - arrival(e) > OLD_INSTALLER_DAYS * DAY);
   // Les copies : toutes celles d'une famille sauf la plus récente.
@@ -411,5 +449,5 @@ export function downloadsSummary(all: readonly EntryView[], lastVisit: number | 
     families.set(k, [...(families.get(k) ?? []), f]);
   }
   const copies = [...families.values()].filter((list) => list.length > 1).flatMap((list) => [...list].sort(byArrival).slice(1));
-  return { partial: all.filter(isPartial).sort(byArrival), recent, fresh, installers, copies };
+  return { partial: all.filter((e) => inProgress(e, progress)).sort(byArrival), recent, fresh, installers, copies };
 }

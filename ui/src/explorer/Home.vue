@@ -7,11 +7,11 @@
 // Jalon 22 : la carte « Téléchargements » (derniers arrivés, en cours,
 // nettoyage, copies), masquable comme le reste.
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { api, explorer, family, home, homeConfig, type CardView, type HomeItemView, type HomeView, type RecentView } from "../api";
+import { api, downloadsProgress, explorer, family, home, homeConfig, type CardView, type DownloadProgress, type HomeItemView, type HomeView, type RecentView } from "../api";
 import * as dnd from "./dnd";
 import { lastVisit } from "./folderPrefs";
 import { date, size } from "./format";
-import { arrival, arrivalLabel, downloadsSummary, OLD_INSTALLER_DAYS, type DownloadsSummary } from "./groups";
+import { arrival, arrivalLabel, downloadsSummary, OLD_INSTALLER_DAYS, pathKey, progressLabel, progressRatio, type DownloadsSummary } from "./groups";
 import { icons, want as wantIcons } from "./icons";
 import { thumbOf, want as wantThumbs } from "./thumbs";
 
@@ -45,17 +45,43 @@ async function readDownloads() {
   }
   const mine = ++dlSeq;
   try {
-    const listing = await explorer.peek(dir, { showHidden: false, sort: "modified", descending: true });
+    const [listing, items] = await Promise.all([
+      explorer.peek(dir, { showHidden: false, sort: "modified", descending: true }),
+      downloadsProgress().catch(() => [] as DownloadProgress[]),
+    ]);
     if (mine !== dlSeq) return;
-    dlNow.value = Date.now();
-    dl.value = downloadsSummary(listing.entries, lastVisit(dir), dlNow.value);
+    const t = Date.now();
+    dlNow.value = t;
+    // Norl : sa progression ; autres navigateurs : un fichier qui a grossi
+    // depuis la lecture précédente (taille totale inconnue).
+    const live = new Map<string, DownloadProgress>();
+    for (const e of listing.entries) {
+      if (e.dir) continue;
+      const k = pathKey(e.path);
+      const before = dlSizes.get(k);
+      if (before !== undefined && e.size > before) dlGrowth.set(k, t);
+      const at = dlGrowth.get(k);
+      if (at !== undefined && t - at < 8_000) {
+        live.set(k, { path: e.path, filename: e.name, received: e.size, total: 0, speed: 0, state: "progressing", startTime: 0, awaiting: false });
+      }
+    }
+    dlSizes = new Map(listing.entries.filter((e) => !e.dir).map((e) => [pathKey(e.path), e.size]));
+    for (const i of items) if (!i.awaiting) live.set(pathKey(i.path), i);
+    dlProgress.value = live;
+    dlAwaiting.value = items.filter((i) => i.awaiting);
+    dl.value = downloadsSummary(listing.entries, lastVisit(dir), t, 5, live);
     wantIcons([...dl.value.partial, ...dl.value.recent.map((r) => r.entry)].map((e) => e.icon));
   } catch {
     if (mine === dlSeq) dl.value = null;
   }
-  // Relu de temps en temps : plus souvent pendant un téléchargement.
-  if (mine === dlSeq) dlTimer = window.setTimeout(readDownloads, dl.value?.partial.length ? 3_000 : 30_000);
+  // Relu de temps en temps : chaque seconde pendant un téléchargement.
+  const busy = !!dl.value?.partial.length || dlAwaiting.value.some((i) => i.state === "progressing");
+  if (mine === dlSeq) dlTimer = window.setTimeout(readDownloads, busy ? 1_000 : 5_000);
 }
+const dlProgress = ref(new Map<string, DownloadProgress>());
+const dlAwaiting = ref<DownloadProgress[]>([]);
+let dlSizes = new Map<string, number>();
+const dlGrowth = new Map<string, number>();
 watch(() => [props.view?.downloads, props.view?.showDownloads] as const, readDownloads, { immediate: true });
 onUnmounted(() => {
   window.clearTimeout(dlTimer);
@@ -354,8 +380,25 @@ function used(free: number | null, total: number | null): number | null {
             <img v-if="icons.get(p.icon)?.image" class="dl-ico" :src="icons.get(p.icon)!.image!" alt="" />
             <span v-else class="dl-ico ext" :data-family="family(p.ext)">{{ p.ext.slice(0, 4) }}</span>
             <span class="dl-name">{{ p.name }}</span>
-            <span class="dl-when busy"><i class="pulse" aria-hidden="true"></i>{{ size(p.size) }}… en cours</span>
+            <span v-if="dlProgress.get(pathKey(p.path))" class="dl-when busy" :class="dlProgress.get(pathKey(p.path))!.state">
+              <span
+                class="dl-bar"
+                :class="{ unknown: progressRatio(dlProgress.get(pathKey(p.path))!) === null }"
+                :style="{ '--p': `${(progressRatio(dlProgress.get(pathKey(p.path))!) ?? 0) * 100}%` }"
+              ></span>
+              {{ progressLabel(dlProgress.get(pathKey(p.path))!, size) }}
+            </span>
+            <span v-else class="dl-when busy"><i class="pulse" aria-hidden="true"></i>{{ size(p.size) }}… en cours</span>
           </button>
+          <!-- Norl : fichier dangereux mis à l'écart, qui n'arrive ici qu'après « Garder ». -->
+          <div v-for="a in dlAwaiting" :key="a.path" class="dl-item awaiting" :title="a.path">
+            <span class="dl-dot"></span>
+            <span class="dl-ico ext">{{ (a.filename.split(".").pop() ?? "").slice(0, 4) }}</span>
+            <span class="dl-name">{{ a.filename }}</span>
+            <span class="dl-when">
+              {{ a.state === "progressing" && a.total > 0 && a.received < a.total ? `${progressLabel(a, size)} · ` : "" }}attend « Garder » dans Norl
+            </span>
+          </div>
           <button
             v-for="r in dl.recent"
             :key="r.entry.path"
@@ -704,6 +747,59 @@ h2 {
   border-radius: 50%;
   background: var(--accent);
   animation: pulse 1.4s ease-in-out infinite;
+}
+
+.dl-when.paused,
+.dl-when.interrupted {
+  color: var(--text-2);
+}
+
+.dl-item.awaiting {
+  cursor: default;
+}
+
+.dl-item.awaiting:hover {
+  background: transparent;
+}
+
+/* La barre de progression (taille totale inconnue : un trait qui glisse). */
+.dl-bar {
+  position: relative;
+  width: 80px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.dl-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--p);
+  background: currentColor;
+}
+
+.dl-bar.unknown::after {
+  width: 30%;
+  animation: dl-slide 1.6s ease-in-out infinite;
+}
+
+@keyframes dl-slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-bar.unknown::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.4;
+  }
 }
 
 @keyframes pulse {
