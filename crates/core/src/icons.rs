@@ -254,6 +254,7 @@ pub fn pdf_page_for_ocr(_path: &Path, _page: u32, _size: u32) -> Option<Vec<u8>>
 }
 
 /// Largeur et hauteur lues dans l'en-tête `IHDR` d'un PNG.
+#[cfg(windows)]
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[12..16] != b"IHDR" {
         return None;
