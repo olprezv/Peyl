@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DownloadProgress, EntryView } from "../src/api.ts";
-import { arrival, arrivalLabel, downloadsSummary, inProgress, isoWeek, layout, pathKey, period, progressLabel, progressRatio, remaining, segment, versionKey, type Row } from "../src/explorer/groups.ts";
+import { arrival, arrivalLabel, BULK_MIN, downloadsSummary, settleArrivals, inProgress, isoWeek, layout, pathKey, period, progressLabel, progressRatio, remaining, segment, versionKey, type Row } from "../src/explorer/groups.ts";
 
 /** Mercredi 2 décembre 2026, 15 h. */
 const NOW = new Date(2026, 11, 2, 15, 0).getTime();
@@ -225,4 +225,36 @@ test("téléchargements en cours (Norl : nom final, listé dans downloads-progre
   const row = l.rows.find((r) => r.kind === "entry" && r.index === 0);
   assert.ok(row && row.kind === "entry" && row.progress?.total === 412 * 2 ** 20);
   assert.deepEqual(downloadsSummary(all, null, NOW, 5, progress).partial.map((e) => e.name), ["film.mkv"]);
+});
+
+// Un dossier déplacé d'un disque à l'autre : tous ses fichiers « créés » dans la
+// même minute ; leur modification redevient leur date d'arrivée.
+test("fichiers créés en bloc : la modification remplace la création", () => {
+  const moved = at(10, 12, 9);
+  const old = Array.from({ length: BULK_MIN }, (_, i) => file(`cours${i}.pdf`, moved + i * 1000, 100, { modified: at(8, 1 + i) }));
+  const fresh = file("nouveau.pdf", at(11, 2, 10));
+  const settled = settleArrivals([...old, fresh]);
+  assert.equal(arrival(settled[0]), at(8, 1));
+  assert.equal(arrival(settled[BULK_MIN - 1]), at(8, BULK_MIN));
+  assert.equal(settled[BULK_MIN], fresh, "un vrai téléchargement garde son objet et sa date");
+  // Dans « Par date », plus aucun fichier rangé au 12/11.
+  const l = layout([...old, fresh], "date", state());
+  assert.ok(l.entries.every((e) => arrival(e) < moved || e === fresh));
+});
+
+test("fichiers créés en bloc : sous le seuil, ou modifiés après, rien ne change", () => {
+  const moved = at(10, 12, 9);
+  const few = Array.from({ length: BULK_MIN - 1 }, (_, i) => file(`a${i}.pdf`, moved, 100, { modified: at(8, 1) }));
+  assert.equal(settleArrivals(few), few);
+  const later = Array.from({ length: BULK_MIN }, (_, i) => file(`b${i}.pdf`, moved, 100, { modified: at(11, 1) }));
+  assert.deepEqual(settleArrivals(later), later);
+  assert.equal(settleArrivals(later)[0], later[0]);
+});
+
+test("fichiers créés en bloc : la carte Téléchargements suit la même date", () => {
+  const moved = at(10, 12, 9);
+  const old = Array.from({ length: BULK_MIN }, (_, i) => file(`vieux${i}.pdf`, moved, 100, { modified: at(5, 1 + i) }));
+  const s = downloadsSummary([...old, file("hier.zip", at(11, 1))], at(10, 1), NOW);
+  assert.equal(s.recent[0].entry.name, "hier.zip");
+  assert.equal(s.fresh, 1, "les fichiers déplacés ne comptent pas comme nouveaux");
 });

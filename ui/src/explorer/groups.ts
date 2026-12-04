@@ -60,6 +60,29 @@ export function arrival(e: EntryView): number {
   return e.created > 0 ? e.created : e.modified;
 }
 
+/** Au moins autant de fichiers créés dans la même minute : un dossier copié ou
+ * déplacé d'un disque à l'autre, pas des téléchargements. */
+export const BULK_MIN = 20;
+const MINUTE = 60_000;
+
+/** Les fichiers créés en bloc (copie ou déplacement d'un dossier : `BULK_MIN`
+ * fichiers ou plus dans la même minute) et modifiés avant leur création ont
+ * perdu leur vraie date d'arrivée : on prend leur modification à la place.
+ * Les autres entrées sont rendues telles quelles (même objet) ; sans bloc,
+ * `all` lui-même. Exemple : Téléchargements déplacé sur `D:\` le 12/11, ses
+ * 841 fichiers « créés » ce jour-là. */
+export function settleArrivals<T extends EntryView>(all: readonly T[]): readonly T[] {
+  const counts = new Map<number, number>();
+  for (const e of all) {
+    if (e.created <= 0) continue;
+    const m = Math.floor(e.created / MINUTE);
+    counts.set(m, (counts.get(m) ?? 0) + 1);
+  }
+  if (![...counts.values()].some((n) => n >= BULK_MIN)) return all;
+  const bulk = (e: T) => e.created > 0 && e.modified > 0 && e.modified < e.created && (counts.get(Math.floor(e.created / MINUTE)) ?? 0) >= BULK_MIN;
+  return all.map((e) => (bulk(e) ? { ...e, created: e.modified } : e));
+}
+
 /** La date qui range `e` selon `basis`. */
 export function dateOf(e: EntryView, basis: DateBasis = "arrival"): number {
   return basis === "modified" ? e.modified : arrival(e);
@@ -301,7 +324,8 @@ const byDate = (basis: DateBasis) => (a: EntryView, b: EntryView) =>
   dateOf(b, basis) - dateOf(a, basis) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const byArrival = byDate("arrival");
 
-export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutState): Layout {
+export function layout(listed: readonly EntryView[], mode: GroupMode, st: LayoutState): Layout {
+  const all = settleArrivals(listed);
   const basis = st.basis ?? "arrival";
   const when = (e: EntryView) => dateOf(e, basis);
   const byArrival = byDate(basis);
@@ -452,7 +476,8 @@ export interface DownloadsSummary {
   copies: EntryView[];
 }
 
-export function downloadsSummary(all: readonly EntryView[], lastVisit: number | null, now: number, count = 5, progress?: ReadonlyMap<string, DownloadProgress>): DownloadsSummary {
+export function downloadsSummary(listed: readonly EntryView[], lastVisit: number | null, now: number, count = 5, progress?: ReadonlyMap<string, DownloadProgress>): DownloadsSummary {
+  const all = settleArrivals(listed);
   const l = layout(all, "date", { now, collapsed: new Set(), expanded: new Set(), lastVisit, progress });
   const recent: DownloadsSummary["recent"] = [];
   for (const r of l.rows) {
