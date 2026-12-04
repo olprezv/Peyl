@@ -38,7 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p indexfiles-core -p indexfiles-cli -p indexfiles-bench --all-targets -- -D warnings
-      - run: cargo test -p indexfiles-core -p indexfiles-cli
+      - run: cargo test --no-fail-fast -p indexfiles-core -p indexfiles-cli
 
   interface:
     name: Interface (vue-tsc, build, tests)

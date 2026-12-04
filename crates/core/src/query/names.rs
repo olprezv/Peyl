@@ -441,9 +441,12 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::extract::text::from_string;
+    #[cfg(windows)]
     use crate::index::InMemoryIndex;
 
+    #[cfg(windows)]
     fn index(paths: &[&str]) -> InMemoryIndex {
         let mut index = InMemoryIndex::new();
         for path in paths {
@@ -465,6 +468,8 @@ mod tests {
         assert!(words("  -a OR ").is_empty());
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn par_nom_dans_un_dossier() {
         let index = index(&[

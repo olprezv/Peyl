@@ -1209,6 +1209,8 @@ mod tests {
         assert!(matches!(create_dir(&dir, "aux"), Err(OpError::InvalidName(_))));
     }
 
+    // Corbeille de Windows (ailleurs : refusée).
+    #[cfg(windows)]
     #[test]
     fn corbeille_refuse_avant_d_agir() {
         let dir = temp("corbeille-refus");
