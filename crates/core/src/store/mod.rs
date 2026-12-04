@@ -49,6 +49,8 @@ pub mod location;
 pub mod manifest;
 pub mod merge;
 pub mod reader;
+#[cfg(test)]
+mod roundtrip;
 pub mod segment;
 pub mod strtable;
 pub mod varint;
@@ -292,6 +294,8 @@ fn cleanup(dir: &Path, keep: &HashSet<String>) {
 mod tests {
     use super::*;
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn racines_imbriquees_refusees() {
         let p = |s: &str| PathBuf::from(s);
