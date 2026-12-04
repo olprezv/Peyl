@@ -1,10 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- IndexFiles : une fiche de cours, une loupe. Source des icônes (npm run tauri icon). -->
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#1d2433"/>
-  <rect x="236" y="196" width="420" height="560" rx="44" fill="#f4efe4"/>
-  <rect x="300" y="300" width="292" height="34" rx="17" fill="#b9b2a3"/>
-  <rect x="300" y="384" width="230" height="34" rx="17" fill="#b9b2a3"/>
-  <rect x="300" y="468" width="160" height="34" rx="17" fill="#e8a33d"/>
-  <circle cx="610" cy="590" r="150" fill="none" stroke="#e8a33d" stroke-width="64"/>
-  <line x1="718" y1="698" x2="822" y2="802" stroke="#e8a33d" stroke-width="76" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- Peyl : feuillets dans la nuit, la page trouvée éclairée (choisi le 2026-12-03, planche « Feuillets » F2).
+     Source des icônes de 48 px et plus ; source-petit.svg pour 32 px et moins. -->
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e2244"/><stop offset="1" stop-color="#080a18"/></linearGradient><filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="26"/></filter></defs>
+<rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+<circle cx="112" cy="118" r="3" fill="#fff" fill-opacity="0.5"/><circle cx="436" cy="330" r="4" fill="#fff" fill-opacity="0.6"/><circle cx="430" cy="214" r="2.5" fill="#fff" fill-opacity="0.4"/><circle cx="86" cy="260" r="2.5" fill="#fff" fill-opacity="0.35"/>
+<g transform="translate(256 262) scale(0.9) translate(-256 -256)">
+<g transform="rotate(-20 256 420)"><path d="M184 140 H312 L346 174 V372 Q346 390 328 390 H184 Q166 390 166 372 V158 Q166 140 184 140 Z" fill="#363b6a"/><path d="M312 140 V162 Q312 174 324 174 H346 Z" fill="#2e3360"/></g>
+<g transform="rotate(-8 256 420)"><path d="M184 140 H312 L346 174 V372 Q346 390 328 390 H184 Q166 390 166 372 V158 Q166 140 184 140 Z" fill="#444a80"/><path d="M312 140 V162 Q312 174 324 174 H346 Z" fill="#3a4074"/></g>
+<g transform="rotate(4 256 420)"><path d="M184 140 H312 L346 174 V372 Q346 390 328 390 H184 Q166 390 166 372 V158 Q166 140 184 140 Z" fill="#545b96"/><path d="M312 140 V162 Q312 174 324 174 H346 Z" fill="#484e88"/></g>
+<g transform="translate(24 -52) rotate(15 256 420)">
+<rect x="150" y="124" width="212" height="282" rx="30" fill="#ffbe4a" fill-opacity="0.7" filter="url(#glow)"/>
+<path d="M184 140 H312 L346 174 V372 Q346 390 328 390 H184 Q166 390 166 372 V158 Q166 140 184 140 Z" fill="#fff4d8"/><path d="M312 140 V162 Q312 174 324 174 H346 Z" fill="#f0d9a6"/><rect x="190" y="196" width="128" height="12" rx="6" fill="#e7b864"/><rect x="190" y="230" width="98" height="12" rx="6" fill="#e7b864"/><rect x="190" y="264" width="116" height="12" rx="6" fill="#e7b864"/><rect x="190" y="298" width="84" height="12" rx="6" fill="#e7b864"/></g></g>
 </svg>

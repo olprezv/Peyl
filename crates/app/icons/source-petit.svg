@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- Peyl, version simplifiée pour 32 px et moins (voir source.svg). -->
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1e2244"/><stop offset="1" stop-color="#080a18"/></linearGradient></defs>
+<rect x="0" y="0" width="512" height="512" rx="96" fill="url(#bg)"/>
+<g transform="rotate(-14 256 470)"><rect x="130" y="96" width="232" height="320" rx="26" fill="#5d64a6"/></g>
+<g transform="translate(34 -36) rotate(14 256 460)"><rect x="130" y="96" width="232" height="320" rx="26" fill="#ffe3a0"/><rect x="164" y="190" width="150" height="30" rx="15" fill="#e7b864"/><rect x="164" y="250" width="116" height="30" rx="15" fill="#e7b864"/></g>
+</svg>
