@@ -15,8 +15,10 @@ suivis par git (l'auteur n'a pas dit quoi en faire).
 - **Nouveau nom et meilleur logo** : réponses de l'auteur (2026-12-03) : un mot court
   comme Norl ou Cairn, neutre ou avec un sens (comme cairn) ; nom propre court ; sans
   lien avec Norl. Planche de six propositions avec logos (Varde, Glane, Lode, Balise,
-  Scrin, Kist) : https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx . En attente du
-  choix (ou d'autres pistes). Ne changer que le nom affiché (fenêtre, menu Démarrer,
+  Scrin, Kist) : https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx . Tous refusés
+  (« trop de vrais mots ») : l'auteur veut un mot **inventé**, pour le son seulement,
+  une ou deux syllabes. Deuxième tour sur la même planche : Tirn, Kelm, Aurn, Peyl,
+  Wenn, Ovel, Sorne, Ilmo, Voro, Maelo. En attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
   installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
   `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
   Norl-Launc ne trouve plus `noms.ixn`. Disponibilité des noms pas vérifiée.
