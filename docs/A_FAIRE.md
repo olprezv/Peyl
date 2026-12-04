@@ -12,16 +12,19 @@ partie. `PISTES.md`, `PISTES-ECOSYSTEME.md` et `docs/marche-2026-11-22.md` reste
 suivis par git (l'auteur n'a pas dit quoi en faire).
 
 **Prochaine session (demandé le 2026-12-03)** :
-- **Nouveau nom et meilleur logo** : questions puis maquettes. Questions posées, sans
-  réponse : français ou anglais ; descriptif ou nom propre court ; lien avec Norl ;
-  formes et couleurs. Proposition : ne changer que le nom affiché (fenêtre, menu
-  Démarrer, installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
+- **Nouveau nom et meilleur logo** : réponses de l'auteur (2026-12-03) : un mot court
+  comme Norl ou Cairn, neutre ou avec un sens (comme cairn) ; nom propre court ; sans
+  lien avec Norl. Planche de six propositions avec logos (Varde, Glane, Lode, Balise,
+  Scrin, Kist) : https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx . En attente du
+  choix (ou d'autres pistes). Ne changer que le nom affiché (fenêtre, menu Démarrer,
+  installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
   `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
-  Norl-Launc ne trouve plus `noms.ixn`.
-- Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : 841 fichiers « créés » ce
-  jour-là, donc tous rangés au 12/11 en vue « Par date » (arrivée). L'index les a bien.
-  Contournement : le menu « Modification ». Proposé, sans réponse : prendre la date de
-  modification pour les fichiers créés en bloc dans la même minute.
+  Norl-Launc ne trouve plus `noms.ixn`. Disponibilité des noms pas vérifiée.
+- Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : **fait le 2026-12-03** (accord
+  de l'auteur) : `settleArrivals` (`ui/src/explorer/groups.ts`) prend la date de
+  modification des fichiers créés en bloc (20 ou plus dans la même minute) et modifiés
+  avant leur création. Sur `D:\Basics` : 495 fichiers sur 544 retrouvent leur date.
+  Pas encore vu dans la vraie application (réinstaller).
 
 **Jalon 21, partie catalogue, terminé (2026-11-30)** (`docs/jalon21.md`, branche `jalon21`
 fusionnée dans `main`, rien de poussé) : à la demande de Norl-Launc
