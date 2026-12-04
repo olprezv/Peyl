@@ -14,6 +14,11 @@ import type { DownloadProgress, EntryView } from "../api";
 
 export type GroupMode = "date" | "journal";
 
+/** Jalon 23 : la date qui range les fichiers. `arrival` (création sur ce
+ * disque, Téléchargements) ou `modified` (dernière modification, les autres
+ * dossiers par défaut). */
+export type DateBasis = "arrival" | "modified";
+
 const DAY = 86_400_000;
 
 /** La clé d'un chemin dans une table de progression. */
@@ -53,6 +58,11 @@ export function progressRatio(p: DownloadProgress): number | null {
  * modification (date de création inconnue). */
 export function arrival(e: EntryView): number {
   return e.created > 0 ? e.created : e.modified;
+}
+
+/** La date qui range `e` selon `basis`. */
+export function dateOf(e: EntryView, basis: DateBasis = "arrival"): number {
+  return basis === "modified" ? e.modified : arrival(e);
 }
 
 /** Extensions des téléchargements inachevés (Chrome, Edge, Firefox, Opera, Safari). */
@@ -257,13 +267,21 @@ export interface LayoutState {
   lastVisit: number | null;
   /** Téléchargements en cours (`pathKey` → progression). */
   progress?: ReadonlyMap<string, DownloadProgress>;
+  /** La date qui range (jalon 23) ; l'arrivée par défaut. */
+  basis?: DateBasis;
 }
 
 /** Les clés à ouvrir pour que `e` soit visible : son groupe (à déplier), ses
  * copies et son repère de la frise (à déplier). Pour sélectionner un fichier
  * qui était replié (après un renommage, « Montrer dans le dossier »). */
-export function keysOf(e: EntryView, mode: GroupMode, now: number, progress?: ReadonlyMap<string, DownloadProgress>): { group: string; version: string; seg: string } {
-  const t = arrival(e);
+export function keysOf(
+  e: EntryView,
+  mode: GroupMode,
+  now: number,
+  progress?: ReadonlyMap<string, DownloadProgress>,
+  basis: DateBasis = "arrival",
+): { group: string; version: string; seg: string } {
+  const t = dateOf(e, basis);
   const group = e.dir ? "dirs" : inProgress(e, progress) ? "partial" : mode === "journal" ? segment(t, now).key : period(t, now).key;
   return { group, version: e.dir ? "" : versionKey(e.name), seg: `seg:${group}` };
 }
@@ -279,9 +297,14 @@ interface Group {
   items: EntryView[];
 }
 
-const byArrival = (a: EntryView, b: EntryView) => arrival(b) - arrival(a) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const byDate = (basis: DateBasis) => (a: EntryView, b: EntryView) =>
+  dateOf(b, basis) - dateOf(a, basis) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const byArrival = byDate("arrival");
 
 export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutState): Layout {
+  const basis = st.basis ?? "arrival";
+  const when = (e: EntryView) => dateOf(e, basis);
+  const byArrival = byDate(basis);
   const partial: EntryView[] = [];
   const dirs: EntryView[] = [];
   const files: EntryView[] = [];
@@ -312,7 +335,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
     groups.push({ key: "partial", label: "En cours", seg: { key: "partial", big: "…", small: "en cours", foldable: false }, items: partial });
   }
   for (const f of shown) {
-    const t = arrival(f);
+    const t = when(f);
     const seg = mode === "journal" ? segment(t, st.now) : null;
     const p = seg ? { key: seg.key, label: seg.big } : period(t, st.now);
     const last = groups[groups.length - 1];
@@ -321,7 +344,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
   }
   if (dirs.length) groups.push({ key: "dirs", label: "Dossiers", seg: null, items: dirs });
 
-  const fresh = (e: EntryView) => st.lastVisit !== null && arrival(e) > st.lastVisit;
+  const fresh = (e: EntryView) => st.lastVisit !== null && when(e) > st.lastVisit;
   const entries: EntryView[] = [];
   const rows: Row[] = [];
   const familyKey = (e: EntryView) => (copiesOf.has(e.path) ? versionKey(e.name) : "");
@@ -336,7 +359,7 @@ export function layout(all: readonly EntryView[], mode: GroupMode, st: LayoutSta
       versionKey: version ? "" : familyKey(e),
       version,
       seg,
-      stamp: stampSeg ? journalStamp(arrival(e), stampSeg) : "",
+      stamp: stampSeg ? journalStamp(when(e), stampSeg) : "",
       progress: st.progress?.get(pathKey(e.path)) ?? null,
     };
   };

@@ -10,7 +10,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { family, type EntryView, type SortBy } from "../api";
 import * as dnd from "./dnd";
 import { date, fullDate, indexLabel, kind, size } from "./format";
-import { arrival, arrivalLabel, progressLabel, progressRatio, type GroupMode, type Layout, type Row } from "./groups";
+import { arrival, arrivalLabel, dateOf, progressLabel, progressRatio, type DateBasis, type GroupMode, type Layout, type Row } from "./groups";
 import { icons, want } from "./icons";
 
 const props = defineProps<{
@@ -21,6 +21,8 @@ const props = defineProps<{
   groupMode?: GroupMode | null;
   /** L'heure de la mise en page (dates relatives : « il y a 2 h »). */
   now?: number;
+  /** La date qui range (jalon 23) : arrivée ou modification. */
+  basis?: DateBasis;
   selected: Set<string>;
   cursor: number;
   renaming: string | null;
@@ -66,6 +68,9 @@ const rowOf = computed(() => {
 });
 const journal = computed(() => !!props.layout && props.groupMode === "journal");
 const grouped = computed(() => !!props.layout);
+const freshTitle = computed(() =>
+  props.basis === "modified" ? "Modifié depuis ta dernière visite" : "Arrivé depuis ta dernière visite",
+);
 
 function rowKey(r: Row, i: number): string {
   switch (r.kind) {
@@ -92,7 +97,7 @@ function countLabel(count: number, bytes: number): string {
 
 /** La date de la colonne : l'arrivée, rangée par date ; sinon la modification. */
 function when(entry: EntryView): string {
-  return grouped.value ? arrivalLabel(arrival(entry), props.now ?? Date.now()) : date(entry.modified);
+  return grouped.value ? arrivalLabel(dateOf(entry, props.basis), props.now ?? Date.now()) : date(entry.modified);
 }
 
 function whenTitle(entry: EntryView): string {
@@ -257,7 +262,7 @@ function typeOf(entry: EntryView): string {
 
 const columns = computed<Array<{ key: SortBy; label: string; cls: string }>>(() => [
   { key: "name", label: "Nom", cls: "c-name" },
-  { key: "modified", label: grouped.value ? "Arrivé" : "Modifié", cls: "c-date" },
+  { key: "modified", label: grouped.value && props.basis !== "modified" ? "Arrivé" : "Modifié", cls: "c-date" },
   { key: "kind", label: "Type", cls: "c-kind" },
   { key: "size", label: "Taille", cls: "c-size" },
 ]);
@@ -359,11 +364,11 @@ defineExpose({ reveal, toTop });
             <span class="rail"></span>
             <span class="c-stamp">
               {{ row.stamp }}
-              <i v-if="row.fresh" class="fresh" title="Arrivé depuis ta dernière visite"></i>
+              <i v-if="row.fresh" class="fresh" :title="freshTitle"></i>
             </span>
           </template>
           <span class="c-name">
-            <i v-if="row.fresh && !journal" class="fresh" title="Arrivé depuis ta dernière visite"></i>
+            <i v-if="row.fresh && !journal" class="fresh" :title="freshTitle"></i>
             <img v-if="icons.get(entry.icon)?.image" class="ico" :src="icons.get(entry.icon)!.image!" alt="" />
             <svg v-else-if="entry.dir" class="ico folder" viewBox="0 0 20 20" aria-hidden="true">
               <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />

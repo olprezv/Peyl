@@ -47,9 +47,9 @@ import Steps from "./Steps.vue";
 import TransferPanel from "./TransferPanel.vue";
 import Viewer from "./Viewer.vue";
 import * as dnd from "./dnd";
-import { folderPrefs, lastVisit, recordVisit, saveFolderPrefs, type FolderView } from "./folderPrefs";
+import { folderPrefs, isDateView, lastVisit, recordVisit, saveFolderPrefs, type FolderView } from "./folderPrefs";
 import { size } from "./format";
-import { keysOf, layout as groupLayout, pathKey, type GroupMode, type Layout } from "./groups";
+import { keysOf, layout as groupLayout, pathKey, type DateBasis, type GroupMode, type Layout } from "./groups";
 import { forget, nextGeneration } from "./thumbs";
 
 // --- Réglages de la vue, gardés d'une ouverture à l'autre (confort seulement :
@@ -125,7 +125,13 @@ const canBack = computed(() => (tab.value?.back.length ?? 0) > 0);
 const canForward = computed(() => (tab.value?.forward.length ?? 0) > 0);
 const notice = ref<{ text: string; error: boolean } | null>(null);
 const loading = ref(false);
-const pane = ref<{ reveal: (i: number) => void; toTop: () => void; columns?: () => number } | null>(null);
+const pane = ref<{
+  reveal: (i: number) => void;
+  toTop: () => void;
+  columns?: () => number;
+  /** Jalon 23 : la tuile `rows` rangées plus bas (ou plus haut), dans une grille aux sections inégales. */
+  vertical?: (index: number, rows: number) => number;
+} | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
 const addressInput = ref<HTMLInputElement | null>(null);
 const editingAddress = ref(false);
@@ -137,7 +143,7 @@ const viewing = ref(false);
 // rangé par date, les autres suivent la vue commune (`viewMode`).
 const isDownloads = (dir: string | undefined) =>
   !!dir && !!homeView.value?.downloads && norm(dir) === norm(homeView.value.downloads);
-const here = ref<{ dir: string; view: FolderView | undefined; collapsed: Set<string> } | null>(null);
+const here = ref<{ dir: string; view: FolderView | undefined; collapsed: Set<string>; basis?: DateBasis } | null>(null);
 const view = computed<FolderView>(() => {
   const dir = listing.value?.dir;
   // Une mesure impose sa vue partout (jalon 17).
@@ -145,8 +151,18 @@ const view = computed<FolderView>(() => {
   if (here.value?.dir === dir && here.value.view) return here.value.view;
   return isDownloads(dir) ? "date" : viewMode.value;
 });
-const isGrid = computed(() => view.value === "large" || view.value === "small" || view.value === "compact");
-const groupMode = computed<GroupMode | null>(() => (view.value === "date" || view.value === "journal" ? view.value : null));
+const isGrid = computed(() => view.value === "large" || view.value === "small" || view.value === "compact" || view.value === "dategrid");
+const groupMode = computed<GroupMode | null>(() =>
+  view.value === "journal" ? "journal" : view.value === "date" || view.value === "dategrid" ? "date" : null,
+);
+/** Jalon 23 : la date qui range ce dossier. Téléchargements : l'arrivée ; les
+ * autres : la modification (la date d'un cours copié d'une clé n'est pas son
+ * arrivée). Retenue pour le dossier quand on la change. */
+const basis = computed<DateBasis>(() => {
+  const dir = listing.value?.dir;
+  if (here.value?.dir === dir && here.value?.basis) return here.value.basis;
+  return isDownloads(dir) ? "arrival" : "modified";
+});
 /** Copies et repères de la frise dépliés : oubliés en changeant de dossier. */
 const expanded = ref(new Set<string>());
 /** La visite précédente du dossier affiché. */
@@ -233,19 +249,34 @@ const grouped = computed<Layout | null>(() => {
     expanded: expanded.value,
     lastVisit: previousVisit.value,
     progress: progress.value,
+    basis: basis.value,
   });
 });
+
+/** Ce que retient un dossier, avec ses groupes repliés `collapsed`. */
+function remember(dir: string, view: FolderView | undefined, collapsed: Set<string>, b?: DateBasis) {
+  here.value = { dir, view, collapsed, basis: b };
+  saveFolderPrefs(dir, { view, collapsed: [...collapsed], basis: b });
+}
+
+/** Change la date qui range ce dossier (jalon 23). */
+function setBasis(next: DateBasis) {
+  const dir = listing.value?.dir;
+  if (!dir) return;
+  const h = here.value?.dir === dir ? here.value : null;
+  remember(dir, h?.view ?? view.value, new Set(), next);
+  keepCursor();
+}
 
 /** Change la vue. Une vue par date, ou un dossier qui a déjà la sienne
  * (Téléchargements compris) : retenue pour ce dossier. Sinon : la vue commune. */
 function setView(next: FolderView) {
   const dir = listing.value?.dir;
   const own = here.value?.dir === dir ? here.value?.view : undefined;
-  if (dir && !atHome.value && (next === "date" || next === "journal" || own || isDownloads(dir))) {
-    const collapsed = here.value?.dir === dir ? here.value.collapsed : new Set<string>();
-    here.value = { dir, view: next, collapsed };
-    saveFolderPrefs(dir, { view: next, collapsed: [...collapsed] });
-    if (next === "date" || next === "journal") recordVisit(dir);
+  if (dir && !atHome.value && (isDateView(next) || own || isDownloads(dir))) {
+    const h = here.value?.dir === dir ? here.value : null;
+    remember(dir, next, h?.collapsed ?? new Set<string>(), h?.basis);
+    if (isDateView(next)) recordVisit(dir);
     return;
   }
   viewMode.value = next as ViewMode;
@@ -258,8 +289,7 @@ function toggleCollapse(key: string) {
   const collapsed = new Set(h?.dir === dir ? h.collapsed : []);
   if (collapsed.has(key)) collapsed.delete(key);
   else collapsed.add(key);
-  here.value = { dir, view: h?.dir === dir ? h.view : undefined, collapsed };
-  saveFolderPrefs(dir, { view: here.value.view, collapsed: [...collapsed] });
+  remember(dir, h?.dir === dir ? h.view : undefined, collapsed, h?.dir === dir ? h.basis : undefined);
   keepCursor();
 }
 
@@ -289,12 +319,11 @@ function unfold(path: string) {
   if (!l || !mode) return;
   const entry = l.entries.find((e) => e.path.toLowerCase() === path.toLowerCase());
   if (!entry) return;
-  const keys = keysOf(entry, mode, now.value, progress.value);
+  const keys = keysOf(entry, mode, now.value, progress.value, basis.value);
   if (here.value?.dir === l.dir && here.value.collapsed.has(keys.group)) {
     const collapsed = new Set(here.value.collapsed);
     collapsed.delete(keys.group);
-    here.value = { ...here.value, collapsed };
-    saveFolderPrefs(l.dir, { view: here.value.view, collapsed: [...collapsed] });
+    remember(l.dir, here.value.view, collapsed, here.value.basis);
   }
   expanded.value = new Set([...expanded.value, keys.version, keys.seg]);
 }
@@ -363,7 +392,7 @@ async function load(path: string, how: LoadOptions = {}) {
     // Jalon 22 : la vue retenue de ce dossier, et sa visite précédente.
     if (!same) {
       const prefs = folderPrefs(next.dir);
-      here.value = { dir: next.dir, view: prefs.view, collapsed: new Set(prefs.collapsed) };
+      here.value = { dir: next.dir, view: prefs.view, collapsed: new Set(prefs.collapsed), basis: prefs.basis };
       expanded.value = new Set();
       previousVisit.value = lastVisit(next.dir);
     }
@@ -1099,19 +1128,26 @@ function onKey(e: KeyboardEvent) {
     }
     const cols = columns();
     const grid = isGrid.value;
+    // Jalon 23 : une grille groupée a des rangées incomplètes ; elle dit
+    // elle-même quelle tuile est au-dessus ou au-dessous.
+    const vertical = (rows: number) => {
+      const at = Math.max(0, cursor.value);
+      const to = grid && pane.value?.vertical ? pane.value.vertical(at, rows) : at + rows * cols;
+      move(to - at, e.shiftKey);
+    };
     switch (k) {
       case "ArrowDown":
-        return move(cols, e.shiftKey), true;
+        return vertical(1), true;
       case "ArrowUp":
-        return move(-cols, e.shiftKey), true;
+        return vertical(-1), true;
       case "ArrowRight":
         return grid ? (move(1, e.shiftKey), true) : false;
       case "ArrowLeft":
         return grid ? (move(-1, e.shiftKey), true) : false;
       case "PageDown":
-        return move(grid ? cols * 3 : 15, e.shiftKey), true;
+        return grid ? vertical(3) : move(15, e.shiftKey), true;
       case "PageUp":
-        return move(grid ? -cols * 3 : -15, e.shiftKey), true;
+        return grid ? vertical(-3) : move(-15, e.shiftKey), true;
       case "Home":
         return move(-entries.value.length, e.shiftKey), true;
       case "End":
@@ -1399,16 +1435,27 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12" /></svg>
             </button>
           </div>
-          <!-- Jalon 22 : rangé par date d'arrivée, en groupes ou en frise ; retenu pour ce dossier. -->
+          <!-- Jalon 22 : rangé par date, en groupes ou en frise ; jalon 23 : aussi en vignettes. Retenu pour ce dossier. -->
           <div class="seg" role="group" aria-label="Rangement par date">
-            <button :class="{ on: view === 'date' }" :aria-pressed="view === 'date'" title="Par date d'arrivée : Aujourd'hui, Hier, Semaine dernière…" aria-label="Par date" @click="setView('date')">
+            <button :class="{ on: view === 'date' }" :aria-pressed="view === 'date'" title="Par date : Aujourd'hui, Hier, Semaine dernière…" aria-label="Par date" @click="setView('date')">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4.5h6M6 8h11M6 11h11M3 14.5h6M6 17.5h11" /></svg>
             </button>
             <button :class="{ on: view === 'journal' }" :aria-pressed="view === 'journal'" title="Journal : une frise, jour par jour" aria-label="Journal" @click="setView('journal')">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2.5v15M9.5 5h7.5M9.5 12h7.5" /><circle cx="6" cy="5" r="1.8" /><circle cx="6" cy="12" r="1.8" /></svg>
             </button>
+            <button :class="{ on: view === 'dategrid' }" :aria-pressed="view === 'dategrid'" title="Par date, en vignettes" aria-label="Par date, en vignettes" @click="setView('dategrid')">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3.5h6" /><rect x="3" y="6" width="4" height="4" /><rect x="8.5" y="6" width="4" height="4" /><rect x="14" y="6" width="3" height="4" /><path d="M3 12.5h6" /><rect x="3" y="14.5" width="4" height="3" /></svg>
+            </button>
           </div>
-          <label v-if="isGrid" class="sort">
+          <!-- Jalon 23 : la date qui range (arrivée sur ce disque, ou dernière modification). -->
+          <label v-if="groupMode" class="sort">
+            <span class="visually-hidden">Ranger selon</span>
+            <select :value="basis" aria-label="Ranger selon" title="La date qui range les fichiers" @change="setBasis(($event.target as HTMLSelectElement).value as DateBasis)">
+              <option value="arrival">Arrivée</option>
+              <option value="modified">Modification</option>
+            </select>
+          </label>
+          <label v-if="isGrid && !groupMode" class="sort">
             <span class="visually-hidden">Trier par</span>
             <select :value="sortValue" aria-label="Trier par" @change="setSort(($event.target as HTMLSelectElement).value)">
               <option value="name:asc">Nom</option>
@@ -1485,8 +1532,13 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           :renaming="renaming"
           :cut="cutSet"
           :dir="listing?.dir ?? ''"
-          :tiles="view as 'large' | 'small' | 'compact'"
+          :tiles="view === 'dategrid' ? 'small' : (view as 'large' | 'small' | 'compact')"
           :thumbnails="previews.thumbnails"
+          :layout="view === 'dategrid' ? grouped : null"
+          :basis="basis"
+          :now="now"
+          @collapse="toggleCollapse"
+          @expand="toggleExpand"
           @pick="pick"
           @drag="onDrag"
           @drop="onDrop"
@@ -1506,6 +1558,7 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           :renaming="renaming"
           :layout="grouped"
           :group-mode="groupMode"
+          :basis="basis"
           :now="now"
           :sort="options.sort"
           :descending="options.descending"

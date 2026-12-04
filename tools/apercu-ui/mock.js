@@ -13,7 +13,7 @@
   // y impose une vue ; la dernière visite date d'hier, 18 h.
   const DL = "C:\\Users\\camille\\Downloads";
   const startDir = q.get("dl") ? DL : q.get("deep") ? DEEP : q.get("root") ? ROOT() : T;
-  if (q.get("dlview")) localStorage.setItem("indexfiles.explorer.folders", JSON.stringify({ [DL.toLowerCase()]: { view: q.get("dlview"), collapsed: q.get("dlclosed") ? q.get("dlclosed").split(",") : [] } }));
+  if (q.get("dlview")) localStorage.setItem("indexfiles.explorer.folders", JSON.stringify({ [DL.toLowerCase()]: { view: q.get("dlview"), collapsed: q.get("dlclosed") ? q.get("dlclosed").split(",") : [], basis: q.get("dlbasis") || undefined } }));
   { const y = new Date(); y.setDate(y.getDate() - 1); y.setHours(18, 20, 0, 0); localStorage.setItem("indexfiles.explorer.visits", JSON.stringify({ [DL.toLowerCase()]: y.getTime() })); }
   if (q.get("start") !== "home") {
     localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [null, T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [startDir], active: 0 }));
