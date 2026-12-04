@@ -110,6 +110,9 @@ struct AppState {
     /// Jalon 18 : la place de l'explorateur, suivie au fil des déplacements et
     /// enregistrée dans `fenetre.json` à sa fermeture.
     explorer_place: Mutex<Option<window_place::WindowPlace>>,
+    /// Jalon 23 : empreintes et verdicts des fichiers identiques (carte
+    /// Téléchargements), gardés d'un appel à l'autre.
+    duplicates: Arc<Mutex<indexfiles_core::duplicates::Finder>>,
 }
 
 #[derive(Serialize)]
@@ -365,6 +368,67 @@ fn downloads_progress() -> Vec<norl_progress::ProgressItem> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_millis() as f64);
     norl_progress::read(now)
+}
+
+/// Jalon 23 : des fichiers au contenu identique dans un dossier
+/// (Téléchargements), comparés octet par octet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DuplicatesView {
+    groups: Vec<DuplicateGroup>,
+    /// La lecture n'est pas finie (budget atteint) : redemander plus tard.
+    partial: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DuplicateGroup {
+    keep: String,
+    copies: Vec<String>,
+    size: u64,
+}
+
+/// La lecture se fait dans un thread à part, en priorité basse (CPU et
+/// disque) : la carte d'accueil ne doit pas gêner le reste de la machine.
+#[tauri::command(async)]
+fn downloads_duplicates(state: State<'_, AppState>, path: String) -> Result<DuplicatesView, String> {
+    use indexfiles_core::duplicates;
+    let dir = explorer::parse_location(&path)?;
+    let finder = Arc::clone(&state.duplicates);
+    let started = std::time::Instant::now();
+    let found = std::thread::Builder::new()
+        .name("doublons".into())
+        .spawn(move || {
+            let _ = indexfiles_core::watch::background_thread();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let candidates = duplicates::candidates_in(&dir, now).map_err(|e| e.to_string())?;
+            let mut finder = finder.lock().unwrap_or_else(|e| e.into_inner());
+            Ok::<_, String>(finder.find(&candidates, duplicates::Limits::default()))
+        })
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "la recherche de doublons a échoué".to_string())??;
+    trace(format_args!(
+        "doublons : {} groupe(s){} en {:?}",
+        found.groups.len(),
+        if found.partial { ", lecture à finir" } else { "" },
+        started.elapsed()
+    ));
+    let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    Ok(DuplicatesView {
+        groups: found
+            .groups
+            .iter()
+            .map(|g| DuplicateGroup {
+                keep: text(&g.keep),
+                copies: g.copies.iter().map(|c| text(c)).collect(),
+                size: g.size,
+            })
+            .collect(),
+        partial: found.partial,
+    })
 }
 
 /// Jalon 22 : le contenu d'un dossier, **sans** le surveiller ni changer le
@@ -1281,6 +1345,7 @@ fn main() {
                 icons: Icons::default(),
                 thumbs: Arc::new(thumbs::Thumbnails::new(Some(paths.thumbs()))),
                 media: Arc::new(media::MediaFiles::new()),
+                duplicates: Arc::default(),
                 home: Mutex::new(home::HomeConfig::load(&paths.home())),
                 explorer_place: Mutex::new(window_place::WindowPlace::load(&paths.window_place())),
                 transfers: Transfers::default(),
@@ -1349,6 +1414,7 @@ fn main() {
             explorer_list,
             explorer_peek,
             downloads_progress,
+            downloads_duplicates,
             explorer_places,
             explorer_search,
             explorer_snippets,

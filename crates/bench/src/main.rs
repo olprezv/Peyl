@@ -122,6 +122,9 @@ enum Command {
         #[arg(long)]
         scope: Option<PathBuf>,
     },
+    /// Jalon 23 : fichiers au contenu identique dans un dossier (lecture
+    /// seule) : premier passage, puis passage suivant (tout en mémoire).
+    Duplicates { dir: PathBuf },
     /// Mesure l'ouverture de l'index, les requêtes et les extraits.
     Search {
         #[arg(long)]
@@ -170,11 +173,41 @@ fn main() {
             open_only,
             scope,
         } => run_names(&dirs, &index_dir, runs, open_only, scope.as_deref()),
+        Command::Duplicates { dir } => run_duplicates(&dir),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");
         std::process::exit(1);
     }
+}
+
+fn run_duplicates(dir: &Path) -> Result<(), String> {
+    use indexfiles_core::duplicates::{Finder, Limits, candidates_in};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let start = Instant::now();
+    let candidates = candidates_in(dir, now).map_err(|e| e.to_string())?;
+    println!(
+        "{} fichiers candidats, listés en {:?}",
+        candidates.len(),
+        start.elapsed()
+    );
+    let mut finder = Finder::new();
+    for pass in 1..=3 {
+        let start = Instant::now();
+        let found = finder.find(&candidates, Limits::default());
+        let copies: usize = found.groups.iter().map(|g| g.copies.len()).sum();
+        let bytes: u64 = found.groups.iter().map(|g| g.size * g.copies.len() as u64).sum();
+        println!(
+            "passage {pass} : {} groupes, {copies} copies en trop ({:.1} Mo){} en {:?}",
+            found.groups.len(),
+            bytes as f64 / 1e6,
+            if found.partial { ", lecture à finir" } else { "" },
+            start.elapsed()
+        );
+    }
+    Ok(())
 }
 
 fn run_compact(index_dir: &Path) -> Result<(), String> {

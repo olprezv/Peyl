@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod browse;
 pub mod clipboard;
+pub mod duplicates;
 pub mod extract;
 pub mod hash;
 pub mod icons;

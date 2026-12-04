@@ -7,7 +7,7 @@
 // Jalon 22 : la carte « Téléchargements » (derniers arrivés, en cours,
 // nettoyage, copies), masquable comme le reste.
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { api, downloadsProgress, explorer, family, home, homeConfig, type CardView, type DownloadProgress, type EntryView, type HomeItemView, type HomeView, type RecentView } from "../api";
+import { api, downloadsDuplicates, downloadsProgress, explorer, family, home, homeConfig, type CardView, type DownloadProgress, type Duplicates, type EntryView, type HomeItemView, type HomeView, type RecentView } from "../api";
 import * as dnd from "./dnd";
 import { lastVisit } from "./folderPrefs";
 import { date, size } from "./format";
@@ -58,7 +58,8 @@ async function readDownloads() {
       if (mine !== dlSeq) return;
       dlListingDir = dir;
       dlListedAt = t;
-    }
+      readDuplicates(dir);
+    } else if (dupes.value?.partial && !dupesBusy) readDuplicates(dir);
     dlSig = sig;
     const listing = { entries: dlListing };
     dlNow.value = t;
@@ -107,6 +108,41 @@ onUnmounted(() => {
 });
 
 const total = (list: { size: number }[]) => size(list.reduce((n, e) => n + e.size, 0));
+
+// --- Jalon 23 : fichiers au contenu identique (lus et comparés par le Rust,
+// en priorité basse ; un fichier inchangé n'est jamais relu).
+const dupes = ref<Duplicates | null>(null);
+let dupesBusy = false;
+
+async function readDuplicates(dir: string) {
+  if (dupesBusy) return;
+  dupesBusy = true;
+  try {
+    const found = await downloadsDuplicates(dir);
+    if (props.view?.downloads === dir) dupes.value = found;
+  } catch {
+    dupes.value = null;
+  } finally {
+    dupesBusy = false;
+  }
+}
+
+/** Les copies en trop (on garde un exemplaire de chaque groupe). */
+const extra = computed(() => {
+  const groups = dupes.value?.groups ?? [];
+  return {
+    paths: groups.flatMap((g) => g.copies),
+    bytes: groups.reduce((n, g) => n + g.size * g.copies.length, 0),
+    groups: groups.length,
+  };
+});
+
+/** Les copies « (1) » qui ne sont pas des doublons sûrs (contenu différent,
+ * ou pas encore comparé). */
+const nameCopies = computed(() => {
+  const sure = new Set([...extra.value.paths, ...(dupes.value?.groups ?? []).map((g) => g.keep)].map(pathKey));
+  return (dl.value?.copies ?? []).filter((e) => !sure.has(pathKey(e.path)));
+});
 
 function toggleDownloads() {
   const next = copy();
@@ -433,7 +469,7 @@ function used(free: number | null, total: number | null): number | null {
           </button>
           <p v-if="!dl.partial.length && !dl.recent.length" class="empty">Rien de téléchargé pour l'instant.</p>
         </div>
-        <div v-if="dl.installers.length || dl.copies.length" class="dl-side">
+        <div v-if="dl.installers.length || nameCopies.length || extra.paths.length" class="dl-side">
           <div v-if="dl.installers.length" class="dl-tip">
             <b>Nettoyage</b>
             <span>
@@ -445,14 +481,25 @@ function used(free: number | null, total: number | null): number | null {
               <button class="secondary" @click="pick(dl.installers.map((e) => e.path), true)">Mettre à la Corbeille…</button>
             </span>
           </div>
-          <div v-if="dl.copies.length" class="dl-tip">
+          <div v-if="extra.paths.length" class="dl-tip">
             <b>Doublons</b>
             <span>
-              {{ dl.copies.length }} copie{{ dl.copies.length > 1 ? "s" : "" }} « (1) », « (2) »… d'un nom téléchargé plus récemment
-              ({{ total(dl.copies) }})
+              {{ extra.paths.length }} fichier{{ extra.paths.length > 1 ? "s" : "" }} identique{{ extra.paths.length > 1 ? "s" : "" }} à un autre, octet par octet
+              ({{ size(extra.bytes) }}) ; un exemplaire de chacun est gardé
             </span>
             <span class="dl-actions">
-              <button class="secondary" @click="pick(dl.copies.map((e) => e.path), false)">Voir</button>
+              <button class="secondary" @click="pick(extra.paths, false)">Voir</button>
+              <button class="secondary" @click="pick(extra.paths, true)">Mettre à la Corbeille…</button>
+            </span>
+          </div>
+          <div v-if="nameCopies.length" class="dl-tip">
+            <b>{{ extra.paths.length ? "Même nom" : "Doublons" }}</b>
+            <span>
+              {{ nameCopies.length }} copie{{ nameCopies.length > 1 ? "s" : "" }} « (1) », « (2) »… d'un nom téléchargé plus récemment
+              ({{ total(nameCopies) }})
+            </span>
+            <span class="dl-actions">
+              <button class="secondary" @click="pick(nameCopies.map((e) => e.path), false)">Voir</button>
             </span>
           </div>
         </div>

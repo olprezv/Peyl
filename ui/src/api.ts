@@ -270,6 +270,20 @@ export interface DownloadProgress {
 /** Les téléchargements de Norl en cours (lus sur le disque). */
 export const downloadsProgress = () => invoke<DownloadProgress[]>("downloads_progress");
 
+/** Jalon 23 : fichiers au contenu identique (comparés octet par octet) ;
+ * `keep` est celui qu'on garde (le nom d'origine, sinon le premier arrivé). */
+export interface DuplicateGroup {
+  keep: string;
+  copies: string[];
+  size: number;
+}
+export interface Duplicates {
+  groups: DuplicateGroup[];
+  /** Lecture pas finie : redemander plus tard. */
+  partial: boolean;
+}
+export const downloadsDuplicates = (path: string) => invoke<Duplicates>("downloads_duplicates", { path });
+
 /** Ce que l'explorateur ouvre à sa création : un chemin, ou l'accueil
  * (`--explorer --home`). */
 export type ExploreTarget = { kind: "path"; path: string } | { kind: "home" };

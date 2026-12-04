@@ -156,6 +156,14 @@
     explorer_list: (a) => listing(a.path),
     explorer_peek: (a) => listing(a.path),
     // Après le jalon 22 : un téléchargement de Norl en cours (nom final), un en pause, un qui attend « Garder ».
+    // Jalon 23 : contenu identique (inventé) : deux copies du sujet, une de Mesures.
+    downloads_duplicates: () => ({
+      groups: [
+        { keep: DL + "\sujet_projet.pdf", copies: [DL + "\sujet_projet (1).pdf", DL + "\TP5_enonce.pdf"], size: 2_663_000 },
+        { keep: DL + "\Mesures.xlsx", copies: [DL + "\Mesures (1).xlsx"], size: 22_000 },
+      ],
+      partial: false,
+    }),
     downloads_progress: () => [
       { path: DL + "\\slides_cours7.pptx", filename: "slides_cours7.pptx", received: 1_300_000, total: 4_000_000, speed: 600_000, state: "progressing", startTime: Date.now() - 4000, awaiting: false },
       { path: DL + "\\photo_tableau.png", filename: "photo_tableau.png", received: 900_000, total: 2_100_000, speed: 0, state: "paused", startTime: Date.now() - 9000, awaiting: false },
