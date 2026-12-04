@@ -23,7 +23,9 @@ suivis par git (l'auteur n'a pas dit quoi en faire).
   logo simples (monogrammes) refusées : l'auteur veut « un vrai logo, comme avec Norl »
   (planche « Logos Norl » : une planche par idée, puis variantes de l'idée retenue,
   puis petite version simplifiée). Série 1 sur la planche de Peyl : Luciole, Perle,
-  Galet, Feuillets, Lanterne, Alvéoles, Boussole, Taupe, Cristal. En attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
+  Galet, Feuillets, Lanterne, Alvéoles, Boussole, Taupe, Cristal. **Feuillets retenu** ;
+  six variantes F1 à F6 (Atelier, Nuit, Intercalaires, Éventail, Envol, Facettes) en
+  attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
   installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
   `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
   Norl-Launc ne trouve plus `noms.ixn`. Disponibilité des noms pas vérifiée.
