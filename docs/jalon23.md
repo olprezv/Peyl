@@ -296,7 +296,7 @@ Les quasi-copies (même taille, même début, dernier octet différent) sont bie
 - `npm test` (dans `ui/`) : 19 tests, dont 7 nouveaux (`basis_grid.test.ts` : date
   choisie, nouveaux et trait, `keysOf`, place des tuiles, flèches sur rangées inégales,
   groupe replié, recherche dichotomique).
-- CI : Linux et interface verts ; Windows : voir section 2.
+- CI : les trois tâches vertes (Windows après la correction de la section 2).
 
 ## 10. Pas vérifié dans la vraie application
 
