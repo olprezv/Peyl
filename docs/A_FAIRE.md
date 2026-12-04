@@ -18,7 +18,10 @@ suivis par git (l'auteur n'a pas dit quoi en faire).
   Scrin, Kist) : https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx . Tous refusés
   (« trop de vrais mots ») : l'auteur veut un mot **inventé**, pour le son seulement,
   une ou deux syllabes. Deuxième tour sur la même planche : Tirn, Kelm, Aurn, Peyl,
-  Wenn, Ovel, Sorne, Ilmo, Voro, Maelo. En attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
+  Wenn, Ovel, Sorne, Ilmo, Voro, Maelo. **Nom choisi : Peyl** (2026-12-03 ; aucun
+  logiciel ni marque à ce nom trouvé, les plus proches : Pley, Peyleiy). Six pistes de
+  logo sur la même planche (loupe, intercalaire, marches, trait et point, page, mot) :
+  en attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
   installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
   `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
   Norl-Launc ne trouve plus `noms.ixn`. Disponibilité des noms pas vérifiée.
