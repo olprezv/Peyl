@@ -1125,15 +1125,22 @@ fn save_names(slot: &NameSlot, index_dir: &Path) {
         None => return,
     };
     let encoded = started.elapsed();
-    match image.and_then(|image| image.save(index_dir)) {
-        Ok(saved) => crate::trace(format_args!(
-            "catalogue des noms écrit : {} entrées, {} octets, génération {}, {:?} sous le verrou, {:?} en tout",
-            saved.entries,
-            saved.bytes,
-            saved.generation,
-            encoded,
-            started.elapsed()
-        )),
+    match image.and_then(|image| image.save(index_dir).map(|saved| (image, saved))) {
+        Ok((image, saved)) => {
+            // Jalon 23 : l'image écrite devient la base du catalogue en
+            // mémoire (forme compacte) ; les changements arrivés pendant
+            // l'écriture sont rejoués par-dessus.
+            let rebased = write(slot).as_mut().is_some_and(|catalog| catalog.rebase(&image));
+            crate::trace(format_args!(
+                "catalogue des noms écrit : {} entrées, {} octets, génération {}, {:?} sous le verrou, {:?} en tout{}",
+                saved.entries,
+                saved.bytes,
+                saved.generation,
+                encoded,
+                started.elapsed(),
+                if rebased { ", base remplacée" } else { "" }
+            ))
+        }
         // Rien de visible : la recherche de l'application n'en dépend pas, et
         // la prochaine écriture réessaiera.
         Err(e) => crate::trace(format_args!("catalogue des noms non écrit : {e}")),

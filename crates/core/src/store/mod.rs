@@ -50,7 +50,7 @@ pub mod manifest;
 pub mod merge;
 pub mod reader;
 #[cfg(test)]
-mod roundtrip;
+pub(crate) mod roundtrip;
 pub mod segment;
 pub mod strtable;
 pub mod varint;
