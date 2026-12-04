@@ -601,6 +601,8 @@ mod tests {
         assert_eq!(report.items.len(), 1);
     }
 
+    // Annulation par la progression de CopyFileExW (ailleurs : std::fs::copy, sans progression).
+    #[cfg(windows)]
     #[test]
     fn annulation_d_une_copie() {
         let base = temp("annulation-copie");

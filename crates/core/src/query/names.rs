@@ -18,12 +18,15 @@
 //! l'index (segments, `MANIFEST`) ne change pas.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
 use crate::analysis::normalize::{fold_accents, lowercase, lowercase_into};
 use crate::index::{DocId, FileStamp, IndexRead};
+use crate::store::catalog::{Builder, CatalogImage, Compact, top};
 use crate::walk;
 
 use super::filter::{self, Filters};
@@ -71,7 +74,7 @@ impl NameQuery {
 
 /// Le nom de `path`, en minuscules sans accents, dans `lower` ; un nom ASCII
 /// (le cas courant) n'alloue rien.
-fn fold_name<'a>(name: &str, lower: &'a mut String, folded: &'a mut String) -> &'a str {
+pub(crate) fn fold_name<'a>(name: &str, lower: &'a mut String, folded: &'a mut String) -> &'a str {
     lowercase_into(name, lower);
     if lower.is_ascii() {
         lower
@@ -158,8 +161,8 @@ pub struct ScanLimits {
 
 impl Default for ScanLimits {
     /// Le catalogue du dossier indexé : sans limite de temps ; deux millions
-    /// d'entrées au plus (environ 400 Mo), pour qu'un dossier démesuré ne
-    /// prenne pas toute la mémoire.
+    /// d'entrées au plus (environ 100 Mo depuis le jalon 23), pour qu'un
+    /// dossier démesuré ne prenne pas toute la mémoire.
     fn default() -> ScanLimits {
         ScanLimits {
             max_items: 2_000_000,
@@ -171,7 +174,7 @@ impl Default for ScanLimits {
 /// Les changements à porter au catalogue, préparés **hors du verrou** (ils
 /// lisent le disque) par [`Catalog::collect`], appliqués par
 /// [`Catalog::apply`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Patch {
     /// Chemins retirés, avec tout ce qu'ils contenaient.
     removed: Vec<PathBuf>,
@@ -179,15 +182,41 @@ pub struct Patch {
     added: Vec<Item>,
 }
 
-/// Tous les fichiers et dossiers sous une racine, triés par chemin.
+impl Patch {
+    fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+}
+
+/// Tous les fichiers et dossiers des dossiers indexés.
+///
+/// Jalon 23 : la **base** est la forme compacte de `noms.ixn`
+/// ([`Compact`], environ 45 octets par entrée au lieu de 300), construite
+/// pendant le parcours. Les changements vus par le watcher restent à part :
+///
+/// - `hidden` : les entrées de la base retirées (ou relues), une marque par
+///   entrée ;
+/// - `added` : les entrées relues sur le disque depuis, triées par chemin.
+///
+/// Une recherche lit les deux et fusionne les résultats. Les changements
+/// rejoignent la base à chaque écriture de `noms.ixn` ([`Catalog::rebase`],
+/// au plus une fois par minute dans l'application), ou d'eux-mêmes s'ils
+/// deviennent nombreux (lecture seule : pas d'écriture).
 #[derive(Debug, Clone)]
 pub struct Catalog {
     /// Les dossiers parcourus (jalon 18 : tous les dossiers indexés).
     roots: Vec<PathBuf>,
-    /// Triés par chemin (ordre des composants : le contenu d'un dossier suit
-    /// immédiatement le dossier).
-    items: Vec<Item>,
-    complete: bool,
+    base: Arc<Compact>,
+    /// Un numéro propre à cette base (voir [`Catalog::rebase`]).
+    base_id: u64,
+    /// Une marque par entrée de la base (vide tant que rien n'est retiré).
+    hidden: Vec<u64>,
+    hidden_count: usize,
+    /// Triées par chemin, sans doublon.
+    added: Vec<Item>,
+    /// Les changements appliqués depuis la base, dans l'ordre : rejoués
+    /// sur une nouvelle base faite avant les derniers d'entre eux.
+    log: Vec<Patch>,
 }
 
 /// Le chemin est-il à garder sous `root` (ni la racine elle-même, ni dans un
@@ -201,24 +230,33 @@ fn relevant(root: &Path, path: &Path, excludes: &[String]) -> bool {
     })
 }
 
-/// Parcourt `dir` (compris si `with_self`) : entrées ajoutées à `out`.
-/// Renvoie `false` si une borne a été atteinte.
+/// Parcourt `dir` (compris si `with_self`), en passant chaque entrée à
+/// `emit` ; `sorted` : dans l'ordre des chemins (chaque dossier trié par nom).
+/// Renvoie `false` si une borne a été atteinte (`count` entrées déjà vues).
+#[allow(clippy::too_many_arguments)]
 fn walk_into(
     dir: &Path,
     with_self: bool,
     excludes: &[String],
     limits: ScanLimits,
     start: Instant,
-    out: &mut Vec<Item>,
+    sorted: bool,
+    count: &mut usize,
+    emit: &mut dyn FnMut(Named) -> bool,
 ) -> bool {
-    let walker = WalkDir::new(dir)
-        .min_depth(usize::from(!with_self))
+    let mut walker = WalkDir::new(dir).min_depth(usize::from(!with_self));
+    if sorted {
+        // L'ordre de `Path` compare les composants un à un : un parcours en
+        // profondeur, chaque dossier trié par nom, le donne exactement.
+        walker = walker.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+    }
+    let walker = walker
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !walk::is_excluded(&e.file_name().to_string_lossy(), excludes));
     for entry in walker {
         // Un dossier illisible (accès refusé) est sauté, pas le parcours.
         let Ok(entry) = entry else { continue };
-        if out.len() >= limits.max_items || limits.budget.is_some_and(|b| start.elapsed() > b) {
+        if *count >= limits.max_items || limits.budget.is_some_and(|b| start.elapsed() > b) {
             return false;
         }
         let file_type = entry.file_type();
@@ -234,23 +272,46 @@ fn walk_into(
                 ..FileStamp::from_metadata(&m)
             },
         );
-        out.push(Item::new(Named {
+        if !emit(Named {
             path: entry.into_path(),
             is_dir,
             stamp,
-        }));
+        }) {
+            return false;
+        }
+        *count += 1;
     }
     true
 }
 
+/// Un numéro pour chaque base de catalogue créée dans ce processus.
+fn next_base_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Au-delà de ce nombre de changements gardés à part, ils rejoignent la base
+/// d'eux-mêmes (sans attendre une écriture de `noms.ixn`).
+fn rebase_threshold(base_len: usize) -> usize {
+    (base_len / 16).max(4096)
+}
+
 impl Catalog {
-    /// Un catalogue vide de `root` (en attendant le parcours).
-    pub fn empty(roots: &[PathBuf]) -> Catalog {
+    fn with_base(roots: &[PathBuf], base: Compact) -> Catalog {
         Catalog {
             roots: roots.to_vec(),
-            items: Vec::new(),
-            complete: false,
+            base: Arc::new(base),
+            base_id: next_base_id(),
+            hidden: Vec::new(),
+            hidden_count: 0,
+            added: Vec::new(),
+            log: Vec::new(),
         }
+    }
+
+    /// Un catalogue vide de `root` (en attendant le parcours).
+    pub fn empty(roots: &[PathBuf]) -> Catalog {
+        Catalog::with_base(roots, Compact::empty(roots, false))
     }
 
     /// Parcourt `root` (sans la racine elle-même), sans entrer dans les
@@ -262,61 +323,77 @@ impl Catalog {
     /// Comme [`Catalog::scan`], pour plusieurs dossiers (jalon 18 : les
     /// dossiers indexés, jamais l'un dans l'autre). Les bornes valent pour
     /// l'ensemble.
+    ///
+    /// Jalon 23 : le parcours est trié, et chaque entrée va directement dans
+    /// la forme compacte, sans liste intermédiaire de chemins complets.
     pub fn scan_roots(roots: &[PathBuf], excludes: &[String], limits: ScanLimits) -> Catalog {
-        let mut items = Vec::new();
+        let mut ordered: Vec<&PathBuf> = roots.iter().collect();
+        ordered.sort();
+        let mut builder = Builder::new(roots);
         let start = Instant::now();
-        let complete = roots
-            .iter()
-            .all(|root| walk_into(root, false, excludes, limits, start, &mut items));
-        items.sort_by(|a, b| a.named.path.cmp(&b.named.path));
-        Catalog {
-            roots: roots.to_vec(),
-            items,
-            complete,
-        }
+        let mut count = 0;
+        let mut emit = |named: Named| builder.push(&named.path, named.is_dir, named.stamp);
+        let complete = ordered
+            .into_iter()
+            .all(|root| walk_into(root, false, excludes, limits, start, true, &mut count, &mut emit));
+        Catalog::with_base(roots, builder.finish(complete))
     }
 
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }
 
-    /// Les entrées dans l'ordre des chemins, avec leur clé de recherche
-    /// (minuscules sans accents) : ce qu'écrit [`crate::store::catalog`].
-    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = (&Named, &str)> {
-        self.items.iter().map(|item| (&item.named, &*item.key))
-    }
-
     /// Un catalogue fait d'entrées données (tests : sans parcours du disque).
     #[cfg(test)]
-    pub(crate) fn from_named(roots: &[PathBuf], named: Vec<Named>, complete: bool) -> Catalog {
-        let mut items: Vec<Item> = named.into_iter().map(Item::new).collect();
-        items.sort_by(|a, b| a.named.path.cmp(&b.named.path));
-        items.dedup_by(|a, b| a.named.path == b.named.path);
-        Catalog {
-            roots: roots.to_vec(),
-            items,
-            complete,
+    pub(crate) fn from_named(roots: &[PathBuf], mut named: Vec<Named>, complete: bool) -> Catalog {
+        named.sort_by(|a, b| a.path.cmp(&b.path));
+        named.dedup_by(|a, b| a.path == b.path);
+        let mut builder = Builder::new(roots);
+        for n in &named {
+            assert!(builder.push(&n.path, n.is_dir, n.stamp));
         }
+        Catalog::with_base(roots, builder.finish(complete))
     }
 
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.base.len() - self.hidden_count + self.added.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.len() == 0
+    }
+
+    fn is_hidden(&self, j: usize) -> bool {
+        self.hidden.get(j / 64).is_some_and(|w| w & (1 << (j % 64)) != 0)
+    }
+
+    fn hide(&mut self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        if self.hidden.is_empty() {
+            self.hidden = vec![0; self.base.len().div_ceil(64)];
+        }
+        for j in range {
+            let (word, bit) = (j / 64, 1u64 << (j % 64));
+            if self.hidden[word] & bit == 0 {
+                self.hidden[word] |= bit;
+                self.hidden_count += 1;
+            }
+        }
     }
 
     /// `path` (casse du disque) est-il dans le catalogue ?
     pub fn contains(&self, path: &Path) -> bool {
-        self.items
+        self.added
             .binary_search_by(|item| item.named.path.as_path().cmp(path))
             .is_ok()
+            || self.base.find(path).is_some_and(|j| !self.is_hidden(j))
     }
 
     /// Faux si le parcours a été arrêté par une borne.
     pub fn is_complete(&self) -> bool {
-        self.complete
+        self.base.is_complete()
     }
 
     /// Relit sur le disque les chemins `changed` (donnés par le watcher) :
@@ -331,6 +408,7 @@ impl Catalog {
         changed.dedup();
         let mut patch = Patch::default();
         let start = Instant::now();
+        let mut count = 0;
         for path in changed {
             patch.removed.push(path.clone());
             match std::fs::symlink_metadata(path) {
@@ -341,7 +419,12 @@ impl Catalog {
                         excludes,
                         ScanLimits::default(),
                         start,
-                        &mut patch.added,
+                        false,
+                        &mut count,
+                        &mut |named| {
+                            patch.added.push(Item::new(named));
+                            true
+                        },
                     );
                 }
                 Ok(meta) if meta.is_file() => patch.added.push(Item::new(Named {
@@ -357,29 +440,133 @@ impl Catalog {
 
     /// Applique `patch` : quelques millisecondes pour 100 000 entrées.
     pub fn apply(&mut self, patch: Patch) {
-        if patch.removed.is_empty() && patch.added.is_empty() {
+        if patch.is_empty() {
             return;
         }
-        let mut gone = vec![false; self.items.len()];
+        self.log.push(patch.clone());
+        self.apply_now(patch);
+        if self.added.len() + self.hidden_count > rebase_threshold(self.base.len()) {
+            self.rebase_now();
+        }
+    }
+
+    fn apply_now(&mut self, patch: Patch) {
+        let mut gone = vec![false; self.added.len()];
         for path in &patch.removed {
             // Le chemin, puis son contenu, sont contigus dans l'ordre trié.
-            let mut i = self.items.partition_point(|item| item.named.path < *path);
-            while i < self.items.len() && self.items[i].named.path.starts_with(path) {
+            let range = self.base.subtree(path);
+            self.hide(range);
+            let mut i = self.added.partition_point(|item| item.named.path < *path);
+            while i < self.added.len() && self.added[i].named.path.starts_with(path) {
                 gone[i] = true;
                 i += 1;
             }
         }
         let mut i = 0;
-        self.items.retain(|_| {
+        self.added.retain(|_| {
             i += 1;
             !gone[i - 1]
         });
-        self.items.extend(patch.added);
+        self.added.extend(patch.added);
         // `sort_by` est stable : en cas de doublon, la dernière lecture est
         // gardée (le `dedup` garde la première, d'où l'ordre inversé).
-        self.items.reverse();
-        self.items.sort_by(|a, b| a.named.path.cmp(&b.named.path));
-        self.items.dedup_by(|a, b| a.named.path == b.named.path);
+        self.added.reverse();
+        self.added.sort_by(|a, b| a.named.path.cmp(&b.named.path));
+        self.added.dedup_by(|a, b| a.named.path == b.named.path);
+    }
+
+    /// La base fusionnée avec les changements : la forme compacte de l'état
+    /// actuel.
+    fn merged(&self) -> Compact {
+        let mut builder = Builder::new(&self.roots);
+        let mut next = 0;
+        self.base.for_each(|j, path, is_dir, stamp| {
+            if self.is_hidden(j) {
+                return;
+            }
+            while let Some(item) = self.added.get(next)
+                && item.named.path.as_path() <= path
+            {
+                builder.push(&item.named.path, item.named.is_dir, item.named.stamp);
+                next += 1;
+                if item.named.path.as_path() == path {
+                    // Relue depuis : la lecture la plus récente l'emporte.
+                    return;
+                }
+            }
+            builder.push(path, is_dir, stamp);
+        });
+        for item in &self.added[next..] {
+            builder.push(&item.named.path, item.named.is_dir, item.named.stamp);
+        }
+        builder.finish(self.base.is_complete())
+    }
+
+    fn has_changes(&self) -> bool {
+        self.hidden_count > 0 || !self.added.is_empty()
+    }
+
+    /// Les changements rejoignent la base, tout de suite (sous le verrou en
+    /// écriture : à éviter quand une écriture de `noms.ixn` va le faire).
+    fn rebase_now(&mut self) {
+        let merged = self.merged();
+        *self = Catalog::with_base(&self.roots, merged);
+    }
+
+    /// La forme compacte de l'état actuel, et ce dont elle tient compte (la
+    /// base et le nombre de changements) : voir [`Catalog::rebase`].
+    pub(crate) fn snapshot(&self) -> (Arc<Compact>, (u64, usize)) {
+        let compact = if self.has_changes() {
+            Arc::new(self.merged())
+        } else {
+            self.base.clone()
+        };
+        (compact, (self.base_id, self.log.len()))
+    }
+
+    /// Jalon 23 : prend `image` (faite plus tôt par [`Catalog::image`], puis
+    /// écrite hors du verrou) comme nouvelle base, et rejoue par-dessus les
+    /// changements arrivés depuis. Sans effet si la base a changé entre-temps
+    /// (catalogue refait, ou changements trop nombreux) : l'image suivante
+    /// s'en chargera. Renvoie `true` si la base a été remplacée.
+    pub fn rebase(&mut self, image: &CatalogImage) -> bool {
+        let (base_id, applied) = image.origin;
+        if base_id != self.base_id || applied > self.log.len() {
+            return false;
+        }
+        let later = self.log.split_off(applied);
+        if later.is_empty() && !self.has_changes() {
+            return false;
+        }
+        let mut fresh = Catalog {
+            roots: self.roots.clone(),
+            base: image.compact.clone(),
+            base_id: next_base_id(),
+            hidden: Vec::new(),
+            hidden_count: 0,
+            added: Vec::new(),
+            log: Vec::new(),
+        };
+        for patch in later {
+            fresh.log.push(patch.clone());
+            fresh.apply_now(patch);
+        }
+        *self = fresh;
+        true
+    }
+
+    /// La mémoire occupée par le catalogue, en octets (approximative pour
+    /// les changements gardés à part).
+    pub fn memory_bytes(&self) -> usize {
+        let item = |i: &Item| size_of::<Item>() + i.named.path.as_os_str().len() + i.key.len();
+        self.base.memory_bytes()
+            + 8 * self.hidden.capacity()
+            + self.added.iter().map(item).sum::<usize>()
+            + self
+                .log
+                .iter()
+                .map(|p| p.added.iter().map(item).sum::<usize>() + p.removed.len() * size_of::<PathBuf>())
+                .sum::<usize>()
     }
 
     /// Les entrées (de `scope` et ses sous-dossiers, si donné) dont le **nom**
@@ -393,28 +580,10 @@ impl Catalog {
         let Some(query) = NameQuery::parse(input) else {
             return (Vec::new(), 0);
         };
-        // Le contenu d'un dossier est contigu : on ne parcourt que lui.
-        let range = match scope {
-            Some(scope) if self.roots.len() != 1 || scope != self.roots[0] => {
-                let start = self
-                    .items
-                    .partition_point(|item| item.named.path.as_path() < scope);
-                let len = self.items[start..]
-                    .iter()
-                    .position(|item| !in_scope(&item.named.path, scope))
-                    .unwrap_or(self.items.len() - start);
-                // Rien à cet endroit : peut-être une autre casse que celle du
-                // disque (`in_scope` l'ignore) ; on parcourt alors tout.
-                if len == 0 {
-                    0..self.items.len()
-                } else {
-                    start..start + len
-                }
-            }
-            _ => 0..self.items.len(),
-        };
+        let mut from_base = self.base.ranked(&query, scope, |j| self.is_hidden(j));
         let files_only = query.filters.files_only();
-        let mut found: Vec<(bool, usize, bool, &Item)> = self.items[range]
+        let mut from_added: Vec<(bool, usize, bool, &Item)> = self
+            .added
             .iter()
             .filter(|item| {
                 scope.is_none_or(|s| in_scope(&item.named.path, s) && item.named.path != s)
@@ -427,23 +596,47 @@ impl Catalog {
                     .map(|(late, len)| (late, len, !item.named.is_dir, item))
             })
             .collect();
-        let total = found.len();
-        found.sort_by(|a, b| {
+        let total = from_base.len() + from_added.len();
+        top(&mut from_base, limit, |a, b| a.cmp(b));
+        top(&mut from_added, limit, |a, b| {
             (a.0, a.1, a.2)
                 .cmp(&(b.0, b.1, b.2))
                 .then_with(|| a.3.named.path.cmp(&b.3.named.path))
         });
-        found.truncate(limit);
-        (found.into_iter().map(|f| f.3.named.clone()).collect(), total)
+        // Fusion des deux listes triées ; à égalité de rang, par chemin (le
+        // chemin d'une entrée de la base n'est refait que dans ce cas).
+        let mut out = Vec::with_capacity(limit.min(total));
+        let (mut a, mut b) = (from_base.iter().peekable(), from_added.iter().peekable());
+        while out.len() < limit {
+            let take_base = match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) => match (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Greater => false,
+                    std::cmp::Ordering::Equal => self.base.path(x.3 as usize) < y.3.named.path,
+                },
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_base {
+                out.push(self.base.named(a.next().unwrap().3 as usize));
+            } else {
+                out.push(b.next().unwrap().3.named.clone());
+            }
+        }
+        (out, total)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::extract::text::from_string;
+    #[cfg(windows)]
     use crate::index::InMemoryIndex;
 
+    #[cfg(windows)]
     fn index(paths: &[&str]) -> InMemoryIndex {
         let mut index = InMemoryIndex::new();
         for path in paths {
@@ -465,6 +658,8 @@ mod tests {
         assert!(words("  -a OR ").is_empty());
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn par_nom_dans_un_dossier() {
         let index = index(&[
@@ -632,5 +827,247 @@ mod tests {
         assert_eq!(catalog.len(), 5);
         assert!(!catalog.is_complete());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Jalon 23 : le catalogue (base compacte, changements à part, fusion des
+/// résultats) comparé à un modèle simple, la liste complète des entrées
+/// cherchée comme avant le jalon 23, après des milliers de changements tirés
+/// au hasard, avec des rebasages pendant et entre les changements.
+#[cfg(test)]
+mod overlay_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::store::roundtrip::Rng;
+
+    const DAY: u64 = 86_400 * 1_000_000_000;
+
+    fn root() -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\Racine" } else { "/racine" })
+    }
+
+    /// La recherche d'avant le jalon 23, sur une liste triée de chemins.
+    fn reference(
+        model: &BTreeMap<PathBuf, Named>,
+        input: &str,
+        scope: Option<&Path>,
+        limit: usize,
+    ) -> (Vec<Named>, usize) {
+        let Some(query) = NameQuery::parse(input) else {
+            return (Vec::new(), 0);
+        };
+        let files_only = query.filters.files_only();
+        let (mut lower, mut folded) = (String::new(), String::new());
+        let mut found: Vec<(bool, usize, bool, &Named)> = model
+            .values()
+            .filter(|n| {
+                scope.is_none_or(|s| in_scope(&n.path, s) && n.path != s)
+                    && !(files_only && n.is_dir)
+                    && query.filters.matches_file(&n.path, &n.stamp)
+            })
+            .filter_map(|n| {
+                let name = n.path.file_name().unwrap().to_string_lossy();
+                let key = fold_name(&name, &mut lower, &mut folded).to_owned();
+                query.rank(&key).map(|(late, len)| (late, len, !n.is_dir, n))
+            })
+            .collect();
+        let total = found.len();
+        found.sort_by(|a, b| {
+            (a.0, a.1, a.2)
+                .cmp(&(b.0, b.1, b.2))
+                .then_with(|| a.3.path.cmp(&b.3.path))
+        });
+        found.truncate(limit);
+        (found.into_iter().map(|f| f.3.clone()).collect(), total)
+    }
+
+    fn name(rng: &mut Rng) -> String {
+        const PIECES: &[&str] = &[
+            "a", "td", "Cours", "é", "Été", "x", " ", "(2)", "rapport", "ÀB", "z", "1", "fiche", "dossier",
+        ];
+        let mut s: String = (0..1 + rng.below(3))
+            .map(|_| PIECES[rng.below(PIECES.len() as u64) as usize])
+            .collect();
+        s = s.trim().to_owned();
+        if s.is_empty() {
+            s.push('n');
+        }
+        if rng.one_in(2) {
+            s.push_str([".txt", ".pdf", ".md"][rng.below(3) as usize]);
+        }
+        s
+    }
+
+    fn entry(path: PathBuf, is_dir: bool, rng: &mut Rng) -> Named {
+        Named {
+            path,
+            is_dir,
+            stamp: FileStamp {
+                size: if is_dir { 0 } else { rng.below(20) },
+                modified_ns: (1 + rng.below(30)) * DAY,
+            },
+        }
+    }
+
+    /// Un sous-arbre tiré au hasard sous `dir` (compris si `with_self`).
+    fn subtree(rng: &mut Rng, dir: &Path, with_self: bool, depth: u32, out: &mut Vec<Named>) {
+        if with_self {
+            out.push(entry(dir.to_path_buf(), true, rng));
+        }
+        for _ in 0..rng.below(if depth == 0 { 12 } else { 5 }) {
+            let path = dir.join(name(rng));
+            if depth < 3 && rng.one_in(3) {
+                subtree(rng, &path, true, depth + 1, out);
+            } else {
+                out.push(entry(path, false, rng));
+            }
+        }
+    }
+
+    /// Un chemin du modèle, ou un chemin nouveau (parfois sous un dossier
+    /// qui n'existe pas encore : le watcher peut le donner avant son parent).
+    fn some_path(rng: &mut Rng, model: &BTreeMap<PathBuf, Named>) -> PathBuf {
+        if !model.is_empty() && !rng.one_in(4) {
+            let i = rng.below(model.len() as u64) as usize;
+            return model.keys().nth(i).unwrap().clone();
+        }
+        let mut path = root().join(name(rng));
+        if rng.one_in(3) {
+            path.push(name(rng));
+        }
+        path
+    }
+
+    /// Un changement comme les donne `Catalog::collect`, et son effet sur le
+    /// modèle.
+    fn change(rng: &mut Rng, model: &mut BTreeMap<PathBuf, Named>) -> Patch {
+        let path = some_path(rng, model);
+        let mut added = Vec::new();
+        match rng.below(3) {
+            0 => {} // supprimé (avec son contenu)
+            1 => added.push(entry(path.clone(), false, rng)),
+            _ => subtree(rng, &path, true, 1, &mut added),
+        }
+        model.retain(|p, _| !p.starts_with(&path));
+        for n in &added {
+            model.insert(n.path.clone(), n.clone());
+        }
+        Patch {
+            removed: vec![path],
+            added: added.into_iter().map(Item::new).collect(),
+        }
+    }
+
+    fn check(rng: &mut Rng, catalog: &Catalog, model: &BTreeMap<PathBuf, Named>, step: usize) {
+        assert_eq!(catalog.len(), model.len(), "taille, étape {step}");
+        for _ in 0..5 {
+            let path = some_path(rng, model);
+            assert_eq!(
+                catalog.contains(&path),
+                model.contains_key(&path),
+                "{path:?}, étape {step}"
+            );
+        }
+        let mut scopes: Vec<Option<PathBuf>> = vec![None, Some(root())];
+        for _ in 0..3 {
+            let p = some_path(rng, model);
+            scopes.push(Some(p.parent().unwrap().to_path_buf()));
+            scopes.push(Some(p));
+        }
+        let queries = [
+            "a",
+            "td",
+            "e",
+            "ete",
+            "cours",
+            "rapport (2)",
+            "type:txt",
+            "a type:pdf",
+            "x taille:>9",
+            "a modifié:1970-01",
+            "dossier",
+            "fiche td",
+            "zzz",
+        ];
+        for scope in &scopes {
+            for query in queries {
+                for limit in [1, 7, 1000] {
+                    assert_eq!(
+                        catalog.search(query, scope.as_deref(), limit),
+                        reference(model, query, scope.as_deref(), limit),
+                        "{query:?} dans {scope:?}, {limit} au plus, étape {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changements_au_hasard_memes_resultats_qu_une_liste_complete() {
+        let mut rng = Rng::from_env(0x23_00A1);
+        for round in 0..6 {
+            let mut start = Vec::new();
+            subtree(&mut rng, &root(), false, 0, &mut start);
+            let mut model: BTreeMap<PathBuf, Named> =
+                start.iter().map(|n| (n.path.clone(), n.clone())).collect();
+            let mut catalog = Catalog::from_named(&[root()], start, true);
+            check(&mut rng, &catalog, &model, 0);
+            let mut pending: Option<CatalogImage> = None;
+            for step in 1..=150 {
+                catalog.apply(change(&mut rng, &mut model));
+                match rng.below(10) {
+                    // Une écriture commence (image sous le verrou en lecture)…
+                    0 if pending.is_none() => pending = Some(catalog.image().unwrap()),
+                    // … et finit plus tard, après d'autres changements.
+                    1 => {
+                        if let Some(image) = pending.take() {
+                            catalog.rebase(&image);
+                        }
+                    }
+                    _ => {}
+                }
+                if step % 10 == 0 || round == 0 {
+                    check(&mut rng, &catalog, &model, step);
+                }
+            }
+            // L'image de l'état final, relue telle quelle.
+            let image = catalog.image().unwrap();
+            assert!(catalog.rebase(&image) || !catalog.has_changes());
+            check(&mut rng, &catalog, &model, 999);
+            assert!(!catalog.has_changes());
+        }
+    }
+
+    /// Un rebasage avec une image d'une autre base (catalogue refait entre
+    /// l'image et l'écriture) ne change rien.
+    #[test]
+    fn image_d_une_autre_base_ignoree() {
+        let mut rng = Rng::from_env(0x23_00A2);
+        let mut start = Vec::new();
+        subtree(&mut rng, &root(), false, 0, &mut start);
+        let mut model: BTreeMap<PathBuf, Named> = start.iter().map(|n| (n.path.clone(), n.clone())).collect();
+        let mut catalog = Catalog::from_named(&[root()], start.clone(), true);
+        let other = Catalog::from_named(&[root()], Vec::new(), true).image().unwrap();
+        catalog.apply(change(&mut rng, &mut model));
+        assert!(!catalog.rebase(&other));
+        check(&mut rng, &catalog, &model, 1);
+    }
+
+    /// Beaucoup de changements sans écriture (lecture seule) : ils rejoignent
+    /// la base d'eux-mêmes, la mémoire reste bornée.
+    #[test]
+    fn changements_nombreux_rebases_seuls() {
+        let mut rng = Rng::from_env(0x23_00A3);
+        let mut model = BTreeMap::new();
+        let mut catalog = Catalog::from_named(&[root()], Vec::new(), true);
+        for step in 0..3_000 {
+            catalog.apply(change(&mut rng, &mut model));
+            assert!(catalog.added.len() + catalog.hidden_count <= rebase_threshold(catalog.base.len()) + 100);
+            if step % 500 == 0 {
+                check(&mut rng, &catalog, &model, step);
+            }
+        }
+        check(&mut rng, &catalog, &model, 3_000);
     }
 }

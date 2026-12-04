@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use indexfiles_core::store::Commit;
 use indexfiles_core::watch::{self, WatchOptions};
@@ -612,6 +614,7 @@ fn fichier_ouvert_par_un_autre_programme() {
 }
 
 /// Attend qu'une condition soit vraie (le watcher travaille en arrière-plan).
+#[cfg(windows)]
 fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {

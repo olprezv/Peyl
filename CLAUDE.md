@@ -127,6 +127,14 @@ est écrit de zéro.
    - Tests de l'interface : `npm test` dans `ui/` (`node --test`, sans dépendance).
    - Téléchargements de Norl en cours : `downloads-progress.json` (contrat :
      `D:\Code\Norl\docs\downloads-progress.md`), lu par `crates/app/src/norl_progress.rs`.
+23. Qualité et suites : CI GitHub (`.github/workflows/ci.yml` : Linux et interface à
+    chaque envoi, Windows à la main ou le lundi), allers-retours tirés au hasard
+    (`store/roundtrip.rs`, splitmix64, `INDEXFILES_GRAINE`), documents abîmés
+    (`tests/corrupt_files.rs`), catalogue des noms compact en mémoire (base `Compact` +
+    superposition, rebasage après l'écriture de `noms.ixn`), « Par date » en vignettes et
+    selon la modification, doublons au contenu identique (`duplicates.rs`) sur la carte
+    Téléchargements. **✔ terminé** (explication et mesures : `docs/jalon23.md`)
+   - Tests réservés à Windows : `#[cfg(windows)]` avec la raison en commentaire.
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**
@@ -183,6 +191,8 @@ target\release\indexfiles-bench search --index-dir target\bench\idx-synth --suit
 target\release\indexfiles-bench compact --index-dir target\bench\idx-synth   # un seul segment (jalon 8)
 target\release\indexfiles-bench analyze target\bench\synth [--every 8]   # profil de l'analyse (jalon 9)
 target\release\indexfiles-bench browse C:\Windows\WinSxS [--index-dir D --name mots]   # listing, tri, recherche par nom (jalon 10)
+target\release\indexfiles-bench names D:\ --index-dir D [--scope D:\Cours]   # catalogue des noms, mémoire (jalons 21, 23)
+target\release\indexfiles-bench duplicates <dossier>   # fichiers au contenu identique (jalon 23, lecture seule)
 ```
 
 Application (depuis `ui/`, après `npm install`) :

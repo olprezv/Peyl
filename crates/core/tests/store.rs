@@ -5,9 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use indexfiles_core::store::{self, crc32};
-use indexfiles_core::{
-    BuildOptions, DiskIndex, FileStamp, InMemoryIndex, IndexRead, StoreError, build_index, search,
-};
+use indexfiles_core::{BuildOptions, DiskIndex, InMemoryIndex, IndexRead, StoreError, build_index, search};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/corpus")
@@ -348,6 +346,7 @@ fn index_vide() {
 #[cfg(windows)]
 #[test]
 fn chemin_windows_non_utf8() {
+    use indexfiles_core::FileStamp;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 

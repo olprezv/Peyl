@@ -3,10 +3,12 @@
 
 use std::fs;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use indexfiles_core::browse::{self, Coverage, IndexState, SortKey};
 use indexfiles_core::query::names;
+#[cfg(windows)]
 use indexfiles_core::watch::{Change, Watcher};
 use indexfiles_core::{BuildOptions, Index, search_top_in, sync};
 
@@ -87,6 +89,7 @@ fn etat_de_chaque_entree() {
 }
 
 /// Attend un changement qui concerne `name`, en ignorant les autres.
+#[cfg(windows)]
 fn wait_for(watcher: &Watcher, name: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -99,6 +102,8 @@ fn wait_for(watcher: &Watcher, name: &str) -> bool {
     false
 }
 
+// Le watcher n'existe que sous Windows (ReadDirectoryChangesW).
+#[cfg(windows)]
 #[test]
 fn surveillance_d_un_seul_dossier() {
     let dir = scratch("surveillance");

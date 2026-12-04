@@ -479,6 +479,8 @@ mod tests {
         info.to_string_lossy().into_owned()
     }
 
+    // Fiches $I de la Corbeille de Windows (chemins d'origine Windows).
+    #[cfg(windows)]
     #[test]
     fn fiche_version_2() {
         // Octets d'une vraie fiche de Windows 11 (chemin raccourci).
@@ -504,6 +506,8 @@ mod tests {
         assert_eq!(again.original, PathBuf::from("C:\\x\\é ü.pdf"));
     }
 
+    // Fiches $I de la Corbeille de Windows (chemins d'origine Windows).
+    #[cfg(windows)]
     #[test]
     fn fiche_version_1() {
         let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0];
@@ -519,6 +523,8 @@ mod tests {
         assert!(parse_info(&bytes[..300]).is_err(), "version 1 tronquée");
     }
 
+    // Fiches $I de la Corbeille de Windows (chemins d'origine Windows).
+    #[cfg(windows)]
     #[test]
     fn fiches_abimees() {
         assert!(parse_info(&[]).is_err());

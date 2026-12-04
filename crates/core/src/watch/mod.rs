@@ -704,6 +704,8 @@ mod tests {
         }
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn regroupement() {
         let t0 = Instant::now();

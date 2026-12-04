@@ -116,7 +116,15 @@ enum Command {
         runs: usize,
         #[arg(long)]
         open_only: bool,
+        /// Jalon 23 : mesure aussi la recherche limitée à ce dossier, et un
+        /// changement (ce dossier relu comme si le watcher l'avait signalé),
+        /// puis le rebasage.
+        #[arg(long)]
+        scope: Option<PathBuf>,
     },
+    /// Jalon 23 : fichiers au contenu identique dans un dossier (lecture
+    /// seule) : premier passage, puis passage suivant (tout en mémoire).
+    Duplicates { dir: PathBuf },
     /// Mesure l'ouverture de l'index, les requêtes et les extraits.
     Search {
         #[arg(long)]
@@ -163,12 +171,43 @@ fn main() {
             index_dir,
             runs,
             open_only,
-        } => run_names(&dirs, &index_dir, runs, open_only),
+            scope,
+        } => run_names(&dirs, &index_dir, runs, open_only, scope.as_deref()),
+        Command::Duplicates { dir } => run_duplicates(&dir),
     };
     if let Err(e) = result {
         eprintln!("erreur : {e}");
         std::process::exit(1);
     }
+}
+
+fn run_duplicates(dir: &Path) -> Result<(), String> {
+    use indexfiles_core::duplicates::{Finder, Limits, candidates_in};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let start = Instant::now();
+    let candidates = candidates_in(dir, now).map_err(|e| e.to_string())?;
+    println!(
+        "{} fichiers candidats, listés en {:?}",
+        candidates.len(),
+        start.elapsed()
+    );
+    let mut finder = Finder::new();
+    for pass in 1..=3 {
+        let start = Instant::now();
+        let found = finder.find(&candidates, Limits::default());
+        let copies: usize = found.groups.iter().map(|g| g.copies.len()).sum();
+        let bytes: u64 = found.groups.iter().map(|g| g.size * g.copies.len() as u64).sum();
+        println!(
+            "passage {pass} : {} groupes, {copies} copies en trop ({:.1} Mo){} en {:?}",
+            found.groups.len(),
+            bytes as f64 / 1e6,
+            if found.partial { ", lecture à finir" } else { "" },
+            start.elapsed()
+        );
+    }
+    Ok(())
 }
 
 fn run_compact(index_dir: &Path) -> Result<(), String> {
@@ -717,7 +756,13 @@ fn private() -> u64 {
     memory().map_or(0, |m| m.private as u64)
 }
 
-fn run_names(dirs: &[PathBuf], index_dir: &Path, runs: usize, open_only: bool) -> Result<(), String> {
+fn run_names(
+    dirs: &[PathBuf],
+    index_dir: &Path,
+    runs: usize,
+    open_only: bool,
+    scope: Option<&Path>,
+) -> Result<(), String> {
     use indexfiles_core::query::names::{Catalog, ScanLimits};
     use indexfiles_core::store::catalog::{self, CatalogFile};
     let queries = [
@@ -739,11 +784,13 @@ fn run_names(dirs: &[PathBuf], index_dir: &Path, runs: usize, open_only: bool) -
         let start = Instant::now();
         let catalog = Catalog::scan_roots(dirs, &excludes, ScanLimits::default());
         println!(
-            "parcours : {} entrées en {} (complet : {}), catalogue en mémoire : +{}",
+            "parcours : {} entrées en {} (complet : {}), catalogue en mémoire : +{} (tampons {}, {:.1} octets par entrée)",
             catalog.len(),
             ms(start.elapsed()),
             catalog.is_complete(),
-            mb(private().saturating_sub(before))
+            mb(private().saturating_sub(before)),
+            mb(catalog.memory_bytes() as u64),
+            catalog.memory_bytes() as f64 / catalog.len().max(1) as f64
         );
         let start = Instant::now();
         let image = catalog.image().map_err(|e| e.to_string())?;
@@ -806,6 +853,92 @@ fn run_names(dirs: &[PathBuf], index_dir: &Path, runs: usize, open_only: bool) -
         }
         println!("{line}");
     }
+    if let (Some(scope), Some(catalog)) = (scope, catalog) {
+        names_scoped(catalog, &file, scope, &queries, runs, dirs)?;
+    }
+    Ok(())
+}
+
+/// Jalon 23 : recherche limitée à `scope`, puis `scope` relu comme un
+/// changement du watcher (changements gardés à part), recherche, rebasage.
+fn names_scoped(
+    mut catalog: indexfiles_core::query::names::Catalog,
+    file: &indexfiles_core::store::catalog::CatalogFile,
+    scope: &Path,
+    queries: &[&str],
+    runs: usize,
+    dirs: &[PathBuf],
+) -> Result<(), String> {
+    use indexfiles_core::query::names::Catalog;
+    let timed = |catalog: &Catalog, query: &str| {
+        let mut times = Vec::new();
+        let mut found = (Vec::new(), 0);
+        for _ in 0..runs.max(1) {
+            let start = Instant::now();
+            found = catalog.search(query, Some(scope), 50);
+            times.push(start.elapsed());
+        }
+        (found, median(&mut times))
+    };
+    println!("dans {} :", scope.display());
+    for query in queries {
+        let (found, time) = timed(&catalog, query);
+        let same = found == file.search(query, Some(scope), 50);
+        println!(
+            "  {query:<26} {:>8} résultats, en mémoire {}{}",
+            found.1,
+            ms(time),
+            if same { "" } else { "  ** DIFFÉRENT **" }
+        );
+    }
+    let excludes: Vec<String> = indexfiles_core::walk::DEFAULT_EXCLUDES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let start = Instant::now();
+    let patch = Catalog::collect(dirs, &excludes, &[scope.to_path_buf()]);
+    let collected = start.elapsed();
+    let start = Instant::now();
+    let before = catalog.len();
+    catalog.apply(patch);
+    println!(
+        "changement : {} relu en {}, appliqué en {} ({} → {} entrées)",
+        scope.display(),
+        ms(collected),
+        ms(start.elapsed()),
+        before,
+        catalog.len()
+    );
+    for query in queries {
+        let (found, time) = timed(&catalog, query);
+        let (all, all_time) = {
+            let mut times = Vec::new();
+            let mut found = (Vec::new(), 0);
+            for _ in 0..runs.max(1) {
+                let start = Instant::now();
+                found = catalog.search(query, None, 50);
+                times.push(start.elapsed());
+            }
+            (found, median(&mut times))
+        };
+        let same = found == file.search(query, Some(scope), 50) && all == file.search(query, None, 50);
+        println!(
+            "  {query:<26} dans le dossier {}, partout {}{}",
+            ms(time),
+            ms(all_time),
+            if same { "" } else { "  ** DIFFÉRENT **" }
+        );
+    }
+    let start = Instant::now();
+    let image = catalog.image().map_err(|e| e.to_string())?;
+    let imaged = start.elapsed();
+    let start = Instant::now();
+    let rebased = catalog.rebase(&image);
+    println!(
+        "rebasage : image {} (sous le verrou en lecture), remplacement {} (sous le verrou en écriture), fait : {rebased}",
+        ms(imaged),
+        ms(start.elapsed())
+    );
     Ok(())
 }
 

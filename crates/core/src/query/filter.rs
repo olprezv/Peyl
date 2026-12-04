@@ -795,6 +795,8 @@ mod tests {
         assert!(!split("modifié:2025 -type:md").unwrap().1.files_only());
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn dans_un_dossier() {
         let (rest, f) = split("fourier dans:maths").unwrap();
@@ -838,6 +840,8 @@ mod tests {
         }
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn dans_entre_guillemets() {
         let (rest, f) = split("cours dans:\"Web Prog\" \"type:x\" b").unwrap();

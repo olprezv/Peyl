@@ -2210,6 +2210,41 @@ mod tests {
         );
     }
 
+    /// Jalon 23 : un classeur abîmé (octet changé, troncature, morceau
+    /// effacé), à chaque position : erreur ou résultat, jamais de panique.
+    /// Les autres formats le sont dans `tests/corrupt_files.rs`, à partir
+    /// des fixtures (il n'y a pas de fixture XLSX).
+    #[test]
+    fn xlsx_abime_ne_panique_jamais() {
+        let workbook = r#"<workbook xmlns:r="r"><sheets><sheet name="N" r:id="rId1"/></sheets></workbook>"#;
+        let rels =
+            r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let styles = r#"<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>"#;
+        let shared = r#"<sst><si><t>Nom</t></si></sst>"#;
+        let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="XFD1048576" s="0"><v>1.5</v></c></row></sheetData></worksheet>"#;
+        for deflate in [false, true] {
+            let zip = testing::build(&[
+                ("xl/workbook.xml", workbook.as_bytes(), deflate),
+                ("xl/_rels/workbook.xml.rels", rels.as_bytes(), deflate),
+                ("xl/styles.xml", styles.as_bytes(), deflate),
+                ("xl/sharedStrings.xml", shared.as_bytes(), deflate),
+                ("xl/worksheets/sheet1.xml", sheet.as_bytes(), deflate),
+            ]);
+            assert!(read(Kind::Sheets, &zip).is_ok());
+            for i in 0..zip.len() {
+                let _ = read(Kind::Sheets, &zip[..i]);
+                for flip in [0x01u8, 0x20, 0xFF] {
+                    let mut bad = zip.clone();
+                    bad[i] ^= flip;
+                    let _ = read(Kind::Sheets, &bad);
+                }
+                let mut zeroed = zip.clone();
+                zeroed[i..(i + 16).min(zip.len())].fill(0);
+                let _ = read(Kind::Sheets, &zeroed);
+            }
+        }
+    }
+
     #[test]
     fn xlsx_feuilles() {
         let workbook =

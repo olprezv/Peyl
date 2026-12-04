@@ -13,7 +13,7 @@
   // y impose une vue ; la dernière visite date d'hier, 18 h.
   const DL = "C:\\Users\\camille\\Downloads";
   const startDir = q.get("dl") ? DL : q.get("deep") ? DEEP : q.get("root") ? ROOT() : T;
-  if (q.get("dlview")) localStorage.setItem("indexfiles.explorer.folders", JSON.stringify({ [DL.toLowerCase()]: { view: q.get("dlview"), collapsed: q.get("dlclosed") ? q.get("dlclosed").split(",") : [] } }));
+  if (q.get("dlview")) localStorage.setItem("indexfiles.explorer.folders", JSON.stringify({ [DL.toLowerCase()]: { view: q.get("dlview"), collapsed: q.get("dlclosed") ? q.get("dlclosed").split(",") : [], basis: q.get("dlbasis") || undefined } }));
   { const y = new Date(); y.setDate(y.getDate() - 1); y.setHours(18, 20, 0, 0); localStorage.setItem("indexfiles.explorer.visits", JSON.stringify({ [DL.toLowerCase()]: y.getTime() })); }
   if (q.get("start") !== "home") {
     localStorage.setItem("indexfiles.explorer.tabs", JSON.stringify(q.get("tabs") ? { dirs: [null, T, "D:\\Projets\\robot-suiveur"], active: 1 } : { dirs: [startDir], active: 0 }));
@@ -156,6 +156,14 @@
     explorer_list: (a) => listing(a.path),
     explorer_peek: (a) => listing(a.path),
     // Après le jalon 22 : un téléchargement de Norl en cours (nom final), un en pause, un qui attend « Garder ».
+    // Jalon 23 : contenu identique (inventé) : deux copies du sujet, une de Mesures.
+    downloads_duplicates: () => ({
+      groups: [
+        { keep: DL + "\sujet_projet.pdf", copies: [DL + "\sujet_projet (1).pdf", DL + "\TP5_enonce.pdf"], size: 2_663_000 },
+        { keep: DL + "\Mesures.xlsx", copies: [DL + "\Mesures (1).xlsx"], size: 22_000 },
+      ],
+      partial: false,
+    }),
     downloads_progress: () => [
       { path: DL + "\\slides_cours7.pptx", filename: "slides_cours7.pptx", received: 1_300_000, total: 4_000_000, speed: 600_000, state: "progressing", startTime: Date.now() - 4000, awaiting: false },
       { path: DL + "\\photo_tableau.png", filename: "photo_tableau.png", received: 900_000, total: 2_100_000, speed: 0, state: "paused", startTime: Date.now() - 9000, awaiting: false },

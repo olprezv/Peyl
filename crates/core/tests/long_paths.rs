@@ -9,11 +9,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use indexfiles_core::extract::ExtractOptions;
+#[cfg(windows)]
 use indexfiles_core::watch::{self, WatchOptions};
 use indexfiles_core::{BuildOptions, Index, IndexRead, search, snippet, sync};
 
@@ -85,6 +89,7 @@ fn indexation_recherche_extraits_et_mises_a_jour() {
     assert_eq!(count(&index, "quasimodo"), 0);
 }
 
+#[cfg(windows)]
 fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {

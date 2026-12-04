@@ -4,10 +4,17 @@
 // garde la sélection, le curseur et le clavier ; la grille dit seulement
 // combien de colonnes elle a (flèches haut et bas). Virtuelle : seules les
 // rangées visibles (plus une marge) existent dans la page.
+//
+// Jalon 23 : groupée par période (`layout`, la mise en page de la vue « Par
+// date ») : les en-têtes des groupes et le trait « dernière visite » sur
+// toute la largeur, chaque groupe sur des rangées à lui. La grille dit alors
+// elle-même quelle tuile est au-dessus ou au-dessous (`vertical`).
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { family, type EntryView } from "../api";
 import * as dnd from "./dnd";
 import { date, indexLabel, size as fmtSize } from "./format";
+import { firstBelow, planGrid, vertical as verticalIn, type EntryRow } from "./gridPlan";
+import { arrivalLabel, dateOf, progressLabel, progressRatio, type DateBasis, type Layout } from "./groups";
 import { icons, want as wantIcons } from "./icons";
 import { failed as thumbFailed, requestSize, thumbOf, want as wantThumbs } from "./thumbs";
 
@@ -23,6 +30,10 @@ const props = defineProps<{
   tiles: "large" | "small" | "compact";
   /** Vignettes de Windows (réglage) ; sinon, les icônes seulement. */
   thumbnails: boolean;
+  /** Jalon 23 : groupée par date (`entries` est alors `layout.entries`). */
+  layout?: Layout | null;
+  basis?: DateBasis;
+  now?: number;
 }>();
 
 const emit = defineEmits<{
@@ -34,6 +45,8 @@ const emit = defineEmits<{
   drag: [index: number, e: DragEvent];
   drop: [dest: string, e: DragEvent];
   openTab: [index: number];
+  collapse: [key: string];
+  expand: [key: string];
 }>();
 
 // Dimensions d'une tuile (le cadre de la vignette, puis deux lignes de nom
@@ -78,16 +91,66 @@ const rows = computed(() => Math.ceil(props.entries.length / columns.value));
 const firstRow = computed(() => Math.max(0, Math.floor((scrollTop.value - PAD) / rowHeight.value) - MARGIN));
 const lastRow = computed(() => Math.min(rows.value, Math.ceil((scrollTop.value + height.value) / rowHeight.value) + MARGIN));
 
+// --- Jalon 23 : la grille groupée
+/** Hauteur d'un en-tête de groupe, et du trait « dernière visite ». */
+const HEAD = 36;
+const MARK = 26;
+
+/** Les positions de toutes les tuiles et bandes d'une grille groupée. */
+const plan = computed(() =>
+  props.layout
+    ? planGrid(props.layout, {
+        columns: columns.value,
+        tileWidth: tileWidth.value,
+        gap: GAP_OF.value,
+        step: rowHeight.value,
+        pad: PAD,
+        head: HEAD,
+        mark: MARK,
+      })
+    : null,
+);
+
+const sheetHeight = computed(() => plan.value?.height ?? rows.value * rowHeight.value + PAD * 2 - GAP_OF.value);
+
 const visible = computed(() => {
+  const p = plan.value;
+  if (p) {
+    const top = scrollTop.value - MARGIN * rowHeight.value;
+    const bottom = scrollTop.value + height.value + MARGIN * rowHeight.value;
+    const out = [];
+    for (let i = firstBelow(p.tiles, top, rowHeight.value); i < p.tiles.length && p.tiles[i].y < bottom; i++) {
+      const t = p.tiles[i];
+      out.push({ entry: props.entries[i], index: i, x: t.x, y: t.y, row: t.row as EntryRow | null });
+    }
+    return out.filter((t) => t.entry);
+  }
   const from = firstRow.value * columns.value;
   const to = Math.min(props.entries.length, lastRow.value * columns.value);
   return props.entries.slice(from, to).map((entry, i) => {
     const index = from + i;
     const col = index % columns.value;
     const row = Math.floor(index / columns.value);
-    return { entry, index, x: PAD + col * (tileWidth.value + GAP_OF.value), y: PAD + row * rowHeight.value };
+    return { entry, index, x: PAD + col * (tileWidth.value + GAP_OF.value), y: PAD + row * rowHeight.value, row: null as EntryRow | null };
   });
 });
+
+const visibleBands = computed(() => {
+  const p = plan.value;
+  if (!p) return [];
+  const top = scrollTop.value - MARGIN * rowHeight.value;
+  const bottom = scrollTop.value + height.value + MARGIN * rowHeight.value;
+  return p.bands.filter((b) => b.y + HEAD >= top && b.y < bottom);
+});
+
+/** La tuile `delta` rangées plus bas (plus haut si négatif) : voir `gridPlan`. */
+function vertical(index: number, delta: number): number {
+  return plan.value ? verticalIn(plan.value, index, delta) : index + delta * columns.value;
+}
+
+function countLabel(count: number, bytes: number): string {
+  return bytes > 0 ? `${count} · ${fmtSize(bytes)}` : String(count);
+}
 
 // Les icônes et vignettes des tuiles visibles seulement. Jalon 16 : pendant un
 // défilement, on attend qu'il se calme (100 ms sans bouger) avant de demander
@@ -133,7 +196,8 @@ const lost = (entry: EntryView) => thumbFailed(entry.path, request.value, entry.
 function reveal(index: number) {
   const el = body.value;
   if (!el || index < 0) return;
-  const top = PAD + Math.floor(index / columns.value) * rowHeight.value;
+  const placed = plan.value?.tiles[index];
+  const top = placed ? placed.y : PAD + Math.floor(index / columns.value) * rowHeight.value;
   if (top - PAD < el.scrollTop) el.scrollTop = top - PAD;
   else if (top + dims.value.height + PAD > el.scrollTop + el.clientHeight)
     el.scrollTop = top + dims.value.height + PAD - el.clientHeight;
@@ -242,10 +306,16 @@ function onEditKey(e: KeyboardEvent, path: string) {
 }
 
 function meta(entry: EntryView): string {
-  return entry.dir ? date(entry.modified) : `${fmtSize(entry.size)}, ${date(entry.modified)}`;
+  // Groupée : la date qui range, en relatif (« il y a 2 h », « hier 14:13 »).
+  const when = props.layout ? arrivalLabel(dateOf(entry, props.basis), props.now ?? Date.now()) : date(entry.modified);
+  return entry.dir ? when : `${fmtSize(entry.size)}, ${when}`;
 }
 
-defineExpose({ reveal, toTop, columns: () => columns.value });
+const freshTitle = computed(() =>
+  props.basis === "modified" ? "Modifié depuis ta dernière visite" : "Arrivé depuis ta dernière visite",
+);
+
+defineExpose({ reveal, toTop, columns: () => columns.value, vertical });
 </script>
 
 <template>
@@ -261,9 +331,29 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
     @dragleave.self="dropTarget = null"
     @drop="onDrop($event, null)"
   >
-    <div class="sheet" :style="{ height: `${rows * rowHeight + PAD * 2 - GAP_OF}px` }">
+    <div class="sheet" :style="{ height: `${sheetHeight}px` }">
+      <template v-for="{ row, y } in visibleBands" :key="row.kind === 'head' ? `h:${row.key}` : 'mark'">
+        <!-- Jalon 23 : en-tête de groupe (un clic le replie), comme dans la liste. -->
+        <button
+          v-if="row.kind === 'head'"
+          class="group"
+          :class="{ closed: row.collapsed }"
+          :style="{ transform: `translateY(${y}px)` }"
+          :aria-expanded="!row.collapsed"
+          @mousedown.stop
+          @click="emit('collapse', row.key)"
+        >
+          <svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5 5 6.5l2.5-3" /></svg>
+          <span class="group-label">{{ row.label }}</span>
+          <span class="group-count">{{ countLabel(row.count, row.bytes) }}</span>
+          <span class="group-rule"></span>
+        </button>
+        <div v-else-if="row.kind === 'mark'" class="mark" :style="{ transform: `translateY(${y}px)` }">
+          <span>dernière visite · {{ date(row.at) }}</span>
+        </div>
+      </template>
       <div
-        v-for="{ entry, index, x, y } in visible"
+        v-for="{ entry, index, x, y, row } in visible"
         :key="entry.path"
         class="tile"
         role="gridcell"
@@ -273,6 +363,7 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
           dim: entry.hidden || entry.system,
           cut: cut.has(entry.path),
           target: dropTarget === entry.path,
+          version: row?.version,
         }"
         :style="{ transform: `translate(${x}px, ${y}px)`, width: `${tileWidth}px` }"
         :aria-selected="selected.has(entry.path)"
@@ -298,6 +389,21 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
             <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.8h6.8a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" />
           </svg>
           <span v-if="!entry.dir && entry.ext" class="tag" :data-family="family(entry.ext)">{{ entry.ext.slice(0, 5) }}</span>
+          <i v-if="row?.fresh" class="fresh" :title="freshTitle"></i>
+          <!-- Téléchargement en cours (jalon 22, comme dans la liste). -->
+          <span v-if="row?.progress" class="prog" :class="row.progress.state" :title="progressLabel(row.progress, fmtSize)">
+            <span :style="{ width: `${(progressRatio(row.progress) ?? 0.15) * 100}%` }"></span>
+          </span>
+          <button
+            v-if="row && row.versions > 0"
+            class="versions"
+            :title="`${row.versions} autre${row.versions > 1 ? 's' : ''} version${row.versions > 1 ? 's' : ''} de ce fichier`"
+            @mousedown.stop
+            @dblclick.stop
+            @click.stop="emit('expand', row.versionKey)"
+          >
+            +{{ row.versions }}
+          </button>
           <span
             v-if="entry.index.state === 'failed'"
             class="flag"
@@ -568,6 +674,141 @@ defineExpose({ reveal, toTop, columns: () => columns.value });
 .compact .edit {
   flex: 1;
   height: 24px;
+}
+
+/* Jalon 23 : la grille groupée (en-têtes et trait comme dans la liste). */
+.group {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 0;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--t-body) / 1 var(--din);
+  cursor: pointer;
+  text-align: left;
+}
+
+.group:hover {
+  background: var(--hover);
+}
+
+.chev {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s;
+}
+
+.group.closed .chev {
+  transform: rotate(-90deg);
+}
+
+.group-count {
+  font: var(--t-small) / 1 var(--ui);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--rule);
+}
+
+.mark {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: var(--t-xs) / 1 var(--din);
+  color: var(--new);
+  pointer-events: none;
+}
+
+.mark::before,
+.mark::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--new);
+  opacity: 0.55;
+}
+
+.fresh {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--new);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.versions {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: var(--t-xs) / 1 var(--din);
+  cursor: pointer;
+}
+
+.versions:hover {
+  color: var(--text);
+  border-color: var(--text-2);
+}
+
+/* La progression d'un téléchargement, en bas de la vignette. */
+.prog {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 5px;
+  z-index: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: 0 0 0 1px var(--rule-strong);
+  overflow: hidden;
+}
+
+.prog > span {
+  display: block;
+  height: 100%;
+  background: var(--accent, var(--new));
+}
+
+.prog.paused > span,
+.prog.interrupted > span {
+  background: var(--text-2);
+}
+
+/* Une copie dépliée (« x (1).pdf ») : en retrait. */
+.tile.version {
+  opacity: 0.78;
 }
 
 .empty {

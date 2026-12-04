@@ -7,17 +7,26 @@
 //     la carte Téléchargements de l'accueil.
 // Au plus MAX dossiers de chaque sorte : les plus anciens sont oubliés.
 
+import type { DateBasis } from "./groups";
+
 const FOLDERS = "indexfiles.explorer.folders";
 const VISITS = "indexfiles.explorer.visits";
 const MAX = 300;
 
-export type FolderView = "large" | "small" | "compact" | "list" | "date" | "journal";
-const VIEWS: readonly FolderView[] = ["large", "small", "compact", "list", "date", "journal"];
+// Jalon 23 : `dategrid`, les vignettes groupées par période.
+export type FolderView = "large" | "small" | "compact" | "list" | "date" | "journal" | "dategrid";
+const VIEWS: readonly FolderView[] = ["large", "small", "compact", "list", "date", "journal", "dategrid"];
+
+/** Les vues rangées par date. */
+export const isDateView = (v: FolderView | undefined): v is "date" | "journal" | "dategrid" =>
+  v === "date" || v === "journal" || v === "dategrid";
 
 export interface FolderPrefs {
   view?: FolderView;
   /** Groupes repliés (mise en page par date). */
   collapsed?: string[];
+  /** La date qui range (jalon 23) : arrivée ou modification. */
+  basis?: DateBasis;
   /** Pour oublier les plus anciens. */
   at?: number;
 }
@@ -53,6 +62,7 @@ export function folderPrefs(dir: string): FolderPrefs {
   return {
     view: p.view && VIEWS.includes(p.view) ? p.view : undefined,
     collapsed: Array.isArray(p.collapsed) ? p.collapsed.filter((k) => typeof k === "string") : [],
+    basis: p.basis === "arrival" || p.basis === "modified" ? p.basis : undefined,
   };
 }
 

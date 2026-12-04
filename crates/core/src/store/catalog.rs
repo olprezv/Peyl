@@ -94,15 +94,16 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::crc32::Crc32;
 use super::{StoreError, corrupt, crc32, with_retry, write_durably};
 use crate::index::FileStamp;
 use crate::query::in_scope;
-use crate::query::names::{Catalog, NameQuery, Named};
+use crate::query::names::{Catalog, NameQuery, Named, fold_name};
 
 /// Le fichier du catalogue, dans le dossier d'index.
 pub const FILE: &str = "noms.ixn";
@@ -176,15 +177,496 @@ fn now_ns() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
+// ---------------------------------------------------------------------------
+// La forme compacte (jalon 23 : aussi celle du catalogue de l'application)
+// ---------------------------------------------------------------------------
+
+/// Le catalogue sous sa forme compacte (voir le module) : ce que lit
+/// [`CatalogFile`], et, depuis le jalon 23, la base du [`Catalog`] de
+/// l'application, construite directement pendant le parcours.
+///
+/// Les entrées sont dans l'ordre des chemins : un dossier juste avant son
+/// contenu, et le contenu d'un dossier **contigu**. Comparer deux numéros
+/// revient donc à comparer deux chemins, et un dossier avec tout ce qu'il
+/// contient se trouve par deux recherches dichotomiques ([`Compact::subtree`]).
+#[derive(Debug, Clone)]
+pub struct Compact {
+    roots: usize,
+    bases: Vec<PathBuf>,
+    parents: Vec<u32>,
+    name_ends: Vec<u32>,
+    sizes: Vec<u64>,
+    mtimes: Vec<u64>,
+    names: String,
+    /// Les entrées au nom non ASCII (croissantes), et leurs clés.
+    keyed: Vec<u32>,
+    key_ends: Vec<u32>,
+    keys: String,
+    /// Les entrées au nom non Unicode (croissantes), et leur nom natif.
+    raw_ids: Vec<u32>,
+    raw_ends: Vec<u32>,
+    raw: Vec<u8>,
+    complete: bool,
+}
+
+/// Un résultat avant tri : (le nom ne commence pas par le premier mot,
+/// longueur du nom, c'est un fichier, numéro). L'ordre des tuples est celui
+/// de [`Catalog::search`] (le numéro suit l'ordre des chemins).
+pub(crate) type Ranked = (bool, usize, bool, u32);
+
+/// Construit un [`Compact`] à partir d'entrées données **dans l'ordre des
+/// chemins** (parcours trié, ou fusion d'un catalogue et de ses changements).
+pub(crate) struct Builder {
+    out: Compact,
+    base_ids: HashMap<PathBuf, u32>,
+    /// Les dossiers ouverts, du plus haut au plus profond.
+    stack: Vec<(PathBuf, u32)>,
+    lower: String,
+    folded: String,
+}
+
+impl Builder {
+    pub(crate) fn new(roots: &[PathBuf]) -> Builder {
+        let mut base_ids = HashMap::new();
+        for (i, root) in roots.iter().enumerate() {
+            base_ids.entry(root.clone()).or_insert(i as u32);
+        }
+        Builder {
+            out: Compact {
+                roots: roots.len(),
+                bases: roots.to_vec(),
+                parents: Vec::new(),
+                name_ends: Vec::new(),
+                sizes: Vec::new(),
+                mtimes: Vec::new(),
+                names: String::new(),
+                keyed: Vec::new(),
+                key_ends: Vec::new(),
+                keys: String::new(),
+                raw_ids: Vec::new(),
+                raw_ends: Vec::new(),
+                raw: Vec::new(),
+                complete: true,
+            },
+            base_ids,
+            stack: Vec::new(),
+            lower: String::new(),
+            folded: String::new(),
+        }
+    }
+
+    /// Ajoute une entrée, après toutes celles dont le chemin est plus petit.
+    /// `false` (rien d'ajouté) au-delà de ce que le format peut numéroter.
+    pub(crate) fn push(&mut self, path: &Path, is_dir: bool, stamp: FileStamp) -> bool {
+        let out = &mut self.out;
+        let j = out.parents.len();
+        if j >= INDEX as usize {
+            return false;
+        }
+        while self.stack.last().is_some_and(|(top, _)| !path.starts_with(top)) {
+            self.stack.pop();
+        }
+        let parent_path = path.parent().unwrap_or(Path::new(""));
+        let mut parent = match self.stack.last() {
+            Some((top, id)) if top == parent_path => *id,
+            _ => {
+                let next = out.bases.len() as u32;
+                let id = *self.base_ids.entry(parent_path.to_path_buf()).or_insert(next);
+                if id == next {
+                    out.bases.push(parent_path.to_path_buf());
+                }
+                BASE | id
+            }
+        };
+        if is_dir {
+            parent |= DIR;
+            self.stack.push((path.to_path_buf(), j as u32));
+        }
+        let name_os = path.file_name().unwrap_or_default();
+        let name = name_os.to_string_lossy();
+        if out.names.len() + name.len() > INDEX as usize {
+            return false;
+        }
+        out.parents.push(parent);
+        out.names.push_str(&name);
+        out.name_ends.push(out.names.len() as u32);
+        out.sizes.push(stamp.size);
+        out.mtimes.push(stamp.modified_ns);
+        if name_os.to_str().is_none() {
+            out.raw.extend(native(name_os));
+            out.raw_ids.push(j as u32);
+            out.raw_ends.push(out.raw.len() as u32);
+        }
+        if !name.is_ascii() {
+            // La même clé que celle du catalogue en mémoire (minuscules sans
+            // accents) ; celle d'un nom ASCII est refaite à la lecture.
+            let key = fold_name(&name, &mut self.lower, &mut self.folded);
+            out.keys.push_str(key);
+            out.keyed.push(j as u32);
+            out.key_ends.push(out.keys.len() as u32);
+        }
+        true
+    }
+
+    pub(crate) fn finish(mut self, complete: bool) -> Compact {
+        self.out.complete = complete;
+        for column in [
+            &mut self.out.parents,
+            &mut self.out.name_ends,
+            &mut self.out.keyed,
+            &mut self.out.key_ends,
+            &mut self.out.raw_ids,
+            &mut self.out.raw_ends,
+        ] {
+            column.shrink_to_fit();
+        }
+        self.out.sizes.shrink_to_fit();
+        self.out.mtimes.shrink_to_fit();
+        self.out.names.shrink_to_fit();
+        self.out.keys.shrink_to_fit();
+        self.out.raw.shrink_to_fit();
+        self.out
+    }
+}
+
+impl Compact {
+    /// Un catalogue vide de `roots`.
+    pub(crate) fn empty(roots: &[PathBuf], complete: bool) -> Compact {
+        Builder::new(roots).finish(complete)
+    }
+
+    /// Nombre d'entrées (fichiers et dossiers).
+    pub fn len(&self) -> usize {
+        self.parents.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parents.is_empty()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Les dossiers indexés.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.bases[..self.roots]
+    }
+
+    /// La mémoire occupée (ses tampons), en octets.
+    pub fn memory_bytes(&self) -> usize {
+        self.bases
+            .iter()
+            .map(|b| b.as_os_str().len() + size_of::<PathBuf>())
+            .sum::<usize>()
+            + 4 * (self.parents.capacity()
+                + self.name_ends.capacity()
+                + self.keyed.capacity()
+                + self.key_ends.capacity()
+                + self.raw_ids.capacity()
+                + self.raw_ends.capacity())
+            + 8 * (self.sizes.capacity() + self.mtimes.capacity())
+            + self.names.capacity()
+            + self.keys.capacity()
+            + self.raw.capacity()
+    }
+
+    /// Les octets des noms seuls (UTF-8).
+    pub fn name_bytes(&self) -> usize {
+        self.names.len()
+    }
+
+    fn name(&self, j: usize) -> &str {
+        let start = if j == 0 { 0 } else { self.name_ends[j - 1] as usize };
+        &self.names[start..self.name_ends[j] as usize]
+    }
+
+    fn key(&self, k: usize) -> &str {
+        let start = if k == 0 { 0 } else { self.key_ends[k - 1] as usize };
+        &self.keys[start..self.key_ends[k] as usize]
+    }
+
+    /// Le nom exact (natif) de l'entrée `j`.
+    fn name_os(&self, j: usize) -> Cow<'_, OsStr> {
+        if let Ok(k) = self.raw_ids.binary_search(&(j as u32)) {
+            let start = if k == 0 { 0 } else { self.raw_ends[k - 1] as usize };
+            if let Some(os) = from_native(&self.raw[start..self.raw_ends[k] as usize]) {
+                return Cow::Owned(os);
+            }
+        }
+        Cow::Borrowed(OsStr::new(self.name(j)))
+    }
+
+    pub(crate) fn is_dir(&self, j: usize) -> bool {
+        self.parents[j] & DIR != 0
+    }
+
+    pub(crate) fn stamp(&self, j: usize) -> FileStamp {
+        FileStamp {
+            size: self.sizes[j],
+            modified_ns: self.mtimes[j],
+        }
+    }
+
+    /// Reconstruit le chemin de l'entrée `j` dans `out` (tampons réutilisés).
+    pub(crate) fn path_into(&self, j: usize, out: &mut PathBuf, chain: &mut Vec<usize>) {
+        chain.clear();
+        let mut cur = j;
+        let base = loop {
+            chain.push(cur);
+            let p = self.parents[cur];
+            if p & BASE != 0 {
+                break (p & INDEX) as usize;
+            }
+            // Vérifié à l'ouverture (ou vrai par construction) : le parent
+            // est avant l'entrée.
+            cur = (p & INDEX) as usize;
+        };
+        out.clone_from(&self.bases[base]);
+        for &e in chain.iter().rev() {
+            out.push(self.name_os(e));
+        }
+    }
+
+    /// Le chemin complet de l'entrée `j`.
+    pub(crate) fn path(&self, j: usize) -> PathBuf {
+        let mut out = PathBuf::new();
+        self.path_into(j, &mut out, &mut Vec::new());
+        out
+    }
+
+    /// L'entrée `j` sous la forme d'un résultat.
+    pub(crate) fn named(&self, j: usize) -> Named {
+        Named {
+            path: self.path(j),
+            is_dir: self.is_dir(j),
+            stamp: self.stamp(j),
+        }
+    }
+
+    /// Le premier numéro de `range` pour lequel `pred` (vrai puis faux le
+    /// long de `range`, sur le chemin reconstruit) est faux.
+    fn partition(&self, range: Range<usize>, mut pred: impl FnMut(&Path) -> bool) -> usize {
+        let (mut lo, mut hi) = (range.start, range.end);
+        let (mut path, mut chain) = (PathBuf::new(), Vec::new());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            self.path_into(mid, &mut path, &mut chain);
+            if pred(&path) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// Les entrées de `dir` lui-même (s'il est dans le catalogue) et de tout
+    /// ce qu'il contient, à la casse du disque : une plage contiguë, trouvée
+    /// en reconstruisant O(log n) chemins.
+    pub(crate) fn subtree(&self, dir: &Path) -> Range<usize> {
+        let start = self.partition(0..self.len(), |p| p < dir);
+        let end = self.partition(start..self.len(), |p| p.starts_with(dir));
+        start..end
+    }
+
+    /// Le numéro de l'entrée `path` (casse du disque), s'il y est.
+    pub(crate) fn find(&self, path: &Path) -> Option<usize> {
+        let j = self.partition(0..self.len(), |p| p < path);
+        (j < self.len() && self.path(j) == path).then_some(j)
+    }
+
+    /// La clé de recherche (minuscules sans accents) de l'entrée `j`, avec
+    /// `next_key` qui avance dans la table des clés le long d'un parcours
+    /// croissant, et `lower`, tampon pour un nom ASCII.
+    fn key_at<'a>(&'a self, j: usize, next_key: &mut usize, lower: &'a mut String) -> &'a str {
+        while self.keyed.get(*next_key).is_some_and(|&k| (k as usize) < j) {
+            *next_key += 1;
+        }
+        if self.keyed.get(*next_key) == Some(&(j as u32)) {
+            self.key(*next_key)
+        } else {
+            lower.clear();
+            lower.push_str(self.name(j));
+            lower.make_ascii_lowercase();
+            lower
+        }
+    }
+
+    /// Les entrées qui répondent à `query` (de `scope` et ses sous-dossiers,
+    /// sans `scope` lui-même, si donné), sauf celles que `skip` écarte. Non
+    /// triées. Voir [`Catalog::search`].
+    pub(crate) fn ranked(
+        &self,
+        query: &NameQuery,
+        scope: Option<&Path>,
+        skip: impl Fn(usize) -> bool,
+    ) -> Vec<Ranked> {
+        let files_only = query.filters.files_only();
+        let folders = !query.filters.within.is_empty() || !query.filters.not_within.is_empty();
+        // Le contenu d'un dossier est contigu : on ne parcourt que lui. Rien à
+        // cet endroit : peut-être une autre casse que celle du disque
+        // (`in_scope` l'ignore) ; on parcourt alors tout, chemin par chemin.
+        let (range, scope_checked, scope_at) = match scope {
+            Some(s) => {
+                let range = self.subtree(s);
+                if range.is_empty() {
+                    (0..self.len(), false, None)
+                } else {
+                    // `scope` lui-même, s'il est dans le catalogue : la
+                    // première entrée de sa plage.
+                    let at = (self.path(range.start) == s).then_some(range.start);
+                    (range, true, at)
+                }
+            }
+            None => (0..self.len(), true, None),
+        };
+        let need_path = folders || !scope_checked;
+        let (mut lower, mut path, mut chain) = (String::new(), PathBuf::new(), Vec::new());
+        let mut next_key = 0;
+        let mut found = Vec::new();
+        for j in range {
+            if skip(j) {
+                continue;
+            }
+            let is_dir = self.is_dir(j);
+            if files_only && is_dir {
+                continue;
+            }
+            let key = self.key_at(j, &mut next_key, &mut lower);
+            let Some((late, len)) = query.rank(key) else {
+                continue;
+            };
+            let stamp = self.stamp(j);
+            let keep = if need_path {
+                self.path_into(j, &mut path, &mut chain);
+                scope.is_none_or(|s| in_scope(&path, s) && path != s)
+                    && query.filters.matches_file(&path, &stamp)
+            } else {
+                // Dans la plage de `scope` : tout est dessous ; seul `scope`
+                // lui-même (la première entrée, s'il y est) est écarté. Sans
+                // `dans:`, les filtres ne lisent que l'extension du nom, la
+                // taille et la date.
+                scope_at != Some(j) && query.filters.matches_file(Path::new(self.name(j)), &stamp)
+            };
+            if keep {
+                found.push((late, len, !is_dir, j as u32));
+            }
+        }
+        found
+    }
+
+    /// Comme [`Catalog::search`], sur cette forme seule.
+    pub fn search(&self, input: &str, scope: Option<&Path>, limit: usize) -> (Vec<Named>, usize) {
+        let Some(query) = NameQuery::parse(input) else {
+            return (Vec::new(), 0);
+        };
+        let mut found = self.ranked(&query, scope, |_| false);
+        let total = found.len();
+        top(&mut found, limit, |a, b| a.cmp(b));
+        (
+            found.iter().map(|&(_, _, _, j)| self.named(j as usize)).collect(),
+            total,
+        )
+    }
+
+    /// Les entrées dans l'ordre (chemin, dossier ?, date et taille), pour
+    /// fusionner ce catalogue avec ses changements.
+    pub(crate) fn for_each(&self, mut f: impl FnMut(usize, &Path, bool, FileStamp)) {
+        let (mut path, mut chain) = (PathBuf::new(), Vec::new());
+        for j in 0..self.len() {
+            self.path_into(j, &mut path, &mut chain);
+            f(j, &path, self.is_dir(j), self.stamp(j));
+        }
+    }
+
+    /// Encode dans le format de `noms.ixn`, sans le CRC (ajouté à l'écriture,
+    /// une fois la génération connue).
+    fn encode(&self, written_ns: u64) -> Result<Vec<u8>, StoreError> {
+        let n = self.len();
+        let mut base_bytes = Vec::new();
+        for base in &self.bases {
+            let bytes = native(base.as_os_str());
+            put_u32(&mut base_bytes, fit(bytes.len(), u32::MAX)?);
+            base_bytes.extend(bytes);
+        }
+        let mut out = Vec::with_capacity(
+            HEADER_LEN + base_bytes.len() + n * 24 + self.names.len() + self.keys.len() + self.raw.len() + 4,
+        );
+        out.extend_from_slice(MAGIC);
+        put_u32(&mut out, VERSION);
+        put_u32(
+            &mut out,
+            NATIVE_FLAG | if self.complete { FLAG_COMPLETE } else { 0 },
+        );
+        put_u64(&mut out, 0); // génération : fixée à l'écriture
+        put_u64(&mut out, written_ns);
+        put_u32(&mut out, fit(n, INDEX)?);
+        put_u32(&mut out, fit(self.roots, INDEX)?);
+        put_u32(&mut out, fit(self.bases.len(), INDEX)?);
+        put_u32(&mut out, fit(base_bytes.len(), u32::MAX)?);
+        put_u32(&mut out, fit(self.names.len(), u32::MAX)?);
+        put_u32(&mut out, self.keyed.len() as u32);
+        put_u32(&mut out, fit(self.keys.len(), u32::MAX)?);
+        put_u32(&mut out, self.raw_ids.len() as u32);
+        put_u32(&mut out, fit(self.raw.len(), u32::MAX)?);
+        put_u32(&mut out, 0);
+        debug_assert_eq!(out.len(), HEADER_LEN);
+        out.extend(base_bytes);
+        for column in [&self.parents, &self.name_ends] {
+            for &v in column {
+                put_u32(&mut out, v);
+            }
+        }
+        for column in [&self.sizes, &self.mtimes] {
+            for &v in column {
+                put_u64(&mut out, v);
+            }
+        }
+        out.extend_from_slice(self.names.as_bytes());
+        for column in [&self.keyed, &self.key_ends] {
+            for &v in column {
+                put_u32(&mut out, v);
+            }
+        }
+        out.extend_from_slice(self.keys.as_bytes());
+        for column in [&self.raw_ids, &self.raw_ends] {
+            for &v in column {
+                put_u32(&mut out, v);
+            }
+        }
+        out.extend_from_slice(&self.raw);
+        Ok(out)
+    }
+}
+
+/// Garde dans `found` les `limit` plus petits selon `cmp`, triés : sans trier
+/// tout le reste quand il y a beaucoup de résultats.
+pub(crate) fn top<T>(found: &mut Vec<T>, limit: usize, mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    if limit == 0 {
+        found.clear();
+        return;
+    }
+    if found.len() > limit {
+        found.select_nth_unstable_by(limit - 1, &mut cmp);
+        found.truncate(limit);
+    }
+    found.sort_unstable_by(cmp);
+}
+
 /// Le catalogue encodé, prêt à écrire : fait **sous le verrou** du catalogue
-/// (lecture seule, quelques dizaines de millisecondes), écrit **hors** du
-/// verrou ([`CatalogImage::save`]).
+/// (en lecture), écrit **hors** du verrou ([`CatalogImage::save`]).
+///
+/// Jalon 23 : c'est aussi la nouvelle base du catalogue de l'application
+/// ([`Catalog::rebase`]), qui garde ainsi ses changements récents à part
+/// pendant au plus une écriture.
 #[derive(Debug, Clone)]
 pub struct CatalogImage {
-    /// En-tête et sections, sans le CRC (ajouté à l'écriture, une fois la
-    /// génération connue).
-    bytes: Vec<u8>,
-    entries: usize,
+    pub(crate) compact: Arc<Compact>,
+    written_ns: u64,
+    /// La base et le nombre de changements dont l'image tient compte (voir
+    /// [`Catalog::rebase`]).
+    pub(crate) origin: (u64, usize),
 }
 
 /// Bilan d'une écriture.
@@ -213,9 +695,16 @@ fn fit(n: usize, max: u32) -> Result<u32, StoreError> {
 }
 
 impl Catalog {
-    /// Encode le catalogue (voir [`CatalogImage`]).
+    /// L'état actuel du catalogue sous sa forme compacte (voir
+    /// [`CatalogImage`]) : sa base telle quelle s'il n'a pas changé depuis,
+    /// sinon la base fusionnée avec ses changements.
     pub fn image(&self) -> Result<CatalogImage, StoreError> {
-        encode(self, now_ns())
+        let (compact, origin) = self.snapshot();
+        Ok(CatalogImage {
+            compact,
+            written_ns: now_ns(),
+            origin,
+        })
     }
 
     /// Écrit le catalogue dans `index_dir` ([`FILE`]), en remplaçant
@@ -226,136 +715,14 @@ impl Catalog {
     }
 }
 
-fn encode(catalog: &Catalog, written_ns: u64) -> Result<CatalogImage, StoreError> {
-    let entries: Vec<(&Named, &str)> = catalog.entries().collect();
-    let n = entries.len();
-    fit(n, INDEX)?;
-    let roots = catalog.roots().len();
-    let mut bases: Vec<PathBuf> = catalog.roots().to_vec();
-    let mut base_ids: HashMap<PathBuf, u32> = HashMap::new();
-    for (i, root) in bases.iter().enumerate() {
-        base_ids.entry(root.clone()).or_insert(fit(i, INDEX)?);
-    }
-
-    let mut parents = Vec::with_capacity(n);
-    let mut name_ends = Vec::with_capacity(n);
-    let mut names = String::new();
-    let (mut keyed, mut key_ends, mut keys) = (Vec::new(), Vec::new(), String::new());
-    let (mut raw_ids, mut raw_ends, mut raw) = (Vec::new(), Vec::new(), Vec::new());
-    // Les dossiers ouverts, du plus haut au plus profond : l'ordre des chemins
-    // place un dossier juste avant son contenu.
-    let mut stack: Vec<(&Path, u32)> = Vec::new();
-    for (j, (named, key)) in entries.iter().enumerate() {
-        let path = named.path.as_path();
-        while stack.last().is_some_and(|(top, _)| !path.starts_with(top)) {
-            stack.pop();
-        }
-        let parent_path = path.parent().unwrap_or(Path::new(""));
-        let mut parent = match stack.last() {
-            Some(&(top, id)) if top == parent_path => id,
-            _ => {
-                let next = bases.len();
-                let id = *base_ids
-                    .entry(parent_path.to_path_buf())
-                    .or_insert(fit(next, INDEX)?);
-                if id as usize == next {
-                    bases.push(parent_path.to_path_buf());
-                }
-                BASE | id
-            }
-        };
-        if named.is_dir {
-            parent |= DIR;
-            stack.push((path, j as u32));
-        }
-        parents.push(parent);
-
-        let name_os = path.file_name().unwrap_or_default();
-        let name = name_os.to_string_lossy();
-        names.push_str(&name);
-        name_ends.push(fit(names.len(), INDEX)?);
-        if name_os.to_str().is_none() {
-            raw.extend(native(name_os));
-            raw_ids.push(j as u32);
-            raw_ends.push(fit(raw.len(), u32::MAX)?);
-        }
-        if name.is_ascii() {
-            debug_assert_eq!(*key, name.to_ascii_lowercase());
-        } else {
-            keys.push_str(key);
-            keyed.push(j as u32);
-            key_ends.push(fit(keys.len(), u32::MAX)?);
-        }
-    }
-
-    let mut base_bytes = Vec::new();
-    for base in &bases {
-        let bytes = native(base.as_os_str());
-        put_u32(&mut base_bytes, fit(bytes.len(), u32::MAX)?);
-        base_bytes.extend(bytes);
-    }
-
-    let mut out =
-        Vec::with_capacity(HEADER_LEN + base_bytes.len() + n * 24 + names.len() + keys.len() + raw.len() + 4);
-    out.extend_from_slice(MAGIC);
-    put_u32(&mut out, VERSION);
-    put_u32(
-        &mut out,
-        NATIVE_FLAG | if catalog.is_complete() { FLAG_COMPLETE } else { 0 },
-    );
-    put_u64(&mut out, 0); // génération : fixée à l'écriture
-    put_u64(&mut out, written_ns);
-    put_u32(&mut out, n as u32);
-    put_u32(&mut out, fit(roots, INDEX)?);
-    put_u32(&mut out, fit(bases.len(), INDEX)?);
-    put_u32(&mut out, fit(base_bytes.len(), u32::MAX)?);
-    put_u32(&mut out, fit(names.len(), u32::MAX)?);
-    put_u32(&mut out, keyed.len() as u32);
-    put_u32(&mut out, fit(keys.len(), u32::MAX)?);
-    put_u32(&mut out, raw_ids.len() as u32);
-    put_u32(&mut out, fit(raw.len(), u32::MAX)?);
-    put_u32(&mut out, 0);
-    debug_assert_eq!(out.len(), HEADER_LEN);
-    out.extend(base_bytes);
-    for &p in &parents {
-        put_u32(&mut out, p);
-    }
-    for &e in &name_ends {
-        put_u32(&mut out, e);
-    }
-    for (named, _) in &entries {
-        put_u64(&mut out, named.stamp.size);
-    }
-    for (named, _) in &entries {
-        put_u64(&mut out, named.stamp.modified_ns);
-    }
-    out.extend_from_slice(names.as_bytes());
-    for list in [&keyed, &key_ends] {
-        for &v in list {
-            put_u32(&mut out, v);
-        }
-    }
-    out.extend_from_slice(keys.as_bytes());
-    for list in [&raw_ids, &raw_ends] {
-        for &v in list {
-            put_u32(&mut out, v);
-        }
-    }
-    out.extend(raw);
-    Ok(CatalogImage {
-        bytes: out,
-        entries: n,
-    })
-}
-
 impl CatalogImage {
     /// Nombre d'entrées.
     pub fn len(&self) -> usize {
-        self.entries
+        self.compact.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries == 0
+        self.compact.is_empty()
     }
 
     /// Écrit le catalogue dans `index_dir` : fichier temporaire, `fsync`,
@@ -366,21 +733,22 @@ impl CatalogImage {
     /// que le nouveau commence) se suivent : elles partagent le fichier
     /// temporaire. Un seul processus écrit (celui qui tient le verrou de
     /// l'index).
-    pub fn save(mut self, index_dir: &Path) -> Result<Saved, StoreError> {
+    pub fn save(&self, index_dir: &Path) -> Result<Saved, StoreError> {
         static SAVING: Mutex<()> = Mutex::new(());
+        let mut bytes = self.compact.encode(self.written_ns)?;
         let _one_at_a_time = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let generation = read_generation(index_dir).map_or(1, |g| g.wrapping_add(1).max(1));
-        self.bytes[16..24].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32(&self.bytes);
-        self.bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes[16..24].copy_from_slice(&generation.to_le_bytes());
+        let crc = crc32(&bytes);
+        bytes.extend_from_slice(&crc.to_le_bytes());
         fs::create_dir_all(index_dir)?;
         let tmp = index_dir.join(TMP);
-        write_durably(&tmp, &self.bytes)?;
+        write_durably(&tmp, &bytes)?;
         with_retry(|| fs::rename(&tmp, file_path(index_dir)))?;
         Ok(Saved {
             generation,
-            entries: self.entries,
-            bytes: self.bytes.len() as u64,
+            entries: self.compact.len(),
+            bytes: bytes.len() as u64,
         })
     }
 }
@@ -562,22 +930,7 @@ fn check_ids(ids: &[u32], n: u32) -> Result<(), StoreError> {
 /// Le catalogue des noms lu sur le disque, en lecture seule (voir le module).
 #[derive(Debug, Clone)]
 pub struct CatalogFile {
-    roots: usize,
-    bases: Vec<PathBuf>,
-    parents: Vec<u32>,
-    name_ends: Vec<u32>,
-    sizes: Vec<u64>,
-    mtimes: Vec<u64>,
-    names: String,
-    /// Les entrées au nom non ASCII (croissantes), et leurs clés.
-    keyed: Vec<u32>,
-    key_ends: Vec<u32>,
-    keys: String,
-    /// Les entrées au nom non Unicode (croissantes), et leur nom natif.
-    raw_ids: Vec<u32>,
-    raw_ends: Vec<u32>,
-    raw: Vec<u8>,
-    complete: bool,
+    compact: Compact,
     generation: u64,
     written_ns: u64,
 }
@@ -679,20 +1032,22 @@ impl CatalogFile {
         check_ends(&raw_ends, raw.len(), None)?;
 
         Ok(CatalogFile {
-            roots: h.roots as usize,
-            bases,
-            parents,
-            name_ends,
-            sizes,
-            mtimes,
-            names,
-            keyed,
-            key_ends,
-            keys,
-            raw_ids,
-            raw_ends,
-            raw,
-            complete: h.flags & FLAG_COMPLETE != 0,
+            compact: Compact {
+                roots: h.roots as usize,
+                bases,
+                parents,
+                name_ends,
+                sizes,
+                mtimes,
+                names,
+                keyed,
+                key_ends,
+                keys,
+                raw_ids,
+                raw_ends,
+                raw,
+                complete: h.flags & FLAG_COMPLETE != 0,
+            },
             generation: h.generation,
             written_ns: h.written_ns,
         })
@@ -700,17 +1055,17 @@ impl CatalogFile {
 
     /// Nombre d'entrées (fichiers et dossiers).
     pub fn len(&self) -> usize {
-        self.parents.len()
+        self.compact.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.parents.is_empty()
+        self.compact.is_empty()
     }
 
     /// Faux si le parcours a été arrêté par une borne (voir
     /// [`crate::query::names::ScanLimits`]).
     pub fn is_complete(&self) -> bool {
-        self.complete
+        self.compact.is_complete()
     }
 
     /// Le numéro de cette écriture ; [`read_generation`] donne celui du
@@ -727,89 +1082,18 @@ impl CatalogFile {
 
     /// Les dossiers indexés.
     pub fn roots(&self) -> &[PathBuf] {
-        &self.bases[..self.roots]
+        self.compact.roots()
     }
 
-    /// La mémoire occupée par le lecteur (ses tampons), en octets.
     /// Les octets des noms seuls (UTF-8) : `memory_bytes` moins ceci donne
     /// le prix de la forme compacte, hors noms.
     pub fn name_bytes(&self) -> usize {
-        self.names.len()
+        self.compact.name_bytes()
     }
 
+    /// La mémoire occupée par le lecteur (ses tampons), en octets.
     pub fn memory_bytes(&self) -> usize {
-        self.bases
-            .iter()
-            .map(|b| b.as_os_str().len() + size_of::<PathBuf>())
-            .sum::<usize>()
-            + 4 * (self.parents.capacity()
-                + self.name_ends.capacity()
-                + self.keyed.capacity()
-                + self.key_ends.capacity()
-                + self.raw_ids.capacity()
-                + self.raw_ends.capacity())
-            + 8 * (self.sizes.capacity() + self.mtimes.capacity())
-            + self.names.capacity()
-            + self.keys.capacity()
-            + self.raw.capacity()
-    }
-
-    fn name(&self, j: usize) -> &str {
-        let start = if j == 0 { 0 } else { self.name_ends[j - 1] as usize };
-        &self.names[start..self.name_ends[j] as usize]
-    }
-
-    fn key(&self, k: usize) -> &str {
-        let start = if k == 0 { 0 } else { self.key_ends[k - 1] as usize };
-        &self.keys[start..self.key_ends[k] as usize]
-    }
-
-    /// Le nom exact (natif) de l'entrée `j`.
-    fn name_os(&self, j: usize) -> Cow<'_, OsStr> {
-        if let Ok(k) = self.raw_ids.binary_search(&(j as u32)) {
-            let start = if k == 0 { 0 } else { self.raw_ends[k - 1] as usize };
-            if let Some(os) = from_native(&self.raw[start..self.raw_ends[k] as usize]) {
-                return Cow::Owned(os);
-            }
-        }
-        Cow::Borrowed(OsStr::new(self.name(j)))
-    }
-
-    fn is_dir(&self, j: usize) -> bool {
-        self.parents[j] & DIR != 0
-    }
-
-    fn stamp(&self, j: usize) -> FileStamp {
-        FileStamp {
-            size: self.sizes[j],
-            modified_ns: self.mtimes[j],
-        }
-    }
-
-    /// Reconstruit le chemin de l'entrée `j` dans `out` (tampons réutilisés).
-    fn path_into(&self, j: usize, out: &mut PathBuf, chain: &mut Vec<usize>) {
-        chain.clear();
-        let mut cur = j;
-        let base = loop {
-            chain.push(cur);
-            let p = self.parents[cur];
-            if p & BASE != 0 {
-                break (p & INDEX) as usize;
-            }
-            // Vérifié à l'ouverture : le parent est avant l'entrée.
-            cur = (p & INDEX) as usize;
-        };
-        out.clone_from(&self.bases[base]);
-        for &e in chain.iter().rev() {
-            out.push(self.name_os(e));
-        }
-    }
-
-    /// Le chemin complet de l'entrée `j`.
-    fn path(&self, j: usize) -> PathBuf {
-        let mut out = PathBuf::new();
-        self.path_into(j, &mut out, &mut Vec::new());
-        out
+        self.compact.memory_bytes()
     }
 
     /// Comme [`Catalog::search`], et avec les mêmes résultats : les entrées
@@ -818,60 +1102,7 @@ impl CatalogFile {
     /// filtres (`type:`, `taille:`, `modifié:`, `dans:`). Au plus `limit`,
     /// avec le nombre total.
     pub fn search(&self, input: &str, scope: Option<&Path>, limit: usize) -> (Vec<Named>, usize) {
-        let Some(query) = NameQuery::parse(input) else {
-            return (Vec::new(), 0);
-        };
-        let files_only = query.filters.files_only();
-        let folders = !query.filters.within.is_empty() || !query.filters.not_within.is_empty();
-        let need_path = scope.is_some() || folders;
-        let (mut lower, mut path, mut chain) = (String::new(), PathBuf::new(), Vec::new());
-        let mut next_key = 0;
-        let mut found: Vec<(bool, usize, bool, u32)> = Vec::new();
-        for j in 0..self.len() {
-            let name = self.name(j);
-            let key: &str = if self.keyed.get(next_key) == Some(&(j as u32)) {
-                next_key += 1;
-                self.key(next_key - 1)
-            } else {
-                lower.clear();
-                lower.push_str(name);
-                lower.make_ascii_lowercase();
-                &lower
-            };
-            let is_dir = self.is_dir(j);
-            if files_only && is_dir {
-                continue;
-            }
-            let Some((late, len)) = query.rank(key) else {
-                continue;
-            };
-            let stamp = self.stamp(j);
-            let keep = if need_path {
-                self.path_into(j, &mut path, &mut chain);
-                scope.is_none_or(|s| in_scope(&path, s) && path != s)
-                    && query.filters.matches_file(&path, &stamp)
-            } else {
-                // Sans `dans:` ni dossier, les filtres ne lisent que
-                // l'extension du nom, la taille et la date.
-                query.filters.matches_file(Path::new(name), &stamp)
-            };
-            if keep {
-                found.push((late, len, !is_dir, j as u32));
-            }
-        }
-        let total = found.len();
-        // Le numéro suit l'ordre des chemins : même ordre que `Catalog`.
-        found.sort_unstable();
-        found.truncate(limit);
-        let hits = found
-            .into_iter()
-            .map(|(_, _, _, j)| Named {
-                path: self.path(j as usize),
-                is_dir: self.is_dir(j as usize),
-                stamp: self.stamp(j as usize),
-            })
-            .collect();
-        (hits, total)
+        self.compact.search(input, scope, limit)
     }
 }
 
@@ -1287,12 +1518,10 @@ mod tests {
         let catalog = Catalog::from_named(&[root], list, true);
         catalog.save(&dir).unwrap();
         let file = CatalogFile::open(&dir).unwrap();
-        let names: usize = catalog
-            .entries()
-            .map(|(n, _)| n.path.file_name().unwrap().len())
-            .sum();
-        let per_entry = (file.memory_bytes() - names) as f64 / file.len() as f64;
+        let per_entry = (file.memory_bytes() - file.name_bytes()) as f64 / file.len() as f64;
         assert!(per_entry <= 30.0, "{per_entry:.1} octets par entrée");
+        // Jalon 23 : le catalogue de l'application a la même forme.
+        assert_eq!(catalog.memory_bytes(), file.memory_bytes());
         let _ = fs::remove_dir_all(&dir);
     }
 }

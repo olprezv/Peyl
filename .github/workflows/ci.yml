@@ -1,0 +1,84 @@
+# Contrôles automatiques (jalon 23).
+#
+# - À chaque push : le cœur, le CLI et le banc d'essai sous Linux (formatage,
+#   clippy sans avertissement, tests), puis l'interface (vue-tsc, vite build,
+#   `npm test`). Linux coûte deux fois moins de minutes que Windows, et le cœur
+#   y compile (ses parties propres à Windows ont un équivalent `cfg(not(windows))`).
+# - L'application complète sous Windows (Tauri, FFI de `watch/win32.rs`) :
+#   seulement à la main (onglet Actions, « Run workflow ») et une fois par
+#   semaine, pour ménager les minutes gratuites d'un dépôt privé.
+#
+# Le toolchain est figé sur celui du poste de l'auteur : un clippy plus récent
+# pourrait sinon signaler ce que le clippy local ne voit pas.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1" # lundi, 5 h UTC
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  coeur-linux:
+    name: Cœur et CLI (Linux)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p indexfiles-core -p indexfiles-cli -p indexfiles-bench --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast -p indexfiles-core -p indexfiles-cli
+
+  interface:
+    name: Interface (vue-tsc, build, tests)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  tout-windows:
+    name: Tout l'espace de travail (Windows)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      # `generate_context!` embarque ui/dist : l'interface doit être construite avant.
+      - run: npm ci && npm run build && npm test
+        working-directory: ui
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

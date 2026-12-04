@@ -1056,10 +1056,15 @@ mod tests {
     }
 
     fn workspace(name: &str) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir()
-            .join("indexfiles-app-tests")
-            .join("explorer")
-            .join(name);
+        // Le chemin long : le dossier temporaire de la CI est un nom court 8.3
+        // (`RUNNER~1`), qu'aucune liste de dossier ne donne (la casse ne peut
+        // pas y être retrouvée).
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .map_or(temp.clone(), PathBuf::from);
+        let base = temp.join("indexfiles-app-tests").join("explorer").join(name);
         let _ = std::fs::remove_dir_all(&base);
         let work = base.join("Cours");
         std::fs::create_dir_all(work.join("Maths").join("node_modules")).unwrap();

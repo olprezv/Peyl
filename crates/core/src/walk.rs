@@ -166,6 +166,8 @@ mod tests {
         assert!(!is_excluded("cours~$.docx", &office));
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn prefixe_de_chemin() {
         let p = Path::new(r"C:\Cours\Notes\a.txt");

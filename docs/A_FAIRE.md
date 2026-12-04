@@ -1,4 +1,15 @@
-# À faire à la reprise (état au 2026-11-30, jalon 21 « catalogue des noms » terminé)
+# À faire à la reprise (état au 2026-12-03, jalon 23 terminé)
+
+**Jalon 23 terminé (2026-12-03)** (`docs/jalon23.md`, branche `jalon23`, poussée) :
+CI GitHub (Linux à chaque envoi, Windows à la main ou le lundi) ; allers-retours de
+l'index tirés au hasard (splitmix64) ; documents abîmés jamais en panique ; catalogue
+des noms compact en mémoire (+65,6 Mo → +11,2 Mo sur `D:\`) ; « Par date » en
+vignettes et selon la modification ; doublons au contenu identique sur la carte
+Téléchargements. Jalon 22 validé par l'auteur après réinstallation (« les vues me
+vont »). À voir dans la vraie application : `docs/jalon23.md`, section 10.
+Toujours en attente : 3 ou 4 recherches ratées (voir plus bas), design à reprendre en
+partie. `PISTES.md`, `PISTES-ECOSYSTEME.md` et `docs/marche-2026-11-22.md` restent non
+suivis par git (l'auteur n'a pas dit quoi en faire).
 
 **Jalon 21, partie catalogue, terminé (2026-11-30)** (`docs/jalon21.md`, branche `jalon21`
 fusionnée dans `main`, rien de poussé) : à la demande de Norl-Launc
@@ -41,8 +52,8 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   2026-11-30 ; contrôles de qualité : à faire) : lire `PISTES.md` à la racine. Vue
   d'ensemble : `PISTES-ECOSYSTEME.md` (à la racine du projet).
 - Piste mémoire (`docs/jalon21.md`, section 9) : l'application pourrait chercher dans la
-  forme compacte au lieu de son `Catalog` en mémoire (+65 Mo pour `D:\` → +10 Mo).
-  Seulement sur demande.
+  forme compacte au lieu de son `Catalog` en mémoire : **faite** au jalon 23 (+65,6 Mo
+  pour `D:\` → +11,2 Mo).
 - **Design à reprendre en partie** (auteur, 2026-11-20 : « on va devoir reprendre en
   partie le design »). Revient sur la validation du 2026-11-14. Parties concernées : à
   demander à l'auteur. Méthode : questions puis maquettes avant de coder (comme au

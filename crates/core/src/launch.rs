@@ -103,11 +103,14 @@ pub fn file_url(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     fn args(program: &str, path: &str, location: Location) -> Option<Vec<String>> {
         command_for(Path::new(program), Path::new(path), location)
             .map(|c| c.args.iter().map(|a| a.to_string_lossy().into_owned()).collect())
     }
 
+    // Chemins Windows (lecteur, barres obliques inverses).
+    #[cfg(windows)]
     #[test]
     fn par_programme() {
         let pdf = r"C:\Cours\Série #2.pdf";

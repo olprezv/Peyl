@@ -680,6 +680,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// Sous Windows : priorité « inférieure à la normale » et pas de fenêtre de
 /// console qui clignote à chaque image.
+#[cfg_attr(not(windows), allow(unused_mut))]
 fn low_priority(mut command: Command) -> Command {
     #[cfg(windows)]
     {
