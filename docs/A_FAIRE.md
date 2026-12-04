@@ -11,6 +11,18 @@ Toujours en attente : 3 ou 4 recherches ratées (voir plus bas), design à repre
 partie. `PISTES.md`, `PISTES-ECOSYSTEME.md` et `docs/marche-2026-11-22.md` restent non
 suivis par git (l'auteur n'a pas dit quoi en faire).
 
+**Prochaine session (demandé le 2026-12-03)** :
+- **Nouveau nom et meilleur logo** : questions puis maquettes. Questions posées, sans
+  réponse : français ou anglais ; descriptif ou nom propre court ; lien avec Norl ;
+  formes et couleurs. Proposition : ne changer que le nom affiché (fenêtre, menu
+  Démarrer, installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
+  `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
+  Norl-Launc ne trouve plus `noms.ixn`.
+- Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : 841 fichiers « créés » ce
+  jour-là, donc tous rangés au 12/11 en vue « Par date » (arrivée). L'index les a bien.
+  Contournement : le menu « Modification ». Proposé, sans réponse : prendre la date de
+  modification pour les fichiers créés en bloc dans la même minute.
+
 **Jalon 21, partie catalogue, terminé (2026-11-30)** (`docs/jalon21.md`, branche `jalon21`
 fusionnée dans `main`, rien de poussé) : à la demande de Norl-Launc
 (`D:\Code\Norl-Launc\docs\demande-indexfiles-catalogue.md`), l'application écrit son
