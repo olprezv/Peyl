@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "IndexFiles",
+  "productName": "Peyl",
   "version": "0.1.0",
   "identifier": "fr.indexfiles",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "IndexFiles",
+        "title": "Peyl",
         "width": 760,
         "height": 520,
         "minWidth": 520,
@@ -47,7 +47,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "IndexFiles",
+    "publisher": "Peyl",
     "category": "Productivity",
     "shortDescription": "Explorateur de fichiers et moteur de recherche local",
     "longDescription": "Explorateur de fichiers avec recherche plein texte dans les cours, notes, PDF, DOCX et PPTX. 100 % local : aucun accès réseau.",

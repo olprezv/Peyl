@@ -655,7 +655,7 @@ function toClip(mode: TransferMode) {
       // Windows refuse : le copier reste interne. La version notée est celle
       // d'avant, pour ne pas reprendre au Coller d'anciens fichiers de Windows.
       entry.seq = await explorer.clipboardState().then((s) => s.seq, () => null);
-      say(`${what} dans IndexFiles seulement : ${e}`, true);
+      say(`${what} dans Peyl seulement : ${e}`, true);
     },
   );
 }

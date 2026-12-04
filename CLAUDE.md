@@ -135,6 +135,13 @@ est écrit de zéro.
     selon la modification, doublons au contenu identique (`duplicates.rs`) sur la carte
     Téléchargements. **✔ terminé** (explication et mesures : `docs/jalon23.md`)
    - Tests réservés à Windows : `#[cfg(windows)]` avec la raison en commentaire.
+24. L'application s'appelle **Peyl** (choisi sur planches) ; logo « Feuillets, Nuit »
+    (`crates/app/icons/source.svg` et `source-petit.svg`, `tools/icones`). Seul le nom
+    affiché change (`productName`) : l'identifiant `fr.indexfiles`,
+    `%LOCALAPPDATA%\IndexFiles`, `indexfiles-app.exe` et le CLI `indexfiles` gardent
+    le leur. L'installeur désinstalle l'ancien IndexFiles en silence (données
+    gardées). Norl cherche `Uninstall\Peyl` puis `Uninstall\IndexFiles` (PR #116).
+    **✔ terminé** (explication : `docs/jalon24.md`)
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**

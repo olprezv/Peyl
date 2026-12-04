@@ -1005,7 +1005,7 @@ fn show_explorer(app: &AppHandle, path: Option<ExploreTarget>, visible: bool) ->
     // Jalon 18 : la place retenue, si elle retombe sur un écran branché.
     let place = remembered_place(app);
     let mut builder = WebviewWindowBuilder::new(app, EXPLORER, WebviewUrl::App("index.html".into()))
-        .title("IndexFiles — Explorateur")
+        .title("Peyl")
         .inner_size(1120.0, 720.0)
         .min_inner_size(640.0, 400.0)
         // Le glisser-déposer HTML de la page (jalon 11) : sans cette option, Tauri
@@ -1174,7 +1174,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&explore, &open, &settings, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("IndexFiles")
+        .tooltip("Peyl")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -1330,6 +1330,15 @@ fn main() {
                 settings.roots = roots;
                 settings.ocr = ocr;
                 let _ = settings.save(&paths.settings());
+            }
+            // Jalon 24 : le lancement au démarrage est rangé sous le nom du
+            // produit (« Peyl », avant « IndexFiles », retiré par l'ancien
+            // désinstalleur) : on le réinscrit s'il manque.
+            if settings.autostart {
+                let autolaunch = app.autolaunch();
+                if !autolaunch.is_enabled().unwrap_or(true) {
+                    let _ = autolaunch.enable();
+                }
             }
             app.manage(AppState {
                 engine: engine.clone(),

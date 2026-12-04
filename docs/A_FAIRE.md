@@ -1,4 +1,19 @@
-# À faire à la reprise (état au 2026-12-03, jalon 23 terminé)
+# À faire à la reprise (état au 2026-12-03, jalon 24 terminé)
+
+**Jalon 24 terminé (2026-12-03)** (`docs/jalon24.md`) : l'application s'appelle
+**Peyl**, logo « Feuillets, Nuit » (planches :
+https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx). Installeur
+`target\release\bundle\nsis\Peyl_0.1.0_x64-setup.exe` construit, **jamais lancé** :
+il désinstalle l'IndexFiles installé (données gardées). À vérifier au premier
+lancement : `docs/jalon24.md`, section 6. Norl : PR #116 (`peyl`) ouverte, à fusionner
+par l'auteur (publie une version). Aussi à voir après réinstallation : les dates des
+Téléchargements (ci-dessous).
+
+- Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : **fait le 2026-12-03** (accord
+  de l'auteur) : `settleArrivals` (`ui/src/explorer/groups.ts`) prend la date de
+  modification des fichiers créés en bloc (20 ou plus dans la même minute) et modifiés
+  avant leur création. Sur `D:\Basics` : 495 fichiers sur 544 retrouvent leur date.
+  Reste : la bulle « Arrivé : » de la liste non regroupée garde la date brute.
 
 **Jalon 23 terminé (2026-12-03)** (`docs/jalon23.md`, branche `jalon23`, poussée) :
 CI GitHub (Linux à chaque envoi, Windows à la main ou le lundi) ; allers-retours de
@@ -11,29 +26,6 @@ Toujours en attente : 3 ou 4 recherches ratées (voir plus bas), design à repre
 partie. `PISTES.md`, `PISTES-ECOSYSTEME.md` et `docs/marche-2026-11-22.md` restent non
 suivis par git (l'auteur n'a pas dit quoi en faire).
 
-**Prochaine session (demandé le 2026-12-03)** :
-- **Nouveau nom et meilleur logo** : réponses de l'auteur (2026-12-03) : un mot court
-  comme Norl ou Cairn, neutre ou avec un sens (comme cairn) ; nom propre court ; sans
-  lien avec Norl. Planche de six propositions avec logos (Varde, Glane, Lode, Balise,
-  Scrin, Kist) : https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx . Tous refusés
-  (« trop de vrais mots ») : l'auteur veut un mot **inventé**, pour le son seulement,
-  une ou deux syllabes. Deuxième tour sur la même planche : Tirn, Kelm, Aurn, Peyl,
-  Wenn, Ovel, Sorne, Ilmo, Voro, Maelo. **Nom choisi : Peyl** (2026-12-03 ; aucun
-  logiciel ni marque à ce nom trouvé, les plus proches : Pley, Peyleiy). Six pistes de
-  logo simples (monogrammes) refusées : l'auteur veut « un vrai logo, comme avec Norl »
-  (planche « Logos Norl » : une planche par idée, puis variantes de l'idée retenue,
-  puis petite version simplifiée). Série 1 sur la planche de Peyl : Luciole, Perle,
-  Galet, Feuillets, Lanterne, Alvéoles, Boussole, Taupe, Cristal. **Feuillets retenu** ;
-  six variantes F1 à F6 (Atelier, Nuit, Intercalaires, Éventail, Envol, Facettes) en
-  attente du choix. Ne changer que le nom affiché (fenêtre, menu Démarrer,
-  installeur, logo), pas l'identifiant `fr.indexfiles` ni le dossier
-  `%LOCALAPPDATA%\IndexFiles` : sinon les réglages et les vues sont perdus, et
-  Norl-Launc ne trouve plus `noms.ixn`. Disponibilité des noms pas vérifiée.
-- Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : **fait le 2026-12-03** (accord
-  de l'auteur) : `settleArrivals` (`ui/src/explorer/groups.ts`) prend la date de
-  modification des fichiers créés en bloc (20 ou plus dans la même minute) et modifiés
-  avant leur création. Sur `D:\Basics` : 495 fichiers sur 544 retrouvent leur date.
-  Pas encore vu dans la vraie application (réinstaller).
 
 **Jalon 21, partie catalogue, terminé (2026-11-30)** (`docs/jalon21.md`, branche `jalon21`
 fusionnée dans `main`, rien de poussé) : à la demande de Norl-Launc

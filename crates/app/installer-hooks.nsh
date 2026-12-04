@@ -13,6 +13,37 @@
 ; LOCK, segments, cache OCR), puis le dossier s'il est vide : jamais de
 ; suppression récursive d'un dossier qui pourrait contenir autre chose.
 
+; Jalon 24 : IndexFiles devient Peyl. Le nom du produit change, donc aussi la
+; clé « Uninstall\<produit> » : l'installeur de Peyl ne voit pas l'ancien
+; IndexFiles et l'installerait à côté. Avant de copier les fichiers, on lance
+; donc en silence le désinstalleur d'IndexFiles s'il est inscrit. En silence, la
+; case « Supprimer les données » reste décochée : l'index, les réglages
+; (%LOCALAPPDATA%\IndexFiles, qui garde son nom) et le profil WebView2
+; (%LOCALAPPDATA%\fr.indexfiles, l'identifiant ne change pas) restent. Il retire
+; le raccourci « IndexFiles », sa clé et son lancement au démarrage (que Peyl
+; réinscrit sous son nom au premier lancement s'il était coché).
+!macro NSIS_HOOK_PREINSTALL
+  ReadRegStr $R7 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\IndexFiles" "UninstallString"
+  ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\IndexFiles" "InstallLocation"
+  ; InstallLocation est entre guillemets : on les retire.
+  StrCpy $R9 $R8 1
+  ${If} $R9 == '"'
+    StrCpy $R8 $R8 -1 1
+  ${EndIf}
+  ${If} $R7 != ""
+  ${AndIf} ${FileExists} "$R8\uninstall.exe"
+    DetailPrint "Désinstallation de l'ancien IndexFiles ($R8)…"
+    ; « _?= » : le désinstalleur reste en place et l'on attend sa fin.
+    ExecWait '"$R8\uninstall.exe" /S _?=$R8' $0
+    Delete "$R8\uninstall.exe"
+    RmDir "$R8"
+    DeleteRegKey HKCU "Software\IndexFiles\IndexFiles"
+    DeleteRegKey /ifempty HKCU "Software\IndexFiles"
+    ; Si Peyl s'installe au même endroit, le dossier vient d'être retiré.
+    SetOutPath $INSTDIR
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1

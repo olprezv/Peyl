@@ -249,7 +249,7 @@ function onKey(e: KeyboardEvent) {
       <div class="field">
         <label class="check">
           <input v-model="draft.autostart" type="checkbox" />
-          Lancer IndexFiles au démarrage de Windows
+          Lancer Peyl au démarrage de Windows
         </label>
         <p class="hint">Il démarre caché, dans la zone de notification, et tient l'index à jour.</p>
       </div>
