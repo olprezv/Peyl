@@ -20,6 +20,8 @@
   }
   if (q.get("view")) localStorage.setItem("indexfiles.explorer", JSON.stringify({ options: { showHidden: false, sort: "name", descending: false }, view: q.get("view") }));
   function ROOT() { return "C:\\Users\\camille\\Documents\\Cours"; }
+  let favPaths = q.get("favs") === "0" ? [] : [ROOT() + "\\S5 Thermodynamique", ROOT() + "\\S6 Automatique", DL, q.get("favs") === "absent" ? "E:\\Stage" : ROOT() + "\\Stage"];
+  function favView() { return favPaths.map((p) => ({ path: p, name: p.split("\\").pop(), exists: !p.startsWith("E:") })); }
 
   const callbacks = new Map();
   let cbId = 1;
@@ -193,7 +195,7 @@
     explorer_snippets: (a) => a.docs.map((d) => ({ doc: d, cutBefore: true, cutAfter: true, note: null, fragments: [{ text: "le rendement maximal d'un moteur ditherme est celui du ", hl: false }, { text: "cycle de Carnot", hl: true }, { text: ", formé de deux isothermes et de deux adiabatiques réversibles : η = 1 − Tf/Tc. Aucun ", hl: false }, { text: "cycle", hl: true }, { text: " réel ne peut l'atteindre.", hl: false }] })),
     search: () => ({ seq: 1, total: 23, namesTotal: 3, namesPartial: false, names: [dirHit("Carnot", "S5 Thermodynamique\\TD"), { ...hit(4294967295, "Carnot - schéma.png", "S5 Thermodynamique", null, null, null), ext: "png" }, hit(4294967295, "Carnot - exercices.xlsx", "S5 Thermodynamique\\TD", null, null, null)], corrections: [{ word: "carnott", suggestions: ["carnot"] }], onlyStopwords: false, micros: 1800, error: null, hits: [hit(1, "Chapitre 3 - Machines thermiques.pdf", "S5 Thermodynamique", "page 12", 12, null), hit(2, "Fiche de révision.md", "S5 Thermodynamique", "ligne 48", null, 48), hit(3, "TD4 - cycles.pdf", "S5 Thermodynamique\\TD", "page 2", 2, null), hit(4, "calcul_rendement.py", "S5 Thermodynamique", "ligne 12", null, 12)] }),
     snippets: (a) => commands.explorer_snippets(a),
-    get_settings: () => ({ settings: { roots: phase === "noFolder" ? [] : [ROOT(), "D:\\Projets"], ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true } }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
+    get_settings: () => ({ settings: { roots: phase === "noFolder" ? [] : [ROOT(), "D:\\Projets"], ocr: false, tesseract: null, excludes: ["*.tmp", "brouillons"], shortcut: "Alt+Shift+Space", autostart: false, previews: { thumbnails: q.get("nothumbs") ? false : true, full: true }, restoreTabs: q.get("start") !== "home" }, indexDir: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\index", settingsPath: "C:\\Users\\camille\\AppData\\Local\\IndexFiles\\settings.json", shortcutError: null, tesseract: "D:\\Programs\\Tesseract-OCR\\tesseract.exe", warning: null }),
     // --- Jalon 14 : vignettes, pages de PDF, accueil (images factices en SVG)
     explorer_thumbnails: (a) => a.paths.map((p) => fakeThumb(p, a.size)),
     explorer_pdf_page: (a) => ({ path: a.path, page: a.page, pageCount: 34, image: pageSvg(a.page + 1, false), width: 600, height: 848 }),
@@ -208,6 +210,9 @@
     web_info: (a) => ({ norl: true, opens: /.(html?|url)$/i.test(a.path), origin: /.pdf$/i.test(a.path) ? { host: "moodle.exemple.fr", pageUrl: "https://moodle.exemple.fr/cours", fileUrl: null } : null }),
     explorer_document: (a) => ({ path: a.path, kind: /.pptx$/i.test(a.path) ? "slides" : /.xlsx$/i.test(a.path) ? "sheets" : "word", skippedImages: 0, truncated: false, sections: [{ title: "Séance 1 — Intégrales", blocks: [{ type: "heading", level: 1, runs: [{ text: "Intégrales de Riemann", bold: false, italic: false, underline: false }] }, { type: "paragraph", bullet: null, runs: [{ text: "Une fonction ", bold: false, italic: false, underline: false }, { text: "continue", bold: true, italic: false, underline: false }, { text: " sur [a, b] est intégrable.", bold: false, italic: false, underline: false }] }, { type: "paragraph", bullet: 0, runs: [{ text: "linéarité", bold: false, italic: false, underline: false }] }, { type: "paragraph", bullet: 0, runs: [{ text: "relation de Chasles", bold: false, italic: true, underline: false }] }, { type: "table", rows: [["f(x)", "Primitive"], ["x^n", "x^(n+1)/(n+1)"], ["1/x", "ln|x|"]] }] }] }),
     home_get: () => homeView(),
+    // Jalon 25 : `favs=0` sans favoris ; sinon quatre, dont un dossier absent si `favs=absent`.
+    favorites_get: () => favView(),
+    favorites_save: (a) => { favPaths = a.paths; return favView(); },
     home_save: (a) => { savedHome = a.config; return homeView(); },
     home_reset: () => { savedHome = null; return homeView(); },
     home_card: (a) => ({ path: a.path, files: 12 + (a.path.length % 30), truncated: false, error: null, recent: ["Chapitre 3 - Cycles.pdf", "Fiche de révision.md", "TD4.pdf", "Projet.pptx"].slice(0, a.recent).map((n, i) => ({ path: a.path + "\\" + n, name: n, ext: n.split(".").pop(), modified: now - (i + (a.path.length % 5)) * day })) }),

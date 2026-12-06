@@ -142,6 +142,11 @@ est écrit de zéro.
     le leur. L'installeur désinstalle l'ancien IndexFiles en silence (données
     gardées). Norl cherche `Uninstall\Peyl` puis `Uninstall\IndexFiles` (PR #116).
     **✔ terminé** (explication : `docs/jalon24.md`)
+25. L'explorateur s'ouvre sur l'accueil seul (réglage `restoreTabs` pour retrouver les
+    onglets) ; favoris en tête de la colonne de gauche (maquette A choisie sur quatre),
+    étoile du titre, Ctrl+1 à 9, rangés par glisser, dans `<données>\favoris.json`
+    (`crates/app/src/favorites.rs`, `ui/src/explorer/favorites.ts`).
+    **✔ terminé** (explication : `docs/jalon25.md`)
 
 **Règle de travail : ne faire que le jalon en cours, puis s'arrêter, résumer ce qui a été
 fait, expliquer comment le tester et annoncer le plan du jalon suivant.**

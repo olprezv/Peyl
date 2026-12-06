@@ -1,4 +1,13 @@
-# À faire à la reprise (état au 2026-12-06, jalon 24 terminé)
+# À faire à la reprise (état au 2026-12-06, jalon 25 terminé)
+
+**Jalon 25 terminé (2026-12-06)** (`docs/jalon25.md`) : c'était le « design à reprendre
+en partie » du 2026-11-20. L'explorateur s'ouvre sur l'accueil seul (réglage « Rouvrir
+les onglets de la dernière fois », désactivé par défaut) ; favoris en tête de la colonne
+de gauche (maquette A, https://claude.ai/artifact/A1x8GFezTGwxLsFWrYjtzw), étoile du
+titre, Ctrl+1 à 9, rangés par glisser, `<données>\favoris.json`. Vu seulement hors
+écran : à essayer (`docs/jalon25.md`, section 5). Pas encore d'installeur reconstruit.
+Le dossier vide `D:\Code\IndexFiles` (restes `target` et `ui`, 0 Go) peut être
+supprimé par l'auteur.
 
 **Jalon 24 terminé (2026-12-03)** (`docs/jalon24.md`) : l'application s'appelle
 **Peyl**, logo « Feuillets, Nuit » (planches :
@@ -77,7 +86,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - Piste mémoire (`docs/jalon21.md`, section 9) : l'application pourrait chercher dans la
   forme compacte au lieu de son `Catalog` en mémoire : **faite** au jalon 23 (+65,6 Mo
   pour `D:\` → +11,2 Mo).
-- **Design à reprendre en partie** (auteur, 2026-11-20 : « on va devoir reprendre en
+- **Design à reprendre en partie** : **fait au jalon 25** (ouverture sur l'accueil, favoris). Note d'origine (auteur, 2026-11-20 : « on va devoir reprendre en
   partie le design »). Revient sur la validation du 2026-11-14. Parties concernées : à
   demander à l'auteur. Méthode : questions puis maquettes avant de coder (comme au
   jalon 14, maquettes : https://claude.ai/artifact/CPY4wTjis1Y771AXtRXgLo).

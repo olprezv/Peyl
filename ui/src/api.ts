@@ -74,6 +74,8 @@ export interface Settings {
   autostart: boolean;
   /** Jalon 14 : vignettes et aperçu en grand. */
   previews: { thumbnails: boolean; full: boolean };
+  /** Jalon 25 : rouvrir les onglets de la dernière fois (sinon, l'accueil seul). */
+  restoreTabs: boolean;
 }
 
 export interface SettingsView {
@@ -435,6 +437,20 @@ export const home = {
   save: (config: HomeConfig) => invoke<HomeView>("home_save", { config }),
   reset: () => invoke<HomeView>("home_reset"),
   card: (path: string, recent: number) => invoke<CardView>("home_card", { path, recent }),
+};
+
+// --- Jalon 25 : les favoris de l'explorateur (`<données>\favoris.json`)
+export interface FavoriteView {
+  path: string;
+  name: string;
+  /** Le dossier existe encore (sinon : clé débranchée, dossier déplacé…). */
+  exists: boolean;
+}
+
+export const favorites = {
+  get: () => invoke<FavoriteView[]>("favorites_get"),
+  /** La liste entière, dans l'ordre : ajout, retrait et rangement. */
+  save: (paths: string[]) => invoke<FavoriteView[]>("favorites_save", { paths }),
 };
 
 /** La configuration à enregistrer, depuis ce que l'accueil affiche. */

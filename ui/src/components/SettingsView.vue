@@ -240,6 +240,14 @@ function onKey(e: KeyboardEvent) {
       </div>
 
       <div class="field">
+        <label class="check">
+          <input v-model="draft.restoreTabs" type="checkbox" />
+          Rouvrir les onglets de la dernière fois
+        </label>
+        <p class="hint">Sinon, l'explorateur s'ouvre toujours sur l'accueil.</p>
+      </div>
+
+      <div class="field">
         <label for="shortcut">Raccourci pour ouvrir la fenêtre</label>
         <input id="shortcut" v-model="draft.shortcut" type="text" spellcheck="false" />
         <p v-if="view.shortcutError" class="error">{{ view.shortcutError }}</p>

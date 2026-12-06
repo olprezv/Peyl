@@ -14,8 +14,10 @@ import {
   atOf,
   downloadsProgress,
   explorer,
+  favorites,
   home,
   homeConfig,
+  type FavoriteView,
   onDirChanged,
   onExplore,
   onExploreHome,
@@ -47,6 +49,7 @@ import Steps from "./Steps.vue";
 import TransferPanel from "./TransferPanel.vue";
 import Viewer from "./Viewer.vue";
 import * as dnd from "./dnd";
+import * as fav from "./favorites";
 import { folderPrefs, isDateView, lastVisit, recordVisit, saveFolderPrefs, type FolderView } from "./folderPrefs";
 import { size } from "./format";
 import { keysOf, layout as groupLayout, pathKey, type DateBasis, type GroupMode, type Layout } from "./groups";
@@ -87,9 +90,13 @@ watch([options, viewMode], () => {
 
 // Les aperçus (réglages, jalon 14), relus quand la fenêtre revient au premier plan.
 const previews = ref({ thumbnails: true, full: true });
+/** Jalon 25 : rouvrir les onglets de la dernière fois (réglage, désactivé par défaut). */
+let restoreTabs = false;
 async function readPreviews() {
   try {
-    const next = (await api.getSettings()).settings.previews;
+    const settings = (await api.getSettings()).settings;
+    const next = settings.previews;
+    restoreTabs = settings.restoreTabs === true;
     if (next && !next.thumbnails && previews.value.thumbnails) forget();
     if (next) previews.value = next;
   } catch {
@@ -896,6 +903,73 @@ async function togglePin(entry: EntryView | null) {
   }
 }
 
+// --- Favoris (jalon 25, maquette A) : en tête de la colonne de gauche,
+// enregistrés par l'application dans `<données>\favoris.json`.
+const favList = ref<FavoriteView[]>([]);
+const favPaths = computed(() => favList.value.map((f) => f.path));
+const favRows = computed(() => {
+  const courses = homeView.value?.courses ?? [];
+  const places = homeView.value?.places ?? [];
+  const here = listing.value && !atHome.value ? fav.key(listing.value.dir) : null;
+  return favList.value.map((f) => ({
+    ...f,
+    // Un dossier de l'accès direct garde son nom de l'accueil (« Downloads » → « Téléchargements »).
+    name: places.find((p) => fav.key(p.path) === fav.key(f.path))?.name ?? f.name,
+    color: fav.colorOf(f.path, courses),
+    current: here !== null && fav.key(f.path) === here,
+  }));
+});
+const isFavorite = computed(() => !!listing.value && !atHome.value && fav.has(favPaths.value, listing.value.dir));
+
+async function loadFavorites() {
+  try {
+    favList.value = await favorites.get();
+  } catch (e) {
+    say(String(e), true);
+  }
+}
+
+async function saveFavorites(paths: string[]): Promise<boolean> {
+  try {
+    favList.value = await favorites.save(paths);
+    return true;
+  } catch (e) {
+    say(`Favoris non enregistrés : ${e}`, true);
+    return false;
+  }
+}
+
+async function toggleFavorite(path: string, name: string) {
+  const adding = !fav.has(favPaths.value, path);
+  if (await saveFavorites(fav.toggle(favPaths.value, path))) {
+    say(adding ? `« ${name} » est dans les favoris.` : `« ${name} » n'est plus dans les favoris.`);
+  }
+}
+
+function toggleHereFavorite() {
+  const l = listing.value;
+  if (!l || atHome.value) return;
+  void toggleFavorite(l.dir, l.crumbs.at(-1)?.name ?? l.dir);
+}
+
+function unfavorite(path: string) {
+  const f = favList.value.find((x) => fav.key(x.path) === fav.key(path));
+  void toggleFavorite(path, f?.name ?? path);
+}
+
+function reorderFavorites(from: number, to: number) {
+  void saveFavorites(fav.move(favPaths.value, from, to));
+}
+
+/** Ctrl+1 à Ctrl+9 : le favori de ce rang. */
+function goFavorite(digit: string): boolean {
+  const path = fav.byDigit(favPaths.value, digit);
+  if (!path) return false;
+  query.value = "";
+  go(path);
+  return true;
+}
+
 // --- Menu contextuel (le menu de WebView2 n'a rien d'utile ici)
 /** `entry` : l'élément visé ; `null` : le fond (le dossier affiché). */
 const menu = ref<{ x: number; y: number; entry: EntryView | null } | null>(null);
@@ -1082,6 +1156,12 @@ function onKey(e: KeyboardEvent) {
     menu.value = null;
     return;
   }
+  // Jalon 25 : Ctrl+1 à Ctrl+9 vont au favori de ce rang, de partout (même
+  // depuis la barre de recherche).
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key) && goFavorite(e.key)) {
+    e.preventDefault();
+    return;
+  }
   const target = e.target as HTMLElement | null;
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
   const ctrl = e.ctrlKey;
@@ -1195,7 +1275,8 @@ function onDocMouseDown(e: MouseEvent) {
 const unlisten: Array<() => void> = [];
 let changeTimer = 0;
 let lastRefresh = 0;
-const onFocus = () => void readPreviews();
+// Jalon 25 : les favoris aussi (un dossier absent a pu revenir : clé rebranchée).
+const onFocus = () => void Promise.all([readPreviews(), loadFavorites()]);
 
 onMounted(async () => {
   const perfReady = startPerf().then((m) => {
@@ -1241,10 +1322,11 @@ onMounted(async () => {
   );
   const [target, s] = await Promise.all([explorer.target(), api.status(), readPreviews(), perfReady]);
   status.value = s;
-  await loadHome();
-  // Les onglets de la dernière fois, plus celui demandé (Ctrl+E, --explorer).
-  // Sans onglet enregistré : l'accueil.
-  const saved = measuring ? null : savedTabs();
+  await Promise.all([loadHome(), loadFavorites()]);
+  // Jalon 25 : l'accueil seul, plus l'onglet demandé (Ctrl+E, --explorer).
+  // Avec le réglage « Rouvrir les onglets », ceux de la dernière fois (ils
+  // sont toujours enregistrés : activer le réglage les retrouve).
+  const saved = measuring || !restoreTabs ? null : savedTabs();
   tabs.value = (saved?.dirs.length ? saved.dirs : [null]).map(makeTab);
   active.value = Math.min(saved?.active ?? 0, Math.max(0, tabs.value.length - 1));
   if (target) {
@@ -1393,6 +1475,18 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           <h1>{{ title }}</h1>
           <span v-if="loading" class="pulse" aria-hidden="true"></span>
         </button>
+        <!-- Jalon 25 : ajoute ou retire le dossier affiché des favoris. -->
+        <button
+          v-if="!editingAddress && !atHome && listing"
+          class="icon fav-star"
+          :class="{ on: isFavorite }"
+          :title="isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'"
+          :aria-label="isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'"
+          :aria-pressed="isFavorite"
+          @click="toggleHereFavorite"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z" /></svg>
+        </button>
       </div>
 
       <label class="search" :class="{ off: status?.phase === 'noFolder' }">
@@ -1507,7 +1601,10 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           :places="homeView?.places ?? []"
           :drives="homeView?.drives ?? []"
           :show-hidden="options.showHidden"
+          :favorites="favRows"
           @go="go"
+          @reorder="reorderFavorites"
+          @unfavorite="unfavorite"
           @home="openHome()"
           @drop="onDrop"
           @open-tab="(p) => newTab(p, false)"
@@ -1627,6 +1724,11 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
             {{ pinned(menu.entry.path) ? "Retirer de l'accueil" : "Épingler à l'accueil" }}
           </button>
         </li>
+        <li v-if="menu.entry.dir">
+          <button role="menuitem" @click="menuAction((e) => e && toggleFavorite(e.path, e.name))">
+            {{ fav.has(favPaths, menu.entry.path) ? "Retirer des favoris" : "Ajouter aux favoris" }}
+          </button>
+        </li>
         <li>
           <button role="menuitem" @click="menuAction(() => openEntry(current, true))">
             Montrer dans l'Explorateur Windows <kbd>Ctrl Entrée</kbd>
@@ -1648,6 +1750,11 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
           <button role="menuitem" :disabled="!canPaste" @click="menuAction(pasteFromMenu)">Coller <kbd>Ctrl V</kbd></button>
         </li>
         <li><button role="menuitem" @click="menuAction(() => newFolder())">Nouveau dossier <kbd>Ctrl Maj N</kbd></button></li>
+        <li>
+          <button role="menuitem" @click="menuAction(() => toggleHereFavorite())">
+            {{ isFavorite ? "Retirer ce dossier des favoris" : "Ajouter ce dossier aux favoris" }}
+          </button>
+        </li>
         <li><button role="menuitem" @click="menuAction(() => refresh())">Actualiser <kbd>F5</kbd></button></li>
       </template>
     </ul>
@@ -1861,6 +1968,21 @@ const sortValue = computed(() => `${options.sort}:${options.descending ? "desc" 
 
 .title-button:hover {
   background: var(--hover);
+}
+
+/* Jalon 25 : l'étoile des favoris, dorée quand le dossier en est un. */
+.fav-star {
+  flex: none;
+  margin-left: 2px;
+  color: var(--text-2);
+}
+
+.fav-star.on {
+  color: var(--folder);
+}
+
+.fav-star.on svg {
+  fill: currentColor;
 }
 
 .subject-dot {

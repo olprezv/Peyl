@@ -8,10 +8,24 @@
 // Un clic sur le nom d'une marche y va ; un clic sur son chevron ouvre ses
 // dossiers voisins, pour sauter de côté (TD → TP) sans remonter. Au-delà de
 // 7 niveaux, les marches du milieu se replient en une seule.
+//
+// Jalon 25 (maquette A) : les favoris en tête de la colonne, au-dessus de
+// l'escalier, dans tous les dossiers. On les range en les glissant dans la
+// liste ; on y dépose aussi des fichiers, comme sur une marche.
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { explorer, type Crumb, type HomeItemView, type PlaceView } from "../api";
 import * as dnd from "./dnd";
 import { size } from "./format";
+
+export interface FavoriteRow {
+  path: string;
+  name: string;
+  exists: boolean;
+  /** La couleur du dossier de cours qui le contient, sinon `null`. */
+  color: string | null;
+  /** Le dossier affiché. */
+  current: boolean;
+}
 
 const props = defineProps<{
   crumbs: Crumb[];
@@ -20,6 +34,7 @@ const props = defineProps<{
   places: HomeItemView[];
   drives: PlaceView[];
   showHidden: boolean;
+  favorites: FavoriteRow[];
 }>();
 
 const emit = defineEmits<{
@@ -27,7 +42,52 @@ const emit = defineEmits<{
   home: [];
   drop: [dest: string, e: DragEvent];
   openTab: [path: string];
+  /** Jalon 25 : ranger (glisser dans la liste) et retirer un favori. */
+  reorder: [from: number, to: number];
+  unfavorite: [path: string];
 }>();
+
+// --- Favoris : ranger en glissant (un type à part des fichiers glissés)
+const FAV_MIME = "application/x-indexfiles-favori";
+const favDragging = ref(-1);
+/** La place où le favori glissé irait (ligne au-dessus de cette rangée). */
+const favInsert = ref(-1);
+
+function onFavStart(e: DragEvent, index: number) {
+  if (!e.dataTransfer) return;
+  favDragging.value = index;
+  e.dataTransfer.setData(FAV_MIME, String(index));
+  e.dataTransfer.effectAllowed = "move";
+}
+
+function onFavEnd() {
+  favDragging.value = -1;
+  favInsert.value = -1;
+}
+
+function onFavOver(e: DragEvent, index: number, path: string) {
+  if (favDragging.value >= 0 && e.dataTransfer?.types.includes(FAV_MIME)) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const row = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    favInsert.value = e.clientY > row.top + row.height / 2 ? index + 1 : index;
+    return;
+  }
+  onOver(e, path);
+}
+
+function onFavDrop(e: DragEvent, path: string) {
+  if (favDragging.value >= 0 && e.dataTransfer?.types.includes(FAV_MIME)) {
+    e.preventDefault();
+    const from = favDragging.value;
+    // La place compte sans le favori retiré de sa place d'origine.
+    const to = favInsert.value > from ? favInsert.value - 1 : favInsert.value;
+    onFavEnd();
+    if (to >= 0 && to !== from) emit("reorder", from, to);
+    return;
+  }
+  onDrop(e, path);
+}
 
 const FOLD_AFTER = 7;
 const KEEP_END = 5;
@@ -213,6 +273,47 @@ function onAux(e: MouseEvent, path: string) {
 
 <template>
   <nav class="steps" aria-label="Chemin">
+    <section class="favs" aria-labelledby="favs-title">
+      <p id="favs-title" class="aside favs-title">
+        <svg class="star" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z" /></svg>
+        Favoris
+      </p>
+      <p v-if="!favorites.length" class="favs-empty">L'étoile à côté du titre ajoute le dossier affiché.</p>
+      <ul v-else class="fav-list" @dragleave="favInsert = -1">
+        <li
+          v-for="(f, i) in favorites"
+          :key="f.path"
+          :class="{
+            before: favInsert === i && favDragging >= 0,
+            after: favInsert === i + 1 && i === favorites.length - 1 && favDragging >= 0,
+          }"
+          draggable="true"
+          @dragstart="onFavStart($event, i)"
+          @dragend="onFavEnd"
+          @dragover="onFavOver($event, i, f.path)"
+          @drop="onFavDrop($event, f.path)"
+        >
+          <button
+            class="fav"
+            :class="{ current: f.current, missing: !f.exists, target: target === f.path, lifted: favDragging === i }"
+            :title="f.exists ? f.path : `Introuvable : ${f.path}`"
+            :aria-current="f.current ? 'page' : undefined"
+            @click="emit('go', f.path)"
+            @auxclick="onAux($event, f.path)"
+            @mousedown.middle.prevent
+            @dragleave="target = null"
+          >
+            <span class="fav-dot" :style="f.color ? { background: f.color } : undefined" aria-hidden="true"></span>
+            <span class="label">{{ f.name }}</span>
+            <kbd v-if="i < 9" class="fav-key">Ctrl {{ i + 1 }}</kbd>
+          </button>
+          <button class="fav-remove" :aria-label="`Retirer ${f.name} des favoris`" title="Retirer des favoris" @click="emit('unfavorite', f.path)">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9" /></svg>
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <div class="step root" :class="{ open: flyout?.index === -1 }">
       <button class="go" title="Accueil" @click="emit('home')">
         <svg class="pc" viewBox="0 0 20 20" aria-hidden="true">
@@ -485,6 +586,165 @@ function onAux(e: MouseEvent, path: string) {
 
 .neighbours button.target {
   box-shadow: inset 0 0 0 2px var(--subject);
+}
+
+/* --- Favoris (jalon 25) : au-dessus de l'escalier, séparés par un filet. */
+.favs {
+  flex: none;
+  margin: 0 10px 14px 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.favs-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px 8px;
+}
+
+.star {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.favs-empty {
+  margin: 0 8px;
+  font-size: var(--t-small);
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.fav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fav-list li {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+/* Où le favori glissé irait. */
+.fav-list li.before::before,
+.fav-list li.after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.fav-list li.before::before {
+  top: -1px;
+}
+
+.fav-list li.after::after {
+  bottom: -1px;
+}
+
+.fav {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 34px 0 8px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fav:hover {
+  background: var(--hover);
+}
+
+.fav.current {
+  background: var(--sel);
+  font-weight: 600;
+}
+
+.fav.missing {
+  color: var(--text-2);
+}
+
+.fav.missing .label {
+  text-decoration: line-through;
+  text-decoration-color: var(--rule-strong);
+}
+
+.fav.target {
+  box-shadow: inset 0 0 0 2px var(--subject);
+}
+
+.fav.lifted {
+  opacity: 0.45;
+}
+
+.fav-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--neutral);
+}
+
+.fav-key {
+  margin-left: auto;
+  flex: none;
+  font: var(--t-xs) / 1 var(--din);
+  color: var(--text-2);
+}
+
+/* La croix prend la place du raccourci au survol de la rangée. */
+.fav-remove {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.fav-list li:hover .fav-remove,
+.fav-remove:focus-visible {
+  opacity: 1;
+}
+
+.fav-list li:hover .fav-key {
+  visibility: hidden;
+}
+
+.fav-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.fav-remove svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
 }
 
 .mini-folder {

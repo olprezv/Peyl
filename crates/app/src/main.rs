@@ -14,6 +14,7 @@
 mod document;
 mod engine;
 mod explorer;
+mod favorites;
 mod home;
 mod media;
 mod norl_progress;
@@ -830,6 +831,25 @@ fn home_reset(state: State<'_, AppState>) -> Result<home::HomeView, String> {
     Ok(home_view(&state))
 }
 
+/// Jalon 25 : les favoris de l'explorateur, dans l'ordre choisi.
+#[tauri::command(async)]
+fn favorites_get(state: State<'_, AppState>) -> Vec<favorites::FavoriteView> {
+    favorites::view(&favorites::Favorites::load(&state.paths.favorites()))
+}
+
+/// Jalon 25 : enregistre la liste entière (ajout, retrait, nouvel ordre).
+#[tauri::command(async)]
+fn favorites_save(
+    state: State<'_, AppState>,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<favorites::FavoriteView>, String> {
+    let favorites = favorites::Favorites { paths }.cleaned();
+    favorites
+        .save(&state.paths.favorites())
+        .map_err(|e| e.to_string())?;
+    Ok(favorites::view(&favorites))
+}
+
 /// Jalon 14 : la carte d'un dossier de l'accueil (nombre de fichiers, récents).
 #[tauri::command(async)]
 fn home_card(path: String, recent: usize) -> home::CardView {
@@ -1451,6 +1471,8 @@ fn main() {
             home_get,
             home_save,
             home_reset,
+            favorites_get,
+            favorites_save,
             home_card,
             thumbs_cache_info,
             thumbs_cache_clear,

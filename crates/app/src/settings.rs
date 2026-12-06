@@ -40,6 +40,9 @@ pub struct Settings {
     pub autostart: bool,
     /// Aperçus de l'explorateur (jalon 14).
     pub previews: Previews,
+    /// Jalon 25 : rouvrir les onglets de la dernière fois. Sinon (par
+    /// défaut), l'explorateur s'ouvre sur l'accueil seul.
+    pub restore_tabs: bool,
 }
 
 /// Les aperçus de l'explorateur (jalon 14).
@@ -72,6 +75,7 @@ impl Default for Settings {
             shortcut: DEFAULT_SHORTCUT.to_string(),
             autostart: false,
             previews: Previews::default(),
+            restore_tabs: false,
         }
     }
 }
@@ -109,6 +113,11 @@ impl Paths {
     /// Le cache des vignettes sur le disque (jalon 15).
     pub fn thumbs(&self) -> PathBuf {
         self.data.join("vignettes")
+    }
+
+    /// Les favoris de l'explorateur (jalon 25).
+    pub fn favorites(&self) -> PathBuf {
+        self.data.join("favoris.json")
     }
 
     /// Position et taille de l'explorateur (jalon 18).
@@ -198,6 +207,8 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
         assert!(!s.ocr && !s.autostart);
+        // Jalon 25 : l'explorateur s'ouvre sur l'accueil seul.
+        assert!(!s.restore_tabs);
         // Jalon 14 : sans les aperçus (ancien fichier), ils sont activés ;
         // un champ manquant prend sa valeur par défaut.
         assert_eq!(s.previews, Previews::default());
