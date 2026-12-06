@@ -1,12 +1,11 @@
-# À faire à la reprise (état au 2026-12-03, jalon 24 terminé)
+# À faire à la reprise (état au 2026-12-06, jalon 24 terminé)
 
 **Jalon 24 terminé (2026-12-03)** (`docs/jalon24.md`) : l'application s'appelle
 **Peyl**, logo « Feuillets, Nuit » (planches :
 https://claude.ai/artifact/62YbY4xdgzqBcHf4NWETkx). Installeur
 `target\release\bundle\nsis\Peyl_0.1.0_x64-setup.exe` construit, **jamais lancé** :
 il désinstalle l'IndexFiles installé (données gardées). À vérifier au premier
-lancement : `docs/jalon24.md`, section 6. Norl : PR #116 (`peyl`) ouverte, à fusionner
-par l'auteur (publie une version). Aussi à voir après réinstallation : les dates des
+lancement : `docs/jalon24.md`, section 6. Norl : PR #116 (`peyl`) fusionnée. Aussi à voir après réinstallation : les dates des
 Téléchargements (ci-dessous).
 
 **Page GitHub refaite (2026-12-06)**, dans le style de Norl-versions (demandé le
@@ -14,8 +13,8 @@ Téléchargements (ci-dessous).
 « Installer » vers la section, badges, quatre raisons, images, sections repliables,
 « Sous le capot », questions, English). Images dans `docs/readme/`, refaites par
 `tools/readme/fabriquer.sh` (rendus hors écran, données inventées, après
-`npm run build`). Commitée, **pas poussée** : à pousser sur accord de l'auteur (dépôt
-privé : la page n'est visible que de lui tant qu'il ne le rend pas public).
+`npm run build`). Poussée. Dépôt renommé le 2026-12-06 : `olprezv/Peyl` (privé : la page n'est visible
+que de l'auteur tant qu'il ne le rend pas public) et `D:\Code\Peyl` en local.
 
 - Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : **fait le 2026-12-03** (accord
   de l'auteur) : `settleArrivals` (`ui/src/explorer/groups.ts`) prend la date de
