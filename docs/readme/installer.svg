@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="56" viewBox="0 0 360 56" role="img" aria-label="Installer Peyl sur Windows">
+  <rect width="360" height="56" rx="28" fill="#ffbe4a"/>
+  <g fill="#14172e" transform="translate(30 18)">
+    <rect x="0" y="0" width="9" height="9" rx="1"/>
+    <rect x="11" y="0" width="9" height="9" rx="1"/>
+    <rect x="0" y="11" width="9" height="9" rx="1"/>
+    <rect x="11" y="11" width="9" height="9" rx="1"/>
+  </g>
+  <text x="196" y="35" fill="#14172e" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="middle">Installer Peyl sur Windows</text>
+</svg>

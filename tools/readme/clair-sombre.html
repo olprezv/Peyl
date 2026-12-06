@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- Clair et sombre côte à côte, coupés en biais (1400 × 860), rendu par fabriquer.sh. -->
+<html lang="fr"><head><meta charset="utf-8"><style>
+  html, body { margin: 0; width: 1400px; height: 860px; overflow: hidden; background: #000; }
+  img { position: absolute; inset: 0; width: 1400px; height: 860px; display: block; }
+  .sombre { clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%); }
+  .trait { position: absolute; inset: 0; background: linear-gradient(to right, transparent, transparent);
+    clip-path: polygon(calc(62% - 2px) 0, calc(62% + 2px) 0, calc(38% + 2px) 100%, calc(38% - 2px) 100%);
+    background: #ffbe4a; }
+</style></head><body>
+  <img src="clair.png" alt=""><img class="sombre" src="sombre.png" alt=""><div class="trait"></div>
+</body></html>

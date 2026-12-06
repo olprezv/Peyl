@@ -9,10 +9,13 @@ lancement : `docs/jalon24.md`, section 6. Norl : PR #116 (`peyl`) ouverte, à fu
 par l'auteur (publie une version). Aussi à voir après réinstallation : les dates des
 Téléchargements (ci-dessous).
 
-**Prochaine session (demandé le 2026-12-03)** : une page GitHub plus soignée pour le
-dépôt, dans le style de Norl-versions (https://github.com/olprezv/Norl-versions ; son
-README vient de `D:\Code\Norl\docs\public\README.md`). Le style seulement, pas les
-releases.
+**Page GitHub refaite (2026-12-06)**, dans le style de Norl-versions (demandé le
+2026-12-03, le style seulement, pas les releases) : `README.md` (bandeau, bouton
+« Installer » vers la section, badges, quatre raisons, images, sections repliables,
+« Sous le capot », questions, English). Images dans `docs/readme/`, refaites par
+`tools/readme/fabriquer.sh` (rendus hors écran, données inventées, après
+`npm run build`). Commitée, **pas poussée** : à pousser sur accord de l'auteur (dépôt
+privé : la page n'est visible que de lui tant qu'il ne le rend pas public).
 
 - Téléchargements (`D:\Basics`, déplacé le 2026-11-12) : **fait le 2026-12-03** (accord
   de l'auteur) : `settleArrivals` (`ui/src/explorer/groups.ts`) prend la date de
