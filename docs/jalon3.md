@@ -477,7 +477,7 @@ atom := MOT | MOT~ | "PHRASE" | ( or )
 ## 8. Comment l'essayer
 
 ```powershell
-cd D:\Code\IndexFiles
+cd D:\Code\Peyl
 cargo test --workspace
 cargo build --release
 .\target\release\indexfiles.exe index "C:\chemin\vers\tes\cours"

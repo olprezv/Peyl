@@ -404,7 +404,7 @@ cargo test -p indexfiles-core ecrire_icones -- --ignored --nocapture   # icônes
 
 cd ui; npm run build; cd ..
 $env:INDEXFILES_DATA_DIR = "$env:TEMP\indexfiles-essai"
-cargo run -p indexfiles-app -- --explorer D:\Code\IndexFiles\tests\fixtures\corpus
+cargo run -p indexfiles-app -- --explorer D:\Code\Peyl\tests\fixtures\corpus
 ```
 
 À essayer, de préférence dans une **copie** d'un dossier de cours :

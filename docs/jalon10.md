@@ -548,7 +548,7 @@ cargo test -p indexfiles-core corbeille_vraie -- --ignored
 # L'explorateur, sur une copie de réglages, sans toucher à l'index réel :
 cd ui; npm run build; cd ..
 $env:INDEXFILES_DATA_DIR = "$env:TEMP\indexfiles-essai"
-cargo run -p indexfiles-app -- --explorer D:\Code\IndexFiles\tests\fixtures\corpus
+cargo run -p indexfiles-app -- --explorer D:\Code\Peyl\tests\fixtures\corpus
 # ou : lancer l'application, puis « Explorateur » dans la zone de notification,
 # ou Ctrl+E dans la fenêtre de recherche.
 

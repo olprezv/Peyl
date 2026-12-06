@@ -241,7 +241,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
   (`extract/color.rs` ; 336 diapos en couleurs sur 386 placées, sur les fichiers de
   l'auteur) ; graphiques d'Office dans l'aperçu (`extract/chart.rs`, `ChartView.vue`).
 - `extract::VERSION` 2 : index reconstruit au premier démarrage (MANIFEST toujours v4).
-- **GitHub** : `origin` = https://github.com/olprezv/IndexFiles (privé). `main` poussé au
+- **GitHub** : `origin` = https://github.com/olprezv/Peyl (privé). `main` poussé au
   jalon 19 ; **le jalon 20 n'est pas poussé** (attendre la demande de l'auteur).
 - Vu hors écran seulement (Chrome headless, faux pont), jamais dans la vraie fenêtre.
 - **En pause (2026-11-15)** : tout est commité et fusionné dans `main` (447d6f2), 373 tests

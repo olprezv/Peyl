@@ -119,7 +119,7 @@ Deux conséquences, et leurs corrections :
   (`large` par défaut). La trace d'ouverture d'un dossier donne la vue.
 - **Tes onglets touchés.** Les essais du jalon 17, avant cette correction, ont ajouté
   deux onglets à ceux que l'application installée rouvre : `D:\Basics` et
-  `D:\Code\IndexFiles\target\bench\gros`. Je n'ai pas modifié ce stockage : ferme ces
+  `D:\Code\Peyl\target\bench\gros`. Je n'ai pas modifié ce stockage : ferme ces
   onglets à la main s'ils apparaissent.
 
 Deuxième piège, noté dans `CLAUDE.md` : `npm run tauri -- build --no-bundle` ne refait

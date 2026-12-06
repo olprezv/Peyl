@@ -138,7 +138,7 @@ l'application et l'installeur, eux, n'ouvrent aucune connexion.
 ```powershell
 cd ui
 npm run bundle          # vue-tsc + vite, compilation release, installeur NSIS
-# → D:\Code\IndexFiles\target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe
+# → D:\Code\Peyl\target\release\bundle\nsis\IndexFiles_0.1.0_x64-setup.exe
 ```
 
 1. Lancer `IndexFiles_0.1.0_x64-setup.exe` (SmartScreen : section 4).

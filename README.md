@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Windows-11-3fb98f" alt="Windows 11">
   <img src="https://img.shields.io/badge/moteur-Rust,_écrit_de_zéro-f0883e" alt="Moteur en Rust, écrit de zéro">
   <img src="https://img.shields.io/badge/réseau-aucun-a78bfa" alt="Aucun réseau">
-  <a href="https://github.com/olprezv/IndexFiles/actions/workflows/ci.yml"><img src="https://github.com/olprezv/IndexFiles/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/olprezv/Peyl/actions/workflows/ci.yml"><img src="https://github.com/olprezv/Peyl/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <br>
   <sub>interface en français · <a href="#in-english">English below</a></sub>
 </p>

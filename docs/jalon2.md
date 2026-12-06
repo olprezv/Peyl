@@ -421,7 +421,7 @@ Au total, **92 tests**, tous verts : `cargo test --workspace`.
 ## 8. Comment l'essayer
 
 ```powershell
-cd D:\Code\IndexFiles
+cd D:\Code\Peyl
 cargo build --release
 .\target\release\indexfiles.exe index "C:\chemin\vers\tes\cours" -v
 .\target\release\indexfiles.exe search "fourier OR laplace"
