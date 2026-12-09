@@ -317,6 +317,7 @@ function onKey(e: KeyboardEvent) {
       </div>
 
       <p class="paths">Réglages : {{ view.settingsPath }}</p>
+      <p class="paths">Version installée : Peyl {{ view.version }}</p>
     </form>
   </section>
 </template>

@@ -125,6 +125,8 @@ struct SettingsView {
     shortcut_error: Option<String>,
     tesseract: Option<String>,
     warning: Option<String>,
+    /// La version compilée (numéro, commit, date), montrée en bas des réglages.
+    version: String,
 }
 
 /// Journal de diagnostic sur stderr, seulement si `INDEXFILES_TRACE` est définie.
@@ -148,7 +150,26 @@ fn settings_view(state: &AppState) -> SettingsView {
         settings_path: state.paths.settings().display().to_string(),
         shortcut_error: state.shortcut_error.lock().unwrap().clone(),
         warning: state.settings_warning.lock().unwrap().clone(),
+        version: version_label(
+            env!("CARGO_PKG_VERSION"),
+            env!("PEYL_COMMIT"),
+            env!("PEYL_COMMIT_DATE"),
+            !env!("PEYL_DIRTY").is_empty(),
+        ),
     }
+}
+
+/// « 0.1.0 · a1b2c3d du 2026-12-09 » : le numéro seul ne change pas d'une compilation à
+/// l'autre, le commit dit laquelle est installée (`build.rs`).
+fn version_label(number: &str, commit: &str, date: &str, dirty: bool) -> String {
+    let mut label = format!("{number} · {commit}");
+    if !date.is_empty() {
+        label.push_str(&format!(" du {date}"));
+    }
+    if dirty {
+        label.push_str(" + modifications non commitées");
+    }
+    label
 }
 
 #[tauri::command(async)]
@@ -757,6 +778,37 @@ fn perf_mode() -> PerfMode {
         std::env::var_os("INDEXFILES_TRACE").is_some(),
         &std::env::var("INDEXFILES_PERF").unwrap_or_default(),
     )
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_label;
+
+    #[test]
+    fn numero_commit_et_date() {
+        assert_eq!(
+            version_label("0.1.0", "a1b2c3d", "2026-12-09", false),
+            "0.1.0 · a1b2c3d du 2026-12-09"
+        );
+    }
+
+    #[test]
+    fn modifications_non_commitees_signalees() {
+        assert_eq!(
+            version_label("0.1.0", "a1b2c3d", "2026-12-09", true),
+            "0.1.0 · a1b2c3d du 2026-12-09 + modifications non commitées"
+        );
+    }
+
+    #[test]
+    fn sans_git() {
+        assert_eq!(version_label("0.1.0", "inconnu", "", false), "0.1.0 · inconnu");
+    }
+
+    #[test]
+    fn la_compilation_a_bien_recu_le_commit() {
+        assert!(!env!("PEYL_COMMIT").is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -85,6 +85,8 @@ export interface SettingsView {
   shortcutError: string | null;
   tesseract: string | null;
   warning: string | null;
+  /** Version compilée : numéro, commit et sa date (« 0.1.0 · a1b2c3d du 2026-12-09 »). */
+  version: string;
 }
 
 export const api = {
