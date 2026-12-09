@@ -45,7 +45,9 @@ est écrit de zéro.
 5. Watcher incrémental, résistance aux crashs, recherche concurrente pendant l'indexation.
    **✔ terminé** (explication : `docs/jalon5.md`)
 6. Interface Tauri type Spotlight. **✔ terminé** (explication : `docs/jalon6.md`)
-   - Question ouverte : WebView2 contacte Microsoft (voir `docs/jalon6.md`, section 9.3).
+   - WebView2 contacte Microsoft (voir `docs/jalon6.md`, section 9.3) : **décidé le 2026-12-09**,
+     accepté et signalé dans le README (question « Rien ne part vraiment sur Internet ? », avec
+     le blocage par le pare-feu en option). Ne plus écrire « sans réseau » sans cette réserve.
 7. Performance : benchmark sur plus de 20 000 fichiers, profilage, optimisations.
    **✔ terminé** (explication et mesures : `docs/jalon7.md`)
 8. Performance, suite : analyse en parallèle, rang des chemins, CRC rapide, fusion au
