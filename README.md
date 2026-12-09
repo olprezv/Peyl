@@ -3,7 +3,7 @@
 </p>
 
 <h3 align="center">Un explorateur de fichiers qui retrouve n'importe quel passage de tes cours.</h3>
-<p align="center">100 % local. Sans compte. Sans réseau. Moteur de recherche écrit de zéro, en Rust.</p>
+<p align="center">100 % local. Sans compte. Peyl n'ouvre aucune connexion<a href="#questions">*</a>. Moteur de recherche écrit de zéro, en Rust.</p>
 
 <p align="center">
   <a href="#installer"><img src="docs/readme/installer.svg" alt="Installer Peyl sur Windows" height="56"></a>
@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-11-3fb98f" alt="Windows 11">
   <img src="https://img.shields.io/badge/moteur-Rust,_écrit_de_zéro-f0883e" alt="Moteur en Rust, écrit de zéro">
-  <img src="https://img.shields.io/badge/réseau-aucun-a78bfa" alt="Aucun réseau">
+  <img src="https://img.shields.io/badge/télémétrie-aucune-a78bfa" alt="Aucune télémétrie">
   <a href="https://github.com/olprezv/Peyl/actions/workflows/ci.yml"><img src="https://github.com/olprezv/Peyl/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <br>
   <sub>interface en français · <a href="#in-english">English below</a></sub>
@@ -278,7 +278,12 @@ jalon par jalon dans `docs/`, à commencer par `docs/architecture.md`.
 Peyl n'ouvre aucune connexion, et ses pages non plus (politique de sécurité stricte, aucun
 serveur local). Une réserve : le moteur WebView2 de Microsoft, qui dessine la fenêtre, contacte
 lui-même un serveur de Microsoft, et les réglages de Chromium ne le coupent pas (voir
-`docs/jalon6.md`, section 9.3).
+`docs/jalon6.md`, section 9.3). Ce n'est pas Peyl qui le demande, et rien de tes fichiers ni de
+tes recherches n'y passe : seules la page de Peyl et ses commandes circulent, à l'intérieur du PC.
+
+Pour couper aussi cette connexion, bloque les connexions sortantes de `msedgewebview2.exe` dans le
+pare-feu de Windows. Attention : la règle touche toutes les applications qui utilisent WebView2
+(Teams, Widgets…), pas seulement Peyl.
 
 </details>
 
@@ -323,7 +328,8 @@ données de `%LOCALAPPDATA%\IndexFiles` restent : les supprimer à la main pour 
 
 Peyl is a file explorer for Windows 11 that searches **inside** your files: PDFs page by
 page, Word, PowerPoint, Excel, notes, code and scanned documents (OCR), with typo tolerance,
-in under a millisecond. Everything stays on your disk: no account, no telemetry, no network.
+in under a millisecond. Everything stays on your disk: no account, no telemetry, and Peyl itself opens no network connection (the
+WebView2 runtime that draws the window may contact Microsoft on its own: see Questions).
 The search engine (inverted index, tokenizer, stemmers, BM25, Levenshtein automaton,
 on-disk format) is written from scratch in Rust; the app uses Tauri 2 and Vue 3. The
 interface is in French. No release yet: build the installer with `npm run bundle` in `ui/`.

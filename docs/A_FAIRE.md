@@ -157,7 +157,7 @@ Apparence vérifiée uniquement par des rendus hors écran (`tools/apercu-ui/ren
 - **Essayer la fenêtre** (rien de visuel n'a pu être vérifié, l'écran était utilisé) :
   `docs/jalon6.md`, section 15. D'abord avec `INDEXFILES_DATA_DIR` vers un dossier
   temporaire, puis sur tes vrais cours.
-- **Décider pour WebView2** (`docs/jalon6.md`, sections 9.3 et 13) : le runtime de
+- ~~Décider pour WebView2~~ : **décidé le 2026-12-09** (accepté, signalé dans le README ; pare-feu en option) (`docs/jalon6.md`, sections 9.3 et 13) : le runtime de
   Microsoft ouvre une connexion vers `52.96.x.x:443` que les arguments de Chromium ne
   coupent pas. Il occupe aussi 329 Mo de mémoire (jalon 7, section 8.3).
 - **Antivirus** (jalon 7, section 3) : la première lecture de chaque fichier est freinée
