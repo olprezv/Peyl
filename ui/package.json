@@ -1,9 +1,9 @@
 {
-  "name": "indexfiles-ui",
+  "name": "peyl-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Interface de la fenêtre IndexFiles (jalon 6). Aucun serveur : Vite construit dist/, que Tauri sert par son protocole interne.",
+  "description": "Interface de Peyl (ex-IndexFiles). Aucun serveur : Vite construit dist/, que Tauri sert par son protocole interne.",
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",
     "watch": "vite build --watch",
