@@ -2,6 +2,7 @@
 name = "indexfiles-app"
 version = "0.1.0"
 edition = "2024"
+publish = false
 description = "IndexFiles : fenêtre de recherche type Spotlight (jalon 6)"
 
 [[bin]]

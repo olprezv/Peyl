@@ -1,0 +1,40 @@
+# Vérifications des bibliothèques utilisées par Peyl (outil cargo-deny).
+# Lancer : cargo deny check            (tout)
+#          cargo deny check licenses   (licences, sans réseau)
+#          cargo deny check advisories (failles connues : télécharge la base RustSec)
+# La CI le lance à chaque push (job « Bibliothèques »).
+
+[graph]
+# Seul Windows compte : sans cette ligne, les bibliothèques Linux et macOS de Tauri
+# (jamais compilées ici) noieraient les résultats.
+targets = [{ triple = "x86_64-pc-windows-msvc" }]
+
+[advisories]
+ignore = []
+
+[licenses]
+# Licences acceptées : remplies d'après ce que le projet utilise vraiment.
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Zlib", "MPL-2.0"]
+confidence-threshold = 0.8
+
+[licenses.private]
+# Les crates de Peyl n'ont pas de licence (dépôt privé, jamais publié sur crates.io).
+ignore = true
+
+[bans]
+# Tauri tire plusieurs versions de certaines bibliothèques (windows-sys…) : simple avertissement.
+multiple-versions = "warn"
+wildcards = "allow"
+# Le moteur de recherche est écrit de zéro : pas de moteur tout fait.
+deny = [
+    { crate = "tantivy", reason = "moteur de recherche écrit de zéro" },
+    { crate = "sonic-channel", reason = "moteur de recherche écrit de zéro" },
+    { crate = "meilisearch-sdk", reason = "moteur de recherche écrit de zéro" },
+    { crate = "libsqlite3-sys", reason = "pas de SQLite FTS : moteur écrit de zéro (CLAUDE.md)" },
+]
+
+[sources]
+# Seulement crates.io, aucune bibliothèque tirée d'un dépôt git.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
