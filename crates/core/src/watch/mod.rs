@@ -475,7 +475,7 @@ pub fn run(
         let Some(root) = roots.iter().find(|r| path.starts_with(r)) else {
             return false;
         };
-        !path.starts_with(&index_dir)
+        !walk::starts_with_fs(path, &index_dir)
             && path.strip_prefix(root).is_ok_and(|rel| {
                 !rel.components()
                     .any(|c| walk::is_excluded(&c.as_os_str().to_string_lossy(), &options.excludes))

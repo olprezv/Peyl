@@ -460,6 +460,25 @@ fn plusieurs_dossiers_indexes() {
     assert!(nested.is_err());
 }
 
+// Windows seulement : la casse des chemins n'y compte pas (NTFS), ailleurs
+// `INDEX` et `Index` sont deux dossiers différents.
+#[cfg(windows)]
+#[test]
+fn index_dans_le_dossier_indexe_casse_differente() {
+    let (work, _) = workspace("index-casse");
+    // Le dossier d'index existe sur le disque en « Index », mais il est donné
+    // en « INDEX » (tapé ainsi dans les réglages).
+    fs::create_dir_all(work.join("Index")).unwrap();
+    let typed = work.join("INDEX");
+    let index = Index::open(&typed, &work, false).unwrap();
+    touch(&work.join("Index").join("piege.txt"), "xylophonique\n");
+    sync(&index, &work, &BuildOptions::default()).unwrap();
+    assert!(
+        search(&*index.snapshot(), "xylophonique").unwrap().hits.is_empty(),
+        "le dossier d'index ne doit pas être indexé, quelle que soit sa casse"
+    );
+}
+
 #[test]
 fn dossier_disparu_ne_vide_pas_l_index() {
     let (work, dir) = workspace("disparu");
