@@ -514,7 +514,7 @@ impl Thumbnails {
             width: 0,
             height: 0,
         };
-        let Some(key) = key(Path::new(path), size, page + 1) else {
+        let Some(key) = page.checked_add(1).and_then(|n| key(Path::new(path), size, n)) else {
             return blank;
         };
         if let Some(View::Page(hit)) = self.memory().get(&key) {

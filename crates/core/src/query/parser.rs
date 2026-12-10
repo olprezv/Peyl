@@ -37,7 +37,15 @@ pub enum ParseError {
     UnexpectedOperator(&'static str),
     MissingCloseParen,
     UnmatchedCloseParen,
+    /// Plus de [`MAX_DEPTH`] négations ou parenthèses imbriquées.
+    TooDeep,
 }
+
+/// Profondeur d'imbrication maximale (négations et parenthèses). L'analyse,
+/// le plan et la libération de la requête sont récursifs : sans limite, une
+/// requête collée de 100 000 `-` ferait déborder la pile et tomber toute
+/// l'application. Aucune requête tapée à la main n'approche cette valeur.
+pub const MAX_DEPTH: usize = 64;
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,6 +55,12 @@ impl fmt::Display for ParseError {
             ParseError::UnexpectedOperator(op) => write!(f, "opérateur {op} mal placé"),
             ParseError::MissingCloseParen => write!(f, "parenthèse fermante manquante"),
             ParseError::UnmatchedCloseParen => write!(f, "parenthèse fermante sans ouvrante"),
+            ParseError::TooDeep => {
+                write!(
+                    f,
+                    "requête trop imbriquée (plus de {MAX_DEPTH} négations ou parenthèses)"
+                )
+            }
         }
     }
 }
@@ -137,7 +151,11 @@ pub fn parse(input: &str) -> Result<Query, ParseError> {
     if toks.is_empty() {
         return Err(ParseError::Empty);
     }
-    let mut parser = Parser { toks, pos: 0 };
+    let mut parser = Parser {
+        toks,
+        pos: 0,
+        depth: 0,
+    };
     let query = parser.or()?;
     match parser.peek() {
         None => Ok(query),
@@ -149,11 +167,24 @@ pub fn parse(input: &str) -> Result<Query, ParseError> {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    /// Négations et parenthèses ouvertes au point courant.
+    depth: usize,
 }
 
 impl Parser {
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos)
+    }
+
+    /// Entre dans un niveau d'imbrication, refusé au-delà de [`MAX_DEPTH`].
+    fn nest<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(ParseError::TooDeep);
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 
     fn bump(&mut self) -> Option<Tok> {
@@ -197,7 +228,7 @@ impl Parser {
     fn unary(&mut self) -> Result<Query, ParseError> {
         if self.peek() == Some(&Tok::Not) {
             self.bump();
-            return Ok(Query::Not(Box::new(self.unary()?)));
+            return self.nest(|p| Ok(Query::Not(Box::new(p.unary()?))));
         }
         self.atom()
     }
@@ -207,13 +238,13 @@ impl Parser {
             Some(Tok::Word(w)) => Ok(Query::Word(w)),
             Some(Tok::Fuzzy(w)) => Ok(Query::Fuzzy(w)),
             Some(Tok::Phrase(p)) => Ok(Query::Phrase(p)),
-            Some(Tok::LParen) => {
-                let inner = self.or()?;
-                match self.bump() {
+            Some(Tok::LParen) => self.nest(|p| {
+                let inner = p.or()?;
+                match p.bump() {
                     Some(Tok::RParen) => Ok(inner),
                     _ => Err(ParseError::MissingCloseParen),
                 }
-            }
+            }),
             Some(Tok::RParen) => Err(ParseError::UnmatchedCloseParen),
             Some(Tok::And) => Err(ParseError::UnexpectedOperator("AND")),
             Some(Tok::Or) => Err(ParseError::UnexpectedOperator("OR")),
@@ -232,6 +263,30 @@ mod tests {
     }
     fn not(q: Query) -> Query {
         Query::Not(Box::new(q))
+    }
+
+    #[test]
+    fn imbrication_bornee() {
+        // Jusqu'à la limite : accepté.
+        let ok = format!("{}a{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+        assert_eq!(parse(&ok), Ok(w("a")));
+        assert!(parse(&format!("{}a", "NOT ".repeat(MAX_DEPTH))).is_ok());
+        // Une requête collée démesurée : refusée sans déborder la pile.
+        assert_eq!(
+            parse(&format!("{}a", "-".repeat(100_000))),
+            Err(ParseError::TooDeep)
+        );
+        assert_eq!(
+            parse(&format!("{}a", "(".repeat(20_000))),
+            Err(ParseError::TooDeep)
+        );
+        assert_eq!(
+            parse(&format!("{}a", "NOT ".repeat(MAX_DEPTH + 1))),
+            Err(ParseError::TooDeep)
+        );
+        // Le niveau redescend : des groupes successifs ne s'additionnent pas.
+        let side = format!("{}a{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+        assert!(parse(&format!("{side} {side} OR {side}")).is_ok());
     }
 
     #[test]

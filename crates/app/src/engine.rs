@@ -210,6 +210,20 @@ struct LastSearch {
     snapshot: Arc<DiskIndex>,
 }
 
+/// Recherches gardées par fenêtre pour leurs extraits.
+const RECENT_SEARCHES: usize = 4;
+
+/// Garde `search` parmi les recherches récentes d'une fenêtre, sans regarder
+/// l'ordre des numéros : une fenêtre rouverte recommence à 1, et son nouveau
+/// numéro remplace l'ancien du même numéro.
+fn remember(recent: &mut Vec<LastSearch>, search: LastSearch) {
+    recent.retain(|last| last.seq != search.seq);
+    recent.push(search);
+    if recent.len() > RECENT_SEARCHES {
+        recent.remove(0);
+    }
+}
+
 /// Documents relus récemment, pour ne pas relire un PDF à chaque frappe.
 #[derive(Default)]
 struct DocCache {
@@ -256,7 +270,10 @@ pub struct Engine {
     /// La dernière recherche de chaque fenêtre (jalon 10) : une recherche dans
     /// l'explorateur ne doit pas rendre périmés les extraits de la fenêtre de
     /// recherche, et inversement.
-    last: Mutex<[Option<LastSearch>; 2]>,
+    /// Les dernières plutôt que la dernière : les recherches tournent en
+    /// parallèle, et celle qui finit en dernier n'est pas toujours la plus
+    /// récente (celle que l'interface affiche).
+    last: Mutex<[Vec<LastSearch>; 2]>,
     cache: Mutex<DocCache>,
     /// Jalon 17 : tous les fichiers et dossiers du dossier indexé, pour la
     /// recherche par nom (`None` pendant le premier parcours). Un nouvel
@@ -284,7 +301,7 @@ impl Engine {
             }),
             config: Mutex::new(Settings::default()),
             ocr_languages: Mutex::new(None),
-            last: Mutex::new([None, None]),
+            last: Mutex::new([Vec::new(), Vec::new()]),
             cache: Mutex::new(DocCache::default()),
             names: Mutex::new(Arc::new(RwLock::new(None))),
             walked: Mutex::new(None),
@@ -308,7 +325,7 @@ impl Engine {
     pub fn configure(&self, settings: &Settings) {
         self.shutdown();
         *lock(&self.config) = settings.clone();
-        *lock(&self.last) = [None, None];
+        *lock(&self.last) = [Vec::new(), Vec::new()];
         *lock(&self.names) = Arc::new(RwLock::new(None));
         *lock(&self.walked) = None;
         // Aucun dossier : aucun index ouvert en écriture (une passe sans
@@ -598,26 +615,32 @@ impl Engine {
             Err(e) => response.error = Some(e.to_string()),
         }
         response.micros = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
-        lock(&self.last)[slot as usize] = Some(LastSearch {
-            seq,
-            query: query.to_string(),
-            snapshot,
-        });
+        remember(
+            &mut lock(&self.last)[slot as usize],
+            LastSearch {
+                seq,
+                query: query.to_string(),
+                snapshot,
+            },
+        );
         response
     }
 
-    /// Les extraits des documents `docs` de la recherche `seq`. Vide si une
-    /// recherche plus récente a eu lieu entre-temps (l'interface ne les
-    /// afficherait pas).
+    /// Les extraits des documents `docs` de la recherche `seq`. Vide si elle
+    /// n'est plus parmi les [`RECENT_SEARCHES`] dernières terminées
+    /// (l'interface ne les afficherait plus).
     pub fn snippets(&self, seq: u64, docs: &[u32]) -> Vec<SnippetView> {
         self.snippets_in(Slot::Search, seq, docs)
     }
 
     /// Comme [`Engine::snippets`], pour la dernière recherche de la fenêtre `slot`.
     pub fn snippets_in(&self, slot: Slot, seq: u64, docs: &[u32]) -> Vec<SnippetView> {
-        let (query, snapshot) = match &lock(&self.last)[slot as usize] {
-            Some(last) if last.seq == seq => (last.query.clone(), last.snapshot.clone()),
-            _ => return Vec::new(),
+        let (query, snapshot) = match lock(&self.last)[slot as usize]
+            .iter()
+            .find(|last| last.seq == seq)
+        {
+            Some(last) => (last.query.clone(), last.snapshot.clone()),
+            None => return Vec::new(),
         };
         let docs: Vec<u32> = docs
             .iter()
@@ -1259,9 +1282,19 @@ mod tests {
             engine.snippets(7, &[hit.doc])[0].fragments.len(),
             s[0].fragments.len()
         );
-        // Une recherche plus récente rend les extraits de la précédente inutiles.
+        // Les recherches tournent en parallèle : la plus récente (9) peut finir
+        // avant une plus ancienne (8). Ses extraits restent disponibles.
+        let newest = engine.search(9, "pythagore");
         engine.search(8, "riemann");
+        assert_eq!(engine.snippets(9, &[newest.hits[0].doc]).len(), 1);
+        // Seules les dernières sont gardées : la 7 finit par être oubliée.
+        for seq in 10..10 + RECENT_SEARCHES as u64 {
+            engine.search(seq, "riemann");
+        }
         assert!(engine.snippets(7, &[hit.doc]).is_empty());
+        // Une fenêtre rouverte recommence à 1 : son numéro remplace l'ancien.
+        engine.search(1, "pythagore");
+        assert_eq!(engine.snippets(1, &[hit.doc]).len(), 1);
         // Identifiant hors de l'instantané : ignoré, pas de panique.
         assert!(engine.snippets(8, &[9999]).is_empty());
 

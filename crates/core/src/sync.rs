@@ -224,7 +224,7 @@ fn sync_scopes(
         let Some(root) = crate::store::root_of(roots, scope) else {
             continue;
         };
-        if scope.starts_with(&index_dir) {
+        if crate::walk::starts_with_fs(scope, &index_dir) {
             continue;
         }
         if missing.iter().any(|m| m.as_path() == root) {
@@ -305,7 +305,7 @@ fn sync_scopes(
                             break 'scopes;
                         }
                         match entry {
-                            Ok((path, _)) if path.starts_with(&index_dir) => {}
+                            Ok((path, _)) if crate::walk::starts_with_fs(&path, &index_dir) => {}
                             Ok((path, listed)) => {
                                 if let Some(job) = pass.file(path, listed.filter(|_| trust_listing))? {
                                     pipeline.submit(job, &mut pass)?;

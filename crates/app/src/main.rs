@@ -16,6 +16,7 @@ mod engine;
 mod explorer;
 mod favorites;
 mod home;
+mod json_file;
 mod media;
 mod norl_progress;
 mod settings;
@@ -1322,7 +1323,12 @@ fn main() {
                     // Une image tirée d'un document (aperçu Office).
                     (Some((mime, bytes)), _) => media::Reply {
                         status: 200,
-                        headers: vec![("Content-Type", mime.to_string())],
+                        // Comme les fichiers (`media::respond`) : une image tirée
+                        // d'un document n'a rien à faire dans le cache de WebView2.
+                        headers: vec![
+                            ("Content-Type", mime.to_string()),
+                            ("Cache-Control", "no-store".to_string()),
+                        ],
                         body: bytes.as_ref().clone(),
                     },
                     (None, Some(file)) => media::respond(&file, range.as_deref()),

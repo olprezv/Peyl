@@ -45,12 +45,16 @@ pub fn host_of(url: &str) -> Option<String> {
 }
 
 /// Une adresse web acceptable à passer à un navigateur : `http(s)://`, sans
-/// espace ni caractère de contrôle, de longueur raisonnable.
+/// espace ni caractère de contrôle, de longueur raisonnable. Ni `"`, `<` ou
+/// `>` : jamais valables tels quels dans une adresse (RFC 3986), et un `"`
+/// pourrait couper l'argument passé à `explorer.exe` ou à Norl.
 pub fn is_web_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://"))
         && url.len() <= 8192
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>'))
         && host_of(url).is_some()
 }
 
@@ -236,6 +240,8 @@ mod tests {
         assert!(!is_web_url("file:///C:/x"));
         assert!(!is_web_url("https://a.fr/\nx"));
         assert!(!is_web_url("-https://a.fr"));
+        assert!(!is_web_url(r#"https://a.fr/"/select,C:\x"#));
+        assert!(!is_web_url("https://a.fr/<b>"));
     }
 
     #[test]
