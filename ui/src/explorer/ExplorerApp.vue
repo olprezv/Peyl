@@ -837,17 +837,26 @@ async function recycle() {
   const chosen = confirming.value;
   confirming.value = null;
   if (!chosen) return;
+  const dir = listing.value?.dir;
   try {
     await explorer.recycle(chosen.map((e) => e.path));
-    const index = cursor.value;
-    await load(listing.value!.dir, { push: false });
-    selected.value = new Set();
-    cursor.value = Math.min(index, entries.value.length - 1);
-    if (cursor.value >= 0) selected.value = new Set([entries.value[cursor.value].path]);
-    say(`${chosen.length} élément${chosen.length > 1 ? "s" : ""} envoyé${chosen.length > 1 ? "s" : ""} à la Corbeille.`);
   } catch (e) {
     say(String(e), true);
+    return;
   }
+  say(`${chosen.length} élément${chosen.length > 1 ? "s" : ""} envoyé${chosen.length > 1 ? "s" : ""} à la Corbeille.`);
+  // Pendant l'envoi (parfois long), on a pu aller ailleurs (accueil, autre
+  // onglet) : ne relire que si le même dossier est toujours affiché.
+  if (!dir || atHome.value || listing.value?.dir !== dir) return;
+  const index = cursor.value;
+  try {
+    await load(dir, { push: false });
+  } catch {
+    return;
+  }
+  selected.value = new Set();
+  cursor.value = Math.min(index, entries.value.length - 1);
+  if (cursor.value >= 0) selected.value = new Set([entries.value[cursor.value].path]);
 }
 
 async function copyPaths() {
