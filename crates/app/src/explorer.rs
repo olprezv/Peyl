@@ -551,7 +551,13 @@ impl FolderWatch {
     /// changement passerait inaperçu.
     pub fn watch(&self, dir: &Path, on_change: DirChanged) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if current.as_ref().is_some_and(|(d, _)| d == dir) {
+        // Le même dossier, encore surveillé : rien à faire. Si son thread
+        // s'est arrêté seul (dossier supprimé puis recréé, partage coupé),
+        // on en relance un.
+        if current
+            .as_ref()
+            .is_some_and(|(d, stop)| d == dir && !stop.load(Ordering::SeqCst))
+        {
             return;
         }
         if let Some((_, stop)) = current.take() {
@@ -594,7 +600,10 @@ impl Drop for FolderWatch {
 fn watch_loop(dir: &Path, stop: &AtomicBool, on_change: &DirChanged) {
     // Un dossier qu'on ne peut pas surveiller (réseau, droits) : pas de mise
     // à jour en direct, F5 reste possible.
+    // Le drapeau d'arrêt levé ici dit à `FolderWatch::watch` que ce thread
+    // est fini : le prochain affichage du dossier en relance un.
     let Ok(watcher) = Watcher::shallow(dir) else {
+        stop.store(true, Ordering::SeqCst);
         return;
     };
     let mut first: Option<Instant> = None;
@@ -607,7 +616,9 @@ fn watch_loop(dir: &Path, stop: &AtomicBool, on_change: &DirChanged) {
             }
             Some(Change::Failed(_)) => {
                 // Dossier supprimé ou renommé : l'interface le découvrira en
-                // le relisant.
+                // le relisant. D'abord le drapeau : la relecture redemande la
+                // surveillance, qui doit voir ce thread fini.
+                stop.store(true, Ordering::SeqCst);
                 on_change(dir);
                 return;
             }
@@ -1294,6 +1305,30 @@ mod tests {
         watch.stop();
         assert_eq!(watch.current(), None);
         engine.shutdown();
+    }
+
+    #[test]
+    fn surveillance_relancee_apres_un_arret() {
+        let (work, _) = workspace("surveillance-relancee");
+        let later = work.join("Plus tard");
+        let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let sink = seen.clone();
+        let on_change: DirChanged = Arc::new(move |d: &Path| sink.lock().unwrap().push(d.to_path_buf()));
+        let watch = FolderWatch::default();
+        // Dossier absent : le thread s'arrête aussitôt.
+        watch.watch(&later, on_change.clone());
+        std::thread::sleep(Duration::from_millis(200));
+        // Recréé puis réaffiché : une nouvelle surveillance, pas un « déjà fait ».
+        std::fs::create_dir_all(&later).unwrap();
+        watch.watch(&later, on_change);
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(later.join("note.txt"), "x").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "changement non signalé après relance");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        watch.stop();
     }
 
     #[test]
