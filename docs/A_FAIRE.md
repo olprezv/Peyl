@@ -1,4 +1,15 @@
-# À faire à la reprise (état au 2026-12-06, jalon 25 terminé)
+# À faire à la reprise (état au 2026-12-10)
+
+**Revue de tout le code (2026-12-10)**, PR #1 de `olprezv/Peyl` fusionnée : aucune
+faille grave ; 10 corrections (requête trop imbriquée qui faisait tomber l'application,
+extraits perdus en tapant vite, dossier d'index indexé selon la casse, surveillance d'un
+dossier recréé, favoris enregistrés en parallèle, débordements, Corbeille, `no-store`,
+adresses web). Installeur reconstruit depuis `main` (`8801699`), **pas encore installé**
+par l'auteur (celui du jalon 25 l'est, « c'est bon »).
+
+**Prochaine étape : la recherche** (priorité de l'auteur). À lui redemander : feu vert
+(noms sur tous les lecteurs, OCR proposé, classement) et 3 ou 4 recherches ratées
+(requête + fichier attendu).
 
 **Jalon 25 terminé (2026-12-06)** (`docs/jalon25.md`) : c'était le « design à reprendre
 en partie » du 2026-11-20. L'explorateur s'ouvre sur l'accueil seul (réglage « Rouvrir
