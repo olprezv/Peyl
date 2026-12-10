@@ -56,7 +56,10 @@ impl fmt::Display for ParseError {
             ParseError::MissingCloseParen => write!(f, "parenthèse fermante manquante"),
             ParseError::UnmatchedCloseParen => write!(f, "parenthèse fermante sans ouvrante"),
             ParseError::TooDeep => {
-                write!(f, "requête trop imbriquée (plus de {MAX_DEPTH} négations ou parenthèses)")
+                write!(
+                    f,
+                    "requête trop imbriquée (plus de {MAX_DEPTH} négations ou parenthèses)"
+                )
             }
         }
     }
@@ -148,7 +151,11 @@ pub fn parse(input: &str) -> Result<Query, ParseError> {
     if toks.is_empty() {
         return Err(ParseError::Empty);
     }
-    let mut parser = Parser { toks, pos: 0, depth: 0 };
+    let mut parser = Parser {
+        toks,
+        pos: 0,
+        depth: 0,
+    };
     let query = parser.or()?;
     match parser.peek() {
         None => Ok(query),
@@ -231,15 +238,13 @@ impl Parser {
             Some(Tok::Word(w)) => Ok(Query::Word(w)),
             Some(Tok::Fuzzy(w)) => Ok(Query::Fuzzy(w)),
             Some(Tok::Phrase(p)) => Ok(Query::Phrase(p)),
-            Some(Tok::LParen) => {
-                self.nest(|p| {
-                    let inner = p.or()?;
-                    match p.bump() {
-                        Some(Tok::RParen) => Ok(inner),
-                        _ => Err(ParseError::MissingCloseParen),
-                    }
-                })
-            }
+            Some(Tok::LParen) => self.nest(|p| {
+                let inner = p.or()?;
+                match p.bump() {
+                    Some(Tok::RParen) => Ok(inner),
+                    _ => Err(ParseError::MissingCloseParen),
+                }
+            }),
             Some(Tok::RParen) => Err(ParseError::UnmatchedCloseParen),
             Some(Tok::And) => Err(ParseError::UnexpectedOperator("AND")),
             Some(Tok::Or) => Err(ParseError::UnexpectedOperator("OR")),
@@ -267,8 +272,14 @@ mod tests {
         assert_eq!(parse(&ok), Ok(w("a")));
         assert!(parse(&format!("{}a", "NOT ".repeat(MAX_DEPTH))).is_ok());
         // Une requête collée démesurée : refusée sans déborder la pile.
-        assert_eq!(parse(&format!("{}a", "-".repeat(100_000))), Err(ParseError::TooDeep));
-        assert_eq!(parse(&format!("{}a", "(".repeat(20_000))), Err(ParseError::TooDeep));
+        assert_eq!(
+            parse(&format!("{}a", "-".repeat(100_000))),
+            Err(ParseError::TooDeep)
+        );
+        assert_eq!(
+            parse(&format!("{}a", "(".repeat(20_000))),
+            Err(ParseError::TooDeep)
+        );
         assert_eq!(
             parse(&format!("{}a", "NOT ".repeat(MAX_DEPTH + 1))),
             Err(ParseError::TooDeep)

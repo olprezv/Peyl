@@ -474,7 +474,10 @@ fn index_dans_le_dossier_indexe_casse_differente() {
     touch(&work.join("Index").join("piege.txt"), "xylophonique\n");
     sync(&index, &work, &BuildOptions::default()).unwrap();
     assert!(
-        search(&*index.snapshot(), "xylophonique").unwrap().hits.is_empty(),
+        search(&*index.snapshot(), "xylophonique")
+            .unwrap()
+            .hits
+            .is_empty(),
         "le dossier d'index ne doit pas être indexé, quelle que soit sa casse"
     );
 }
