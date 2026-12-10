@@ -54,13 +54,7 @@ impl WindowPlace {
 
     /// Enregistre, de façon atomique (comme `home.json`).
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, path)
+        crate::json_file::save(self, path)
     }
 
     /// Des dimensions plausibles. Une fenêtre réduite est placée par Windows en

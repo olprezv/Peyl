@@ -89,13 +89,7 @@ impl HomeConfig {
 
     /// Enregistre, de façon atomique.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, path)
+        crate::json_file::save(self, path)
     }
 
     /// L'accueil calculé : les dossiers connus de Windows, et les

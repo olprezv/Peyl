@@ -929,19 +929,31 @@ async function loadFavorites() {
   }
 }
 
-async function saveFavorites(paths: string[]): Promise<boolean> {
-  try {
-    favList.value = await favorites.save(paths);
-    return true;
-  } catch (e) {
-    say(`Favoris non enregistrés : ${e}`, true);
-    return false;
-  }
+// Les changements passent l'un après l'autre, chacun calculé sur la liste
+// laissée par le précédent : deux étoiles cliquées vite ne s'écrasent pas.
+let favQueue: Promise<unknown> = Promise.resolve();
+
+function saveFavorites(change: (paths: string[]) => string[]): Promise<boolean> {
+  const turn = favQueue.then(async () => {
+    try {
+      favList.value = await favorites.save(change(favPaths.value));
+      return true;
+    } catch (e) {
+      say(`Favoris non enregistrés : ${e}`, true);
+      return false;
+    }
+  });
+  favQueue = turn;
+  return turn;
 }
 
 async function toggleFavorite(path: string, name: string) {
-  const adding = !fav.has(favPaths.value, path);
-  if (await saveFavorites(fav.toggle(favPaths.value, path))) {
+  let adding = false;
+  const saved = await saveFavorites((paths) => {
+    adding = !fav.has(paths, path);
+    return fav.toggle(paths, path);
+  });
+  if (saved) {
     say(adding ? `« ${name} » est dans les favoris.` : `« ${name} » n'est plus dans les favoris.`);
   }
 }
@@ -958,7 +970,7 @@ function unfavorite(path: string) {
 }
 
 function reorderFavorites(from: number, to: number) {
-  void saveFavorites(fav.move(favPaths.value, from, to));
+  void saveFavorites((paths) => fav.move(paths, from, to));
 }
 
 /** Ctrl+1 à Ctrl+9 : le favori de ce rang. */

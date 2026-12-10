@@ -16,6 +16,7 @@ mod engine;
 mod explorer;
 mod favorites;
 mod home;
+mod json_file;
 mod media;
 mod norl_progress;
 mod settings;
