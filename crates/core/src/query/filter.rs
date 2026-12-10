@@ -406,7 +406,7 @@ fn date_range(value: &str, now: i64) -> Result<(i64, i64), FilterError> {
             value
                 .strip_suffix(['s', 'w'])
                 .and_then(|n| n.parse::<i64>().ok())
-                .map(|n| n * 7)
+                .map(|n| n.saturating_mul(7))
         })
     {
         return Ok((now.saturating_sub(n.saturating_mul(DAY_NS)), i64::MAX));
@@ -707,6 +707,9 @@ mod tests {
         assert!(!f.matches(&doc(r"C:\a\cours.docx", now)), "pas un PDF");
         let (_, weeks) = split_at("modifié:2s", now).unwrap();
         assert_eq!(weeks.modified[0].0, now - 14 * DAY_NS);
+        // Un nombre démesuré : borné (tout depuis toujours), sans débordement.
+        let (_, huge) = split_at("modifié:2000000000000000000s", now).unwrap();
+        assert!(huge.matches(&doc("a.txt", 0)));
         let (_, not) = split_at("-type:md", now).unwrap();
         assert!(not.matches(&doc("a.txt", 0)) && !not.matches(&doc("a.md", 0)));
         assert!(Filters::default().matches(&doc("a", 0)));
